@@ -2521,13 +2521,14 @@ function _applyPointerDrag(clientX, clientY) {
       let movedIds = [node.id];
       if (typeof _realignGraphColumns === 'function') {
         const aligned = _realignGraphColumns({ force: true, silentUpdate: true, silentEdges: true });
-        if (aligned && aligned.moved.length) movedIds = aligned.moved;
+        if (aligned && aligned.moved.length) movedIds = movedIds.concat(aligned.moved);
       }
       // 实体落座（2026-11-24）：被拉大的卡原地不动，压到的邻居实时让位并记下原位；
       // 松手时路让开了就弹回（见 _endPointerDrag 改尺寸分支）。
       if (typeof _resolveGraphNodeOverlaps === 'function') {
         movedIds = movedIds.concat(_resolveGraphNodeOverlaps({ prior: [node.id], grown: [node.id], rememberHome: true }));
       }
+      movedIds = Array.from(new Set(movedIds));
       _updateNodeTransforms(movedIds);
       if (node.kind === 'ai_eval') _updateAiEvalZigzag(node);
       // resize 帧走边的增量快速路径（只改涉及边的 d/标签），整层重建退居后备

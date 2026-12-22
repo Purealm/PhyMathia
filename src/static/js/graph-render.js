@@ -1716,10 +1716,15 @@ function _measureNodes() {
     // 再次存进 sizes，形成「存盘值→下次占位→再存回」的自我强化（自动排版间距与分组
     // 边界跟着偏）。视口内的卡读数==戳时戳里记的就是真身（见上），必须收下。
     const ph = el.__cvPlaceholder;
-    if (ph && Math.abs(w - ph.w) <= 1 && Math.abs(h - ph.h) <= 1
-      && canvasRect && canvasRect.width > 0 && canvasRect.height > 0
+    const isOffscreen = !!(canvasRect && canvasRect.width > 0 && canvasRect.height > 0
       && (r.right <= canvasRect.left || r.left >= canvasRect.right
-        || r.bottom <= canvasRect.top || r.top >= canvasRect.bottom)) return;
+        || r.bottom <= canvasRect.top || r.top >= canvasRect.bottom));
+    if (ph && Math.abs(w - ph.w) <= 1 && Math.abs(h - ph.h) <= 1 && isOffscreen) return;
+    // 一旦进过视口量到真身，锁定为 visible：避免快速上下滚轮缩放反复跨视口边缘时
+    // 触发 Chromium content-visibility:auto 的 1 帧白板占位闪烁。
+    if (!isOffscreen && el.style && el.style.contentVisibility === 'auto') {
+      el.style.contentVisibility = 'visible';
+    }
     const prevW = Number(node.w) || 0;
     const prevH = Number(node.h) || 0;
     node.w = w;
@@ -1762,7 +1767,10 @@ function _scheduleEdgeResync() {
     if (!ids.length || !graphInner) return;
     _measureNodes();
     // 卡真身尺寸到位（KaTeX/图片等）也可能改变最宽节点：列宽跟着重算。
-    if (typeof _realignGraphColumns === 'function') _realignGraphColumns({ silentUpdate: true, silentEdges: true });
+    const aligned = typeof _realignGraphColumns === 'function'
+      ? _realignGraphColumns({ silentUpdate: true, silentEdges: true })
+      : null;
+    const alignedMoved = (aligned && Array.isArray(aligned.moved)) ? aligned.moved : [];
     // 实体落座（2026-11-24）：刚变尺寸的卡先落座（原地不动），被它压到的邻居让位——
     // 卡长高不再盖住下面的卡。正在拖着的卡拿在手里，不挡路也不被推。
     let pushed = [];
@@ -1770,9 +1778,10 @@ function _scheduleEdgeResync() {
       const grown = _takeGraphResizedNodeIds();
       pushed = _resolveGraphNodeOverlaps({ prior: grown, grown, skip: _graphNodesInGesture() });
     }
-    _updateNodeTransforms();
+    const transformed = _updateNodeTransforms() || [];
     if (typeof _scheduleGraphLayerBands === 'function') _scheduleGraphLayerBands();
-    const keys = _edgesTouchingNodeIds(pushed.length ? ids.concat(pushed) : ids);
+    const touched = Array.from(new Set(ids.concat(alignedMoved, pushed, transformed)));
+    const keys = _edgesTouchingNodeIds(touched);
     if (!keys.length || !_refreshEdgeGeometry(keys)) _redrawEdges();
   });
 }
@@ -1940,11 +1949,13 @@ function _portAnchor(node, portEl, isOutput, innerRect) {
     const rect = portEl.getBoundingClientRect();
     // innerRect 由调用方一次读取传入（一帧一次布局读），不再每条边重复读
     const box = innerRect || graphInner.getBoundingClientRect();
-    const zoom = _graphCompositeScale(box);
-    return {
-      x: (rect.left + rect.width / 2 - box.left) / zoom,
-      y: (rect.top + rect.height / 2 - box.top) / zoom,
-    };
+    if ((rect.width > 0 || rect.height > 0) && (box.width > 0 || box.height > 0)) {
+      const zoom = _graphCompositeScale(box);
+      return {
+        x: (rect.left + rect.width / 2 - box.left) / zoom,
+        y: (rect.top + rect.height / 2 - box.top) / zoom,
+      };
+    }
   }
   const halfW = (node.w || 120) / 2;
   return {
@@ -2415,8 +2426,8 @@ function _patchGraphStreaming(messages, state) {
     _mountNodeLazyLayout(_nodeLazyLayoutPairs(freshNodes, freshElById, sizes));
   }
   _measureNodes();
-  _redrawEdges();
   _updateNodeTransforms();
+  _redrawEdges();
   _observeNodeGeometry(); // 流式补丁会新增/替换卡元素，观察目标重挂（见 _observeNodeGeometry 注释）
   _syncGraphHeavyClasses(state && state.zoom); // 509：节点数只在渲染时变（增删/导入/恢复），降级类同步刷新
 }
