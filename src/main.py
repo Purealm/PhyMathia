@@ -346,7 +346,7 @@ def _static_file_response(request: Request, file_path: Path) -> Response:
         f"{stat.st_mtime}-{stat.st_size}".encode(), usedforsecurity=False
     ).hexdigest()
     inm = request.headers.get("if-none-match", "")
-    candidates = [t.strip() for t in inm.split(",") if t.strip()]
+    candidates = [t.strip().removeprefix("W/").removeprefix("w/") for t in inm.split(",") if t.strip()]
     if etag in candidates or "*" in candidates:
         return Response(status_code=304, headers={**_CACHE_NO_CACHE, "ETag": etag})
     return FileResponse(str(file_path), headers=_CACHE_NO_CACHE)
@@ -394,10 +394,13 @@ async def serve_static_file(filename: str, request: Request):
         return await root(request)
     path = Path(filename)
     if path.suffix.lower() in STATIC_EXTENSIONS:
-        file_path = (STATIC_DIR / filename).resolve()
-        # 防目录穿越：仅允许解析后仍位于 STATIC_DIR 内的文件
-        if file_path.is_relative_to(STATIC_DIR.resolve()) and file_path.exists() and file_path.is_file():
-            return _static_file_response(request, file_path)
+        try:
+            file_path = (STATIC_DIR / filename).resolve()
+            # 防目录穿越：仅允许解析后仍位于 STATIC_DIR 内的文件
+            if file_path.is_relative_to(STATIC_DIR.resolve()) and file_path.exists() and file_path.is_file():
+                return _static_file_response(request, file_path)
+        except (ValueError, OSError):
+            raise HTTPException(status_code=404, detail="Not found")
     raise HTTPException(status_code=404, detail="Not found")
 
 # 启动前初始化账号域（默认账号）并清理历史重复知识点：

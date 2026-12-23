@@ -454,7 +454,7 @@ def _safe_rel_path(value):
     路径（最多 6 段），写入前再由调用方拼到固定根目录下。
     """
     text = str(value or "").replace("\\", "/").strip()
-    if not text or text.startswith("/") or text.startswith("~"):
+    if not text or "\x00" in text or text.startswith("/") or text.startswith("~"):
         return None
     parts = []
     for part in text.split("/"):
@@ -906,11 +906,19 @@ def _restore_skills(files, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
             except OSError:
                 continue
     count = 0
+    base_resolved = base.resolve()
     for rel, text in files.items():
         rp = _safe_rel_path(rel)
         if rp is None or not isinstance(text, str) or rp.suffix.lower() not in _BACKUP_TEXT_EXTS:
             continue
         target = base / rp
+        if target.is_symlink():
+            continue
+        try:
+            if not target.resolve().is_relative_to(base_resolved):
+                continue
+        except (OSError, ValueError):
+            continue
         if target.exists() and not replace:
             continue  # 合并模式不覆盖本机同名技能（没有时间戳可判新旧）
         try:
@@ -971,11 +979,19 @@ def _restore_trash(files, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
         return 0
     base = accounts.resolve_paths(account).trash_dir
     count = 0
+    base_resolved = base.resolve()
     for rel, text in files.items():
         rp = _safe_rel_path(rel)
         if rp is None or not isinstance(text, str) or rp.suffix.lower() != ".json":
             continue
         target = base / rp
+        if target.is_symlink():
+            continue
+        try:
+            if not target.resolve().is_relative_to(base_resolved):
+                continue
+        except (OSError, ValueError):
+            continue
         if target.exists() and not replace:
             continue
         try:
@@ -1059,20 +1075,23 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
             content = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError):
             continue
-        if len(content) > 20 * 1024 * 1024 or restored_bytes + len(content) > _UPLOAD_RESTORE_MAX_BYTES:
+        if len(content) > 20 * 1024 * 1024:
             continue
-        restored_bytes += len(content)
         target = base / (file_id + ".bin")
         if not target.exists() or replace:
+            if restored_bytes + len(content) > _UPLOAD_RESTORE_MAX_BYTES:
+                continue
             try:
                 target.write_bytes(content)
             except OSError:
                 continue
+            restored_bytes += len(content)
             count += 1
         txt = fulltext.get(file_id)
-        if isinstance(txt, str):
+        txt_target = base / (file_id + ".txt")
+        if isinstance(txt, str) and (not txt_target.exists() or replace):
             try:
-                (base / (file_id + ".txt")).write_text(txt, encoding="utf-8")
+                txt_target.write_text(txt, encoding="utf-8")
             except OSError:
                 pass
         entry = meta_in.get(file_id)

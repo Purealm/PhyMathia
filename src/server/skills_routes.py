@@ -162,7 +162,7 @@ async def api_skills_router(request: Request):
         raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
     on = bool(payload.get("enabled"))
     try:
-        current = skill_registry.set_router(account, on)
+        skill_registry.set_router(account, on)
     except Exception as exc:
         logger.warning(f"Skill router toggle failed: {exc}")
         raise HTTPException(status_code=500, detail="保存总开关失败，请稍后重试") from exc

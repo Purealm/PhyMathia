@@ -2435,7 +2435,7 @@ function _vizSpecRuntime() {
     }
     if (legend) {
       legend.innerHTML = series.map(function (s, i) {
-        return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
+        return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + esc(s.color) + '"></i>' + esc(s.label) + '</span>';
       }).join('');
     }
   }
@@ -3913,10 +3913,10 @@ function _vizSpecOscRuntime() {
     drawPhase(w, h, s);
     drawEnergyBar(w, h, e);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + kinetic + '"></i>' +
-        (WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + potential +
-        '"></i>' + (WORDS.potential || '当前势能') + '</span><span class="vz-legend-item"><i style="background:' +
-        totalColor + '"></i>' + (WORDS.totalEnergy || '当前机械能') + '</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(kinetic) + '"></i>' +
+        esc(WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + esc(potential) +
+        '"></i>' + esc(WORDS.potential || '当前势能') + '</span><span class="vz-legend-item"><i style="background:' +
+        esc(totalColor) + '"></i>' + esc(WORDS.totalEnergy || '当前机械能') + '</span>';
     }
   }
 
@@ -4903,8 +4903,8 @@ function _vizSpecVectorRuntime() {
           return { label: p.label, color: p.color, field: '' };
         }));
       legend.innerHTML = items.map(function (it) {
-        return '<span class="vz-legend-item"' + (it.field ? ' data-vz-field="' + it.field + '"' : '') +
-          '><i style="background:' + it.color + '"></i>' + esc(it.label) + '</span>';
+        return '<span class="vz-legend-item"' + (it.field ? ' data-vz-field="' + esc(it.field) + '"' : '') +
+          '><i style="background:' + esc(it.color) + '"></i>' + esc(it.label) + '</span>';
       }).join('');
     }
   }
@@ -5111,8 +5111,8 @@ function _vizSpecVectorRuntime() {
       var u = unitOf();
       var deg = Math.atan2(v.to[1] - v.from[1], v.to[0] - v.from[0]) * 180 / Math.PI;
       var magLabel = /N\b/.test(u) ? '|F|' : (/m\/s/.test(u) ? '|v|' : '|矢量|');
-      html += '<div class="vz-tip-row"><i style="background:' + v.color + '"></i><span>' + esc(v.label) + '</span></div>';
-      html += '<div class="vz-tip-row"><span>' + magLabel + '</span><b>' + fmt(v.mag, 3) + (u ? ' ' + u : '') + '</b></div>';
+      html += '<div class="vz-tip-row"><i style="background:' + esc(v.color) + '"></i><span>' + esc(v.label) + '</span></div>';
+      html += '<div class="vz-tip-row"><span>' + magLabel + '</span><b>' + fmt(v.mag, 3) + (u ? ' ' + esc(u) : '') + '</b></div>';
       html += '<div class="vz-tip-row"><span>θ</span><b>' + fmt(deg, 1) + '°</b></div>';
       if (v.paramDeps && v.paramDeps.length) {
         html += '<div class="vz-tip-slope">拖箭头尖端可调</div>';
@@ -6036,9 +6036,9 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, 'i = ' + fmt(g.ratio, 2) + ' · α = ' + fmt(g.alpha * 180 / Math.PI, 0) + '°', sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>主动轮</span>' +
-        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>从动轮</span>' +
-        '<span class="vz-legend-item"><i style="background:' + sum + '"></i>啮合线 / 力流</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>主动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>从动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(sum) + '"></i>啮合线 / 力流</span>';
     }
   }
 
@@ -6195,9 +6195,9 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, 'λ = r/l = ' + fmt(sInfo.ratio, 2), sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>曲柄</span>' +
-        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>连杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + green + '"></i>滑块</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(green) + '"></i>滑块</span>';
     }
   }
 
@@ -6380,10 +6380,10 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, f.type, sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>曲柄</span>' +
-        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>连杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + green + '"></i>摇杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + sum + '"></i>连杆中点轨迹</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(green) + '"></i>摇杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + esc(sum) + '"></i>连杆中点轨迹</span>';
     }
   }
 
