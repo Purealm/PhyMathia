@@ -26,6 +26,7 @@
      几条循环的公倍数很大，画面才不会“整只同时呼吸”的机械感。 */
   animation: phi-idle-float 4.6s ease-in-out infinite;
   transform-origin: 50% 82%;
+  rotate: var(--phi-body-lean, 0deg);
 }
 
 /* 落地投影：与 .phi-pet 同级（不随漂浮上移），只随高度缩放/变淡。
@@ -263,15 +264,26 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
   height: 12%;
   pointer-events: none;
   transform: translate(var(--phi-gaze-x, 0em), var(--phi-gaze-y, 0em));
-  transition: transform 90ms linear, scale 200ms ease;
+  /* 视线位移已由 JS 帧率无关阻尼平滑，去掉 90ms CSS transition 避免双重滞后 */
+  transition: scale 200ms ease;
   will-change: transform;
 }
 
-.phi-eyes-wrap .phi-eyes {
+.phi-eyes-wrap .phi-eyes,
+.phi-eyes-wrap .phi-happy-eyes {
   left: 0;
   top: 0;
   width: 100%;
   height: 100%;
+}
+
+.phi-happy-eyes {
+  left: 38.5%;
+  top: 45%;
+  width: 23%;
+  height: 12%;
+  opacity: 0;
+  transition: opacity 180ms ease;
 }
 
 .phi-eyes {
@@ -417,6 +429,10 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
   opacity: 0;
 }
 
+.phi-pet.is-celebrating .phi-happy-eyes {
+  opacity: 1;
+}
+
 .phi-pet.is-celebrating .phi-lamp-on {
   opacity: 1;
   animation: phi-celebrate-lamp 640ms ease-in-out infinite;
@@ -486,7 +502,18 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
 
 .phi-pet.is-working .phi-hand-left {
   animation: phi-work-tap-left 340ms ease-in-out infinite;
+  animation-delay: -170ms; /* 左右手错开半拍，模拟真实交替打字 */
 }
+
+.phi-pet.is-working .phi-kb-row i {
+  animation: phi-key-press 680ms steps(2, end) infinite;
+}
+.phi-pet.is-working .phi-kb-row:nth-child(1) i:nth-child(odd)  { animation-delay: -0.05s; }
+.phi-pet.is-working .phi-kb-row:nth-child(1) i:nth-child(even) { animation-delay: -0.38s; }
+.phi-pet.is-working .phi-kb-row:nth-child(2) i:nth-child(2n)   { animation-delay: -0.22s; }
+.phi-pet.is-working .phi-kb-row:nth-child(2) i:nth-child(3n)   { animation-delay: -0.52s; }
+.phi-pet.is-working .phi-kb-row:nth-child(3) i:nth-child(odd)  { animation-delay: -0.14s; }
+.phi-pet.is-working .phi-kb-row:nth-child(3) i:nth-child(even) { animation-delay: -0.46s; }
 
 .phi-pet.is-working .phi-eyes {
   transform: scaleY(0.24);
@@ -533,38 +560,112 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
   animation: phi-idle-wave 1.08s ease-in-out both;
 }
 
+.phi-pet.is-waving-left .phi-hand-left {
+  animation: phi-idle-wave-left 1.08s ease-in-out both;
+}
+
 .phi-pet.is-double-blink .phi-eyes {
   animation: phi-double-blink 380ms ease-in-out both;
 }
 
+/* 二次运动：蹦跳/落地/戳一下时灯泡跟随惯性微晃 */
+.phi-pet.is-hopping .phi-lamp-on {
+  animation: phi-lamp-bob 700ms ease-out both;
+}
+.phi-pet.is-landing .phi-lamp-on {
+  animation: phi-lamp-land 500ms ease-out both;
+}
+.phi-pet.is-poked .phi-lamp-on {
+  animation: phi-lamp-pop 520ms cubic-bezier(0.3, 1.3, 0.5, 1) both;
+}
+
+/* 落地投影联动：离地缩小变淡、落地压实、戳晕随重心微晃 */
+.phi-pet-root.state-hopping .phi-shadow {
+  animation: phi-shadow-hop 700ms cubic-bezier(0.3, 1.2, 0.52, 1) both;
+}
+.phi-pet-root.state-landing .phi-shadow {
+  animation: phi-shadow-land 500ms ease-out both;
+}
+.phi-pet-root.state-celebrate .phi-shadow {
+  animation: phi-shadow-celebrate 2.6s ease-in-out infinite;
+}
+.phi-pet-root.state-dragging .phi-shadow {
+  animation: none;
+  transform: scale(0.68, 0.72) translateY(5px);
+  opacity: 0.16;
+  transition: transform 180ms ease, opacity 180ms ease;
+}
+.phi-pet-root.state-dizzy .phi-shadow {
+  animation: phi-shadow-dizzy 1280ms ease-in-out both;
+}
+
 /* 被点一下：眼睛变弯，身体先压后弹（点击同时仍会开面板，不抢交互） */
 .phi-pet.is-poked .phi-eyes { opacity: 0; }
+.phi-pet.is-poked .phi-happy-eyes { opacity: 1; }
+
+/* 连戳 3 次：站不稳左右晃悠 + 灯泡乱摆 + × × 眼，最后快速甩头回神 */
+.phi-pet.is-dizzy .phi-character {
+  animation: phi-dizzy-wobble 1280ms cubic-bezier(0.36, 0.08, 0.3, 1) both;
+}
+.phi-pet.is-dizzy .phi-lamp-on {
+  opacity: 1;
+  animation: phi-dizzy-lamp 1280ms ease-in-out both;
+}
+.phi-pet.is-dizzy .phi-lamp-off {
+  opacity: 0;
+  animation: none;
+}
+.phi-pet.is-dizzy .phi-hand-right {
+  animation: phi-dizzy-hand-r 1280ms ease-in-out both;
+}
+.phi-pet.is-dizzy .phi-hand-left {
+  animation: phi-dizzy-hand-l 1280ms ease-in-out both;
+}
+.phi-pet.is-dizzy .phi-eyes {
+  animation: phi-dizzy-eyes 1280ms linear both;
+}
+.phi-pet.is-dizzy .phi-happy-eyes {
+  opacity: 0;
+}
+.phi-pet.is-dizzy .phi-eyes-x {
+  animation: phi-dizzy-eyes-x 1280ms linear both;
+}
+
+/* 长时间无人交互：轻微打盹（hover / 点击 / 拖拽 / 切状态即醒） */
+.phi-pet.is-drowsy {
+  animation: phi-drowsy-float 6.4s ease-in-out infinite;
+}
+.phi-pet.is-drowsy .phi-character {
+  animation: phi-drowsy-nod 5.4s ease-in-out infinite;
+}
+.phi-pet.is-drowsy .phi-eyes {
+  transform: scaleY(0.32);
+  transition: transform 600ms ease;
+}
+.phi-pet.is-drowsy .phi-lamp-on {
+  opacity: 0.45;
+  filter: brightness(0.75);
+  animation: none;
+}
 
 /* 鼠标靠近：眼睛睁大一点，像注意到你了 */
-.phi-pet-root:hover .phi-pet:not(.is-working):not(.is-celebrating):not(.is-erroring) .phi-eyes-wrap {
+.phi-pet-root:hover .phi-pet:not(.is-working):not(.is-celebrating):not(.is-erroring):not(.is-dizzy):not(.is-drowsy) .phi-eyes-wrap {
   scale: 1.06 1.1;
 }
 
-/* 拖拽：停掉漂浮、按拖动方向倾斜，松手落地压一下 */
+/* 拖拽：停掉漂浮、由 JS 逐帧滞后驱动倾角，松手落地压一下 */
 .phi-pet.is-dragging {
   animation: none;
   rotate: var(--phi-drag-tilt, 0deg);
-  transition: rotate 110ms ease-out;
 }
 
 .phi-pet.is-dragging .phi-character {
   animation: phi-drag-stretch 760ms ease-in-out infinite;
 }
 
+/* 状态切换过渡：只做轻弹衔接，不再冻结子部件动画 */
 .phi-pet.is-phi-mode-transitioning .phi-character {
-  animation: phi-mode-transition 420ms ease both;
-}
-
-.phi-pet.is-phi-mode-transitioning .phi-hand,
-.phi-pet.is-phi-mode-transitioning .phi-eyes,
-.phi-pet.is-phi-mode-transitioning .phi-lamp-on,
-.phi-pet.is-phi-mode-transitioning .phi-lamp-off {
-  animation-play-state: paused;
+  animation: phi-mode-transition 280ms cubic-bezier(0.3, 1.25, 0.5, 1) both;
 }
 
 @keyframes phi-bounce {
@@ -602,9 +703,9 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
 
 @keyframes phi-tilt {
   0% { rotate: 0deg; }
-  24% { rotate: 2.6deg; }
-  48% { rotate: 2.1deg; }
-  72% { rotate: -1.2deg; }
+  24% { rotate: calc(3.2deg * var(--phi-tilt-dir, 1)); }
+  48% { rotate: calc(2.4deg * var(--phi-tilt-dir, 1)); }
+  72% { rotate: calc(-1.3deg * var(--phi-tilt-dir, 1)); }
   100% { rotate: 0deg; }
 }
 
@@ -780,6 +881,134 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
   47%, 68% { opacity: 1; }
 }
 
+@keyframes phi-idle-wave-left {
+  0%, 100% { transform: translateY(0) scaleY(1) rotate(0deg); }
+  16% { transform: translateY(-74%) scaleY(-1) rotate(14deg); }
+  38% { transform: translateY(-74%) scaleY(-1) rotate(30deg); }
+  58% { transform: translateY(-74%) scaleY(-1) rotate(8deg); }
+  78% { transform: translateY(-74%) scaleY(-1) rotate(26deg); }
+}
+
+@keyframes phi-key-press {
+  0%, 100% { filter: brightness(1); transform: translateY(0); }
+  50% { filter: brightness(1.38); transform: translateY(1px); }
+}
+
+@keyframes phi-shadow-hop {
+  0%, 100% { transform: scale(1, 1); opacity: 0.42; }
+  14% { transform: scale(1.08, 1.04); opacity: 0.5; }
+  40% { transform: scale(0.66, 0.72); opacity: 0.16; }
+  56% { transform: scale(1.12, 1.06); opacity: 0.52; }
+  70% { transform: scale(0.92, 0.94); opacity: 0.34; }
+}
+
+@keyframes phi-shadow-land {
+  0% { transform: scale(0.84, 0.86); opacity: 0.25; }
+  38% { transform: scale(1.15, 1.08); opacity: 0.54; }
+  100% { transform: scale(1, 1); opacity: 0.42; }
+}
+
+@keyframes phi-shadow-celebrate {
+  0%, 100% { transform: scale(1, 1); opacity: 0.42; }
+  16% { transform: scale(0.7, 0.76); opacity: 0.18; }
+  26% { transform: scale(1.08, 1.04); opacity: 0.48; }
+  36% { transform: scale(0.76, 0.8); opacity: 0.22; }
+  46% { transform: scale(1.06, 1.03); opacity: 0.46; }
+}
+
+@keyframes phi-lamp-bob {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  18% { transform: translateY(4%) rotate(-4deg); }
+  46% { transform: translateY(-6%) rotate(6deg); }
+  66% { transform: translateY(5%) rotate(-5deg); }
+}
+
+@keyframes phi-lamp-land {
+  0% { transform: translateY(-4%) scale(1); }
+  38% { transform: translateY(8%) scale(1.08, 0.9); }
+  70% { transform: translateY(-3%) scale(0.96, 1.06); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes phi-lamp-pop {
+  0% { scale: 1; }
+  42% { scale: 1.24; }
+  100% { scale: 1; }
+}
+
+@keyframes phi-dizzy-wobble {
+  0% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  12% { transform: translate(-4.5%, 1.5%) rotate(-10deg) scale(1.04, 0.95); }
+  28% { transform: translate(4.5%, 1%) rotate(9.5deg) scale(1.03, 0.96); }
+  44% { transform: translate(-3.5%, 2%) rotate(-8deg) scale(1.04, 0.95); }
+  58% { transform: translate(3%, 1%) rotate(6.5deg) scale(1.02, 0.97); }
+  70% { transform: translate(0, 2%) rotate(0deg) scale(1.06, 0.92); }
+  78% { transform: translate(-2.5%, -1.5%) rotate(-8.5deg) scale(0.98, 1.03); }
+  85% { transform: translate(2.5%, -1.5%) rotate(7.5deg) scale(0.98, 1.03); }
+  92% { transform: translate(-1%, -0.5%) rotate(-3deg) scale(0.99, 1.01); }
+  100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+}
+
+@keyframes phi-dizzy-lamp {
+  0%, 100% { transform: rotate(0deg) scale(1); filter: brightness(1); }
+  16% { transform: rotate(18deg) scale(0.96); filter: brightness(0.75); }
+  32% { transform: rotate(-19deg) scale(0.96); filter: brightness(0.65); }
+  48% { transform: rotate(15deg) scale(0.97); filter: brightness(0.75); }
+  62% { transform: rotate(-12deg) scale(0.98); filter: brightness(0.7); }
+  78% { transform: rotate(14deg) scale(1.05); filter: brightness(1.1); }
+  86% { transform: rotate(-13deg) scale(1.12); filter: brightness(1.35); }
+  94% { transform: rotate(5deg) scale(1.04); filter: brightness(1.15); }
+}
+
+@keyframes phi-dizzy-hand-r {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  16% { transform: rotate(28deg) translateY(-10%); }
+  32% { transform: rotate(-16deg) translateY(6%); }
+  48% { transform: rotate(22deg) translateY(-8%); }
+  62% { transform: rotate(-12deg) translateY(4%); }
+  82% { transform: rotate(-20deg) translateY(-6%); }
+}
+
+@keyframes phi-dizzy-hand-l {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  16% { transform: rotate(16deg) translateY(6%); }
+  32% { transform: rotate(-28deg) translateY(-10%); }
+  48% { transform: rotate(12deg) translateY(4%); }
+  62% { transform: rotate(-22deg) translateY(-8%); }
+  82% { transform: rotate(20deg) translateY(-6%); }
+}
+
+@keyframes phi-dizzy-eyes {
+  0%, 76% { opacity: 0; }
+  86%, 100% { opacity: 1; }
+}
+
+@keyframes phi-dizzy-eyes-x {
+  0%, 74% { opacity: 1; }
+  84%, 100% { opacity: 0; }
+}
+
+@keyframes phi-shadow-dizzy {
+  0%, 100% { transform: translateX(0) scale(1, 1); opacity: 0.45; }
+  12% { transform: translateX(-5px) scale(1.04, 1); opacity: 0.48; }
+  28% { transform: translateX(5px) scale(1.03, 1); opacity: 0.48; }
+  44% { transform: translateX(-4px) scale(1.04, 1); opacity: 0.48; }
+  58% { transform: translateX(3px) scale(1.02, 1); opacity: 0.46; }
+  78% { transform: translateX(-2px) scale(0.95, 0.95); opacity: 0.38; }
+  86% { transform: translateX(2px) scale(0.95, 0.95); opacity: 0.38; }
+}
+
+@keyframes phi-drowsy-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+@keyframes phi-drowsy-nod {
+  0%, 62%, 100% { transform: translateY(0) rotate(0deg); }
+  78% { transform: translateY(3%) rotate(4.5deg); }
+  86% { transform: translateY(-2.5%) rotate(-1.5deg); }
+}
+
 /* 浅色主题适配：气泡/阴影/辉光更柔和，保证在浅色背景下可见 */
 [data-theme="light"] .phi-pet-root,
 html[data-theme="light"] .phi-pet-root {
@@ -840,8 +1069,15 @@ html[data-theme="light"] .phi-pet-root {
   .phi-pet.is-poked .phi-character,
   .phi-pet.is-landing .phi-character,
   .phi-pet.is-waving .phi-hand-right,
+  .phi-pet.is-waving-left .phi-hand-left,
   .phi-pet.is-double-blink .phi-eyes,
-  .phi-pet.is-dragging .phi-character {
+  .phi-pet.is-dragging .phi-character,
+  .phi-pet.is-dizzy .phi-character,
+  .phi-pet.is-dizzy .phi-hand,
+  .phi-pet.is-dizzy .phi-lamp-on,
+  .phi-pet.is-drowsy,
+  .phi-pet.is-drowsy .phi-character,
+  .phi-pet.is-working .phi-kb-row i {
     animation: none !important;
   }
 
@@ -883,6 +1119,10 @@ html[data-theme="light"] .phi-pet-root {
 
   .phi-pet.is-celebrating .phi-eyes {
     opacity: 0;
+  }
+
+  .phi-pet.is-celebrating .phi-happy-eyes {
+    opacity: 1;
   }
 
   .phi-pet.is-erroring .phi-character,

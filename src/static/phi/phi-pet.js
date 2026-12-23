@@ -86,11 +86,14 @@
       root.__phiTransitionTimer = window.setTimeout(function () {
         root.classList.remove("is-phi-mode-transitioning");
         root.__phiTransitionTimer = 0;
-      }, 460);
+      }, 300);
     }
     root.classList.toggle("is-working", nextMode === "working");
     root.classList.toggle("is-celebrating", nextMode === "celebrate");
     root.classList.toggle("is-erroring", nextMode === "error");
+    if (root.parentNode && root.parentNode.classList) {
+      root.parentNode.classList.toggle("state-celebrate", nextMode === "celebrate");
+    }
     root.dataset.phiMode = nextMode;
     if (nextMode === "celebrate") randomizeConfetti(root);
     updateModeText(root, nextMode);
@@ -106,13 +109,20 @@
 
     var destroyed = false;
     var toggle = root.closest(".phi-card")?.querySelector("[data-phi-mode-toggle]");
+    var hostRoot = root.parentNode && root.parentNode.classList ? root.parentNode : null;
     var blinkTimer = 0, blinkEndTimer = 0;
     var saccadeTimer = 0, behaviorTimer = 0, behaviorEndTimer = 0;
-    var perkTimer = 0, pokeTimer = 0, landingTimer = 0;
+    var perkTimer = 0, pokeTimer = 0, landingTimer = 0, dizzyTimer = 0, drowsyTimer = 0;
+    var shadowTimer = 0;
+    var clickTimes = [];
+    var drowsy = false;
 
-    // ---------- 结构补丁：眼睛外层（只负责视线位移）＋落地投影 ----------
-    // 在 JS 里补，而不是改 harness.js 的内联 SVG 模板：模板里那串像素路径太长，
-    // 且 preview 页共用同一份 phi-pet.js，补丁自动对两边生效。
+    // 拖拽滞后与倾角参数（适中档 ~42ms 时间常数，与 harness.js 拖拽追随同步）
+    var DRAG_POS_RATE = 23;
+    var DRAG_TILT_GAIN = 0.65;
+    var DRAG_TILT_RATE = 16;
+
+    // ---------- 结构补丁：眼睛外层（只负责视线位移）＋像素弯眼＋落地投影 ----------
     var eyesWrap = root.querySelector(".phi-eyes-wrap");
     if (!eyesWrap && eyes.parentNode) {
       eyesWrap = document.createElement("div");
@@ -122,6 +132,12 @@
       eyesWrap.appendChild(eyes);
     }
 
+    if (eyesWrap && !root.querySelector(".phi-happy-eyes")) {
+      var tmp = document.createElement("div");
+      tmp.innerHTML = '<svg class="phi-part phi-happy-eyes" viewBox="0 0 25 14" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="2" y="4" width="3" height="1" fill="var(--phi-outline)"/><rect x="1" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="5" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="5" width="3" height="1" fill="var(--phi-eye)"/><rect x="0" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="3" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="4" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="0" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="4" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="5" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="1" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="5" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="4" width="3" height="1" fill="var(--phi-outline)"/><rect x="19" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="5" width="3" height="1" fill="var(--phi-eye)"/><rect x="18" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="21" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="19" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="22" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="18" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="22" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="19" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="23" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="8" width="1" height="1" fill="var(--phi-outline)"/></svg>';
+      if (tmp.firstChild) eyesWrap.appendChild(tmp.firstChild);
+    }
+
     if (root.parentNode && !root.parentNode.querySelector(".phi-shadow")) {
       var shadowEl = document.createElement("div");
       shadowEl.className = "phi-shadow";
@@ -129,10 +145,50 @@
       root.parentNode.insertBefore(shadowEl, root);
     }
 
-    // ---------- 视线：落在椭圆上，逐帧阻尼跟随 ----------
-    // 坐标写在 --phi-gaze-x/y（em），由 .phi-eyes-wrap 的 transform 消费；
-    // 眨眼/工作眯眼仍走 .phi-eyes 自己的 scaleY，两层互不打架。
-    var gaze = { x: 0, y: 0, tx: 0, ty: 0, raf: 0, rect: null, rectAt: 0, hovering: false };
+    function pulseHostState(cls, ms) {
+      if (!hostRoot) return;
+      hostRoot.classList.remove("state-hopping", "state-landing", "state-dizzy");
+      void hostRoot.offsetWidth;
+      hostRoot.classList.add(cls);
+      window.clearTimeout(shadowTimer);
+      shadowTimer = window.setTimeout(function () {
+        if (hostRoot) hostRoot.classList.remove(cls);
+      }, ms);
+    }
+
+    function wakeUp(withPerk) {
+      if (drowsy) {
+        drowsy = false;
+        root.classList.remove("is-drowsy");
+        if (withPerk && getMode(root) === "idle" && !REDUCED_MOTION) {
+          window.clearTimeout(perkTimer);
+          pulse("is-perking");
+          perkTimer = window.setTimeout(function () { root.classList.remove("is-perking"); }, 520);
+        }
+      }
+      scheduleDrowsy();
+    }
+
+    function scheduleDrowsy() {
+      window.clearTimeout(drowsyTimer);
+      if (destroyed || REDUCED_MOTION) return;
+      drowsyTimer = window.setTimeout(function () {
+        if (!destroyed && !document.hidden && getMode(root) === "idle" && !drag.active && !gaze.hovering) {
+          drowsy = true;
+          clearBehavior();
+          root.classList.add("is-drowsy");
+          gaze.tx = 0; gaze.ty = 0; gaze.tLean = 0;
+          kickMotion();
+        } else {
+          scheduleDrowsy();
+        }
+      }, 35000);
+    }
+
+    // ---------- 统一帧率无关阻尼循环：视线 + 身体微偏 + 拖拽滞后倾角 ----------
+    var gaze = { x: 0, y: 0, tx: 0, ty: 0, lean: 0, tLean: 0, rect: null, rectAt: 0, hovering: false };
+    var drag = { active: false, moved: false, startX: 0, startY: 0, x: 0, y: 0, tx: 0, ty: 0, tilt: 0 };
+    var motionRaf = 0, lastFrameTs = 0;
 
     function eyesCenter() {
       var now = Date.now();
@@ -145,29 +201,73 @@
       return gaze.rect;
     }
 
-    function applyGaze() {
+    function applyMotionStyles() {
       root.style.setProperty("--phi-gaze-x", gaze.x.toFixed(4) + "em");
       root.style.setProperty("--phi-gaze-y", gaze.y.toFixed(4) + "em");
+      root.style.setProperty("--phi-body-lean", gaze.lean.toFixed(2) + "deg");
+      if (drag.active || Math.abs(drag.tilt) > 0.05) {
+        root.style.setProperty("--phi-drag-tilt", drag.tilt.toFixed(2) + "deg");
+      } else {
+        root.style.removeProperty("--phi-drag-tilt");
+      }
     }
 
-    function stepGaze() {
-      gaze.raf = 0;
+    function stepMotion(now) {
+      motionRaf = 0;
       if (destroyed) return;
-      var ease = 0.2;
-      gaze.x += (gaze.tx - gaze.x) * ease;
-      gaze.y += (gaze.ty - gaze.y) * ease;
-      var settled = Math.abs(gaze.tx - gaze.x) < 0.0004 && Math.abs(gaze.ty - gaze.y) < 0.0004;
-      if (settled) {
+      var ts = typeof now === "number" ? now : performance.now();
+      var dt = lastFrameTs ? Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) / 1000)) : 0.016;
+      lastFrameTs = ts;
+
+      // 视线与头部微偏（帧率无关指数平滑）
+      var kGaze = 1 - Math.exp(-14 * dt);
+      var kLean = 1 - Math.exp(-8 * dt);
+      gaze.x += (gaze.tx - gaze.x) * kGaze;
+      gaze.y += (gaze.ty - gaze.y) * kGaze;
+      gaze.lean += (gaze.tLean - gaze.lean) * kLean;
+
+      var gazeSettled = Math.abs(gaze.tx - gaze.x) < 0.0004
+                     && Math.abs(gaze.ty - gaze.y) < 0.0004
+                     && Math.abs(gaze.tLean - gaze.lean) < 0.03;
+      if (gazeSettled) {
         gaze.x = gaze.tx;
         gaze.y = gaze.ty;
+        gaze.lean = gaze.tLean;
       }
-      applyGaze();
-      if (!settled) kickGaze();
+
+      // 拖拽滞后估算（与 harness.js 同参 k = 23/s）直接驱动倾角，停手自动回正
+      var lagX = drag.tx - drag.x;
+      var lagY = drag.ty - drag.y;
+      var kPos = 1 - Math.exp(-DRAG_POS_RATE * dt);
+      drag.x += lagX * kPos;
+      drag.y += lagY * kPos;
+      if (Math.abs(drag.tx - drag.x) < 0.05) drag.x = drag.tx;
+      if (Math.abs(drag.ty - drag.y) < 0.05) drag.y = drag.ty;
+
+      var targetTilt = (drag.active && drag.moved)
+        ? Math.max(-13, Math.min(13, lagX * DRAG_TILT_GAIN))
+        : 0;
+      drag.tilt += (targetTilt - drag.tilt) * (1 - Math.exp(-DRAG_TILT_RATE * dt));
+      if (Math.abs(drag.tilt - targetTilt) < 0.04) drag.tilt = targetTilt;
+
+      var dragSettled = !drag.active
+                     && drag.x === drag.tx
+                     && drag.y === drag.ty
+                     && drag.tilt === 0;
+
+      applyMotionStyles();
+      if (!gazeSettled || !dragSettled) {
+        kickMotion();
+      } else {
+        lastFrameTs = 0;
+      }
     }
 
-    function kickGaze() {
-      if (destroyed || gaze.raf) return;
-      gaze.raf = window.requestAnimationFrame ? window.requestAnimationFrame(stepGaze) : window.setTimeout(stepGaze, 16);
+    function kickMotion() {
+      if (destroyed || motionRaf) return;
+      motionRaf = window.requestAnimationFrame
+        ? window.requestAnimationFrame(stepMotion)
+        : window.setTimeout(function () { stepMotion(performance.now()); }, 16);
     }
 
     function aimAt(clientX, clientY) {
@@ -178,31 +278,34 @@
       if (dist < 6) {
         gaze.tx = 0;
         gaze.ty = 0;
-        kickGaze();
+        gaze.tLean = 0;
+        kickMotion();
         return;
       }
       // 近了看满、远了收一点：仍是那个方向，但不会“死死盯着”
       var strength = 0.4 + 0.6 * Math.max(0, 1 - dist / 560);
       gaze.tx = (dx / dist) * GAZE_X * strength;
       gaze.ty = (dy / dist) * GAZE_Y * strength;
-      kickGaze();
+      gaze.tLean = (dx / dist) * 2.2 * strength;
+      kickMotion();
     }
 
     function scheduleSaccade() {
       if (destroyed) return;
       saccadeTimer = window.setTimeout(function () {
-        if (!document.hidden && getMode(root) === "idle" && !gaze.hovering) {
+        if (!document.hidden && getMode(root) === "idle" && !gaze.hovering && !drowsy) {
           var angle = Math.random() * Math.PI * 2;
           var radius = 0.3 + Math.random() * 0.7;
           gaze.tx = Math.cos(angle) * GAZE_X * radius;
           gaze.ty = Math.sin(angle) * GAZE_Y * radius;
-          kickGaze();
+          gaze.tLean = Math.cos(angle) * 1.1 * radius;
+          kickMotion();
         }
         scheduleSaccade();
       }, 1500 + Math.random() * 3400);
     }
 
-    // ---------- 待机微行为：歪头 / 蹦一下 / 招手 / 连眨两下 ----------
+    // ---------- 待机微行为：左右歪头 / 蹦一下 / 左右招手 / 连眨两下 ----------
     function pickBehavior() {
       var total = 0, i;
       for (i = 0; i < BEHAVIORS.length; i++) total += BEHAVIORS[i].weight;
@@ -216,21 +319,33 @@
 
     function clearBehavior() {
       for (var i = 0; i < BEHAVIORS.length; i++) root.classList.remove(BEHAVIORS[i].cls);
+      root.classList.remove("is-waving-left");
     }
 
     function scheduleBehavior(delay) {
       if (destroyed || REDUCED_MOTION) return;
       behaviorTimer = window.setTimeout(function () {
-        if (document.hidden || getMode(root) !== "idle" || root.classList.contains("is-dragging")) {
+        if (document.hidden || getMode(root) !== "idle" || root.classList.contains("is-dragging") || drowsy || root.classList.contains("is-dizzy")) {
           scheduleBehavior(2200);
           return;
         }
         clearBehavior();
         var behavior = pickBehavior();
-        root.classList.add(behavior.cls);
+        var activeCls = behavior.cls;
+        if (activeCls === "is-tilting") {
+          var dir = Math.random() < 0.5 ? -1 : 1;
+          root.style.setProperty("--phi-tilt-dir", String(dir));
+          gaze.tx = dir * GAZE_X * 0.85;
+          gaze.ty = -GAZE_Y * 0.25;
+          kickMotion();
+        } else if (activeCls === "is-waving" && Math.random() < 0.5) {
+          activeCls = "is-waving-left";
+        } else if (activeCls === "is-hopping") {
+          pulseHostState("state-hopping", 720);
+        }
+        root.classList.add(activeCls);
         behaviorEndTimer = window.setTimeout(function () {
-          root.classList.remove(behavior.cls);
-          // 间隔本身也随机：同一套动作不会踩出可预期的节拍
+          root.classList.remove(activeCls);
           scheduleBehavior(4200 + Math.random() * 7600);
         }, behavior.ms);
       }, typeof delay === "number" ? delay : 5200 + Math.random() * 7000);
@@ -248,16 +363,19 @@
     function onPointerMove(event) {
       if (event.pointerType === "touch") return;
       if (getMode(root) !== "idle") return;
+      if (drowsy) return;
       aimAt(event.clientX, event.clientY);
     }
 
     function onPointerEnter(event) {
       gaze.hovering = true;
+      var wasDrowsy = drowsy;
+      wakeUp(false);
       if (typeof event.clientX === "number") aimAt(event.clientX, event.clientY);
-      if (getMode(root) === "idle" && !REDUCED_MOTION) {
+      if (getMode(root) === "idle" && !REDUCED_MOTION && !root.classList.contains("is-dizzy")) {
         window.clearTimeout(perkTimer);
         pulse("is-perking");
-        perkTimer = window.setTimeout(function () { root.classList.remove("is-perking"); }, 520);
+        perkTimer = window.setTimeout(function () { root.classList.remove("is-perking"); }, wasDrowsy ? 560 : 520);
       }
     }
 
@@ -267,47 +385,75 @@
 
     function onClick() {
       if (suppressPoke) return;
+      wakeUp(false);
       if (getMode(root) !== "idle" || REDUCED_MOTION) return;
+
+      var now = Date.now();
+      clickTimes = clickTimes.filter(function (t) { return now - t < 1100; });
+      clickTimes.push(now);
+
+      if (clickTimes.length >= 3) {
+        clickTimes = [];
+        window.clearTimeout(pokeTimer);
+        window.clearTimeout(dizzyTimer);
+        root.classList.remove("is-poked");
+        pulse("is-dizzy");
+        pulseHostState("state-dizzy", 1280);
+        dizzyTimer = window.setTimeout(function () {
+          root.classList.remove("is-dizzy");
+        }, 1280);
+        return;
+      }
+
+      if (root.classList.contains("is-dizzy")) return;
       window.clearTimeout(pokeTimer);
       pulse("is-poked");
       pokeTimer = window.setTimeout(function () { root.classList.remove("is-poked"); }, 620);
     }
 
-    // 拖拽由 harness.js 负责位移（内联 left/top），这里只观察手势做姿态反应
-    var dragActive = false, dragMoved = false, dragStartX = 0, dragStartY = 0;
-
+    // 拖拽由 harness.js 负责实际 left/top 平滑位移，这里同步估算滞后量做姿态反应
     function onPointerDown(event) {
       if (event.pointerType === "mouse" && event.button !== 0) return;
-      dragActive = true;
-      dragMoved = false;
-      dragStartX = event.clientX;
-      dragStartY = event.clientY;
+      wakeUp(false);
+      drag.active = true;
+      drag.moved = false;
+      drag.startX = event.clientX;
+      drag.startY = event.clientY;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      drag.tx = event.clientX;
+      drag.ty = event.clientY;
     }
 
     function onDragMove(event) {
-      if (!dragActive) return;
-      var dx = event.clientX - dragStartX;
-      var dy = event.clientY - dragStartY;
-      if (!dragMoved && Math.abs(dx) + Math.abs(dy) > 5) {
-        dragMoved = true;
+      if (!drag.active) return;
+      var dx = event.clientX - drag.startX;
+      var dy = event.clientY - drag.startY;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+        drag.moved = true;
         root.classList.add("is-dragging");
+        if (hostRoot) hostRoot.classList.add("state-dragging");
       }
-      if (!dragMoved) return;
-      var tilt = Math.max(-8, Math.min(8, dx * 0.45));
-      root.style.setProperty("--phi-drag-tilt", tilt.toFixed(2) + "deg");
+      if (!drag.moved) return;
+      drag.tx = event.clientX;
+      drag.ty = event.clientY;
+      kickMotion();
     }
 
     function onPointerUp() {
-      if (!dragActive) return;
-      dragActive = false;
-      if (!dragMoved) return;
+      if (!drag.active) return;
+      drag.active = false;
+      if (hostRoot) hostRoot.classList.remove("state-dragging");
+      if (!drag.moved) return;
+      drag.moved = false;
       suppressPoke = true;
       window.setTimeout(function () { suppressPoke = false; }, 0);
       root.classList.remove("is-dragging");
-      root.style.removeProperty("--phi-drag-tilt");
+      kickMotion();
       if (!REDUCED_MOTION) {
         window.clearTimeout(landingTimer);
         pulse("is-landing");
+        pulseHostState("state-landing", 520);
         landingTimer = window.setTimeout(function () { root.classList.remove("is-landing"); }, 520);
       }
     }
@@ -315,20 +461,29 @@
     function onWindowBlur() {
       gaze.tx = 0;
       gaze.ty = 0;
-      kickGaze();
+      gaze.tLean = 0;
+      kickMotion();
     }
 
     // 模式切换时清掉待机类，避免「工作时还在招手」
     root.__phiModeChanged = function (mode) {
       clearBehavior();
+      drowsy = false;
+      clickTimes = [];
       window.clearTimeout(perkTimer);
       window.clearTimeout(pokeTimer);
       window.clearTimeout(landingTimer);
-      root.classList.remove("is-perking", "is-poked", "is-landing", "is-dragging");
+      window.clearTimeout(dizzyTimer);
+      window.clearTimeout(shadowTimer);
+      root.classList.remove("is-perking", "is-poked", "is-landing", "is-dragging", "is-dizzy", "is-drowsy");
+      if (hostRoot) hostRoot.classList.remove("state-hopping", "state-landing", "state-dragging", "state-dizzy");
       if (mode !== "idle") {
         gaze.tx = 0;
         gaze.ty = 0;
-        kickGaze();
+        gaze.tLean = 0;
+        kickMotion();
+      } else {
+        scheduleDrowsy();
       }
     };
 
@@ -346,7 +501,7 @@
       }
 
       blinkTimer = window.setTimeout(function () {
-        if (document.visibilityState !== "hidden" && getMode(root) !== "celebrate" && getMode(root) !== "error") {
+        if (document.visibilityState !== "hidden" && getMode(root) !== "celebrate" && getMode(root) !== "error" && !drowsy && !root.classList.contains("is-dizzy")) {
           eyes.classList.remove("is-blinking");
           void eyes.offsetWidth;
           eyes.classList.add("is-blinking");
@@ -366,7 +521,10 @@
     if (toggle) toggle.addEventListener("click", handleToggle);
     updateModeText(root, getMode(root));
     if (getMode(root) === "working") root.classList.add("is-working");
-    if (getMode(root) === "celebrate") root.classList.add("is-celebrating");
+    if (getMode(root) === "celebrate") {
+      root.classList.add("is-celebrating");
+      if (hostRoot) hostRoot.classList.add("state-celebrate");
+    }
     if (getMode(root) === "error") root.classList.add("is-erroring");
     randomizeConfetti(root);
     scheduleBlink();
@@ -383,15 +541,20 @@
       root.addEventListener("click", onClick);
       scheduleSaccade();
       scheduleBehavior(2600 + Math.random() * 4200);
-      applyGaze();
+      scheduleDrowsy();
+      applyMotionStyles();
     }
 
     return function destroy() {
       destroyed = true;
-      var timers = [blinkTimer, blinkEndTimer, saccadeTimer, behaviorTimer, behaviorEndTimer, perkTimer, pokeTimer, landingTimer, root.__phiTransitionTimer];
+      var timers = [
+        blinkTimer, blinkEndTimer, saccadeTimer, behaviorTimer, behaviorEndTimer,
+        perkTimer, pokeTimer, landingTimer, dizzyTimer, drowsyTimer, shadowTimer,
+        root.__phiTransitionTimer
+      ];
       for (var i = 0; i < timers.length; i++) window.clearTimeout(timers[i]);
       root.__phiTransitionTimer = 0;
-      if (gaze.raf && window.cancelAnimationFrame) window.cancelAnimationFrame(gaze.raf);
+      if (motionRaf && window.cancelAnimationFrame) window.cancelAnimationFrame(motionRaf);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointermove", onDragMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -402,9 +565,12 @@
       root.removeEventListener("pointerdown", onPointerDown);
       root.removeEventListener("click", onClick);
       clearBehavior();
-      root.classList.remove("is-poked", "is-perking", "is-landing", "is-dragging", "is-blinking");
+      root.classList.remove("is-poked", "is-perking", "is-landing", "is-dragging", "is-blinking", "is-dizzy", "is-drowsy");
+      if (hostRoot) hostRoot.classList.remove("state-hopping", "state-landing", "state-dragging", "state-dizzy", "state-celebrate");
       root.style.removeProperty("--phi-gaze-x");
       root.style.removeProperty("--phi-gaze-y");
+      root.style.removeProperty("--phi-body-lean");
+      root.style.removeProperty("--phi-tilt-dir");
       root.style.removeProperty("--phi-drag-tilt");
       root.__phiModeChanged = null;
       if (toggle) toggle.removeEventListener("click", handleToggle);
@@ -445,6 +611,7 @@
     + '<svg class="phi-part phi-hand phi-hand-right" viewBox="0 0 13 16" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="6" y="0" width="5" height="1" fill="var(--phi-outline)"/><rect x="5" y="1" width="2" height="1" fill="var(--phi-outline)"/><rect x="10" y="1" width="1" height="1" fill="var(--phi-outline)"/><rect x="5" y="2" width="1" height="1" fill="var(--phi-outline)"/><rect x="10" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="3" width="3" height="1" fill="var(--phi-outline)"/><rect x="11" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="3" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="11" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="11" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="6" width="3" height="1" fill="var(--phi-outline)"/><rect x="11" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="10" y="7" width="3" height="1" fill="var(--phi-outline)"/><rect x="0" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="12" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="12" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="13" width="3" height="1" fill="var(--phi-outline)"/><rect x="9" y="13" width="1" height="1" fill="var(--phi-outline)"/><rect x="11" y="13" width="2" height="1" fill="var(--phi-outline)"/><rect x="2" y="14" width="2" height="1" fill="var(--phi-outline)"/><rect x="9" y="14" width="3" height="1" fill="var(--phi-outline)"/><rect x="3" y="15" width="7" height="1" fill="var(--phi-outline)"/><rect x="7" y="1" width="3" height="1" fill="var(--phi-body-hi)"/><rect x="6" y="2" width="4" height="1" fill="var(--phi-body-hi)"/><rect x="6" y="3" width="5" height="1" fill="var(--phi-body-hi)"/><rect x="4" y="4" width="7" height="1" fill="var(--phi-body-hi)"/><rect x="4" y="5" width="7" height="1" fill="var(--phi-body)"/><rect x="3" y="6" width="8" height="1" fill="var(--phi-body)"/><rect x="1" y="7" width="9" height="1" fill="var(--phi-body)"/><rect x="1" y="8" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="9" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="10" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="11" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="12" width="11" height="1" fill="var(--phi-body-shadow)"/><rect x="3" y="13" width="6" height="1" fill="var(--phi-body-shadow)"/><rect x="10" y="13" width="1" height="1" fill="var(--phi-body-shadow)"/><rect x="4" y="14" width="5" height="1" fill="var(--phi-body-shadow)"/></svg>'
     + '<svg class="phi-part phi-hand phi-hand-left" viewBox="0 0 13 16" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="2" y="0" width="5" height="1" fill="var(--phi-outline)"/><rect x="2" y="1" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="1" width="2" height="1" fill="var(--phi-outline)"/><rect x="1" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="7" y="2" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="7" y="3" width="3" height="1" fill="var(--phi-outline)"/><rect x="1" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="9" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="9" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="1" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="10" y="6" width="3" height="1" fill="var(--phi-outline)"/><rect x="0" y="7" width="3" height="1" fill="var(--phi-outline)"/><rect x="12" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="12" width="1" height="1" fill="var(--phi-outline)"/><rect x="12" y="12" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="13" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="13" width="1" height="1" fill="var(--phi-outline)"/><rect x="10" y="13" width="3" height="1" fill="var(--phi-outline)"/><rect x="1" y="14" width="3" height="1" fill="var(--phi-outline)"/><rect x="9" y="14" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="15" width="7" height="1" fill="var(--phi-outline)"/><rect x="3" y="1" width="3" height="1" fill="var(--phi-body-hi)"/><rect x="3" y="2" width="4" height="1" fill="var(--phi-body-hi)"/><rect x="2" y="3" width="5" height="1" fill="var(--phi-body-hi)"/><rect x="2" y="4" width="7" height="1" fill="var(--phi-body-hi)"/><rect x="2" y="5" width="7" height="1" fill="var(--phi-body)"/><rect x="2" y="6" width="8" height="1" fill="var(--phi-body)"/><rect x="3" y="7" width="9" height="1" fill="var(--phi-body)"/><rect x="1" y="8" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="9" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="10" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="11" width="11" height="1" fill="var(--phi-body)"/><rect x="1" y="12" width="11" height="1" fill="var(--phi-body-shadow)"/><rect x="2" y="13" width="1" height="1" fill="var(--phi-body-shadow)"/><rect x="4" y="13" width="6" height="1" fill="var(--phi-body-shadow)"/><rect x="4" y="14" width="5" height="1" fill="var(--phi-body-shadow)"/></svg>'
     + '<svg class="phi-part phi-eyes" viewBox="0 0 25 14" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="0" y="2" width="7" height="1" fill="var(--phi-outline)"/><rect x="18" y="2" width="7" height="1" fill="var(--phi-outline)"/><rect x="0" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="3" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="9" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="18" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="10" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="11" width="2" height="1" fill="var(--phi-outline)"/><rect x="5" y="11" width="2" height="1" fill="var(--phi-outline)"/><rect x="18" y="11" width="2" height="1" fill="var(--phi-outline)"/><rect x="23" y="11" width="2" height="1" fill="var(--phi-outline)"/><rect x="1" y="12" width="5" height="1" fill="var(--phi-outline)"/><rect x="19" y="12" width="5" height="1" fill="var(--phi-outline)"/><rect x="1" y="3" width="5" height="1" fill="var(--phi-eye)"/><rect x="19" y="3" width="5" height="1" fill="var(--phi-eye)"/><rect x="1" y="4" width="5" height="1" fill="var(--phi-eye)"/><rect x="19" y="4" width="5" height="1" fill="var(--phi-eye)"/><rect x="1" y="5" width="5" height="1" fill="var(--phi-eye)"/><rect x="19" y="5" width="5" height="1" fill="var(--phi-eye)"/><rect x="1" y="6" width="5" height="1" fill="var(--phi-eye)"/><rect x="19" y="6" width="5" height="1" fill="var(--phi-eye)"/><rect x="1" y="7" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="7" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="1" y="8" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="8" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="1" y="9" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="9" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="1" y="10" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="10" width="5" height="1" fill="var(--phi-eye-dark)"/><rect x="2" y="11" width="3" height="1" fill="var(--phi-eye-dark)"/><rect x="20" y="11" width="3" height="1" fill="var(--phi-eye-dark)"/></svg>'
+    + '<svg class="phi-part phi-happy-eyes" viewBox="0 0 25 14" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="2" y="4" width="3" height="1" fill="var(--phi-outline)"/><rect x="1" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="5" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="5" width="3" height="1" fill="var(--phi-eye)"/><rect x="0" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="3" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="4" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="0" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="4" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="1" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="5" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="1" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="5" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="4" width="3" height="1" fill="var(--phi-outline)"/><rect x="19" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="5" width="3" height="1" fill="var(--phi-eye)"/><rect x="18" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="21" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="19" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="22" y="6" width="2" height="1" fill="var(--phi-eye)"/><rect x="18" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="20" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="22" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="24" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="19" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="23" y="7" width="1" height="1" fill="var(--phi-eye-dark)"/><rect x="19" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="8" width="1" height="1" fill="var(--phi-outline)"/></svg>'
     + '<svg class="phi-part phi-lamp phi-lamp-on" viewBox="0 0 16 13" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="4" y="1" width="8" height="1" fill="var(--phi-outline)"/><rect x="3" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="11" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="2" y="3" width="2" height="1" fill="var(--phi-outline)"/><rect x="12" y="3" width="2" height="1" fill="var(--phi-outline)"/><rect x="2" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="12" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="9" width="3" height="1" fill="var(--phi-outline)"/><rect x="10" y="9" width="3" height="1" fill="var(--phi-outline)"/><rect x="4" y="10" width="2" height="1" fill="var(--phi-outline)"/><rect x="10" y="10" width="2" height="1" fill="var(--phi-outline)"/><rect x="4" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="11" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="4" y="12" width="8" height="1" fill="var(--phi-outline)"/><rect x="5" y="2" width="6" height="1" fill="var(--phi-lamp-on)"/><rect x="4" y="3" width="8" height="1" fill="var(--phi-lamp-on)"/><rect x="3" y="4" width="10" height="1" fill="var(--phi-lamp-on)"/><rect x="3" y="5" width="10" height="1" fill="var(--phi-lamp-on)"/><rect x="3" y="6" width="10" height="1" fill="var(--phi-lamp-on)"/><rect x="3" y="7" width="10" height="1" fill="var(--phi-lamp-on-dark)"/><rect x="4" y="8" width="8" height="1" fill="var(--phi-lamp-on-dark)"/><rect x="6" y="9" width="4" height="1" fill="var(--phi-lamp-on-dark)"/><rect x="6" y="10" width="4" height="1" fill="var(--phi-lamp-on-dark)"/><rect x="5" y="11" width="6" height="1" fill="var(--phi-lamp-on-dark)"/></svg>'
     + '<svg class="phi-part phi-lamp phi-lamp-off" viewBox="0 0 16 13" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="4" y="1" width="8" height="1" fill="var(--phi-outline)"/><rect x="3" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="11" y="2" width="2" height="1" fill="var(--phi-outline)"/><rect x="2" y="3" width="2" height="1" fill="var(--phi-outline)"/><rect x="12" y="3" width="2" height="1" fill="var(--phi-outline)"/><rect x="2" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="6" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="13" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="12" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="9" width="2" height="1" fill="var(--phi-outline)"/><rect x="11" y="9" width="2" height="1" fill="var(--phi-outline)"/><rect x="4" y="10" width="2" height="1" fill="var(--phi-outline)"/><rect x="10" y="10" width="2" height="1" fill="var(--phi-outline)"/><rect x="4" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="11" y="11" width="1" height="1" fill="var(--phi-outline)"/><rect x="4" y="12" width="8" height="1" fill="var(--phi-outline)"/><rect x="5" y="2" width="6" height="1" fill="var(--phi-lamp-off)"/><rect x="4" y="3" width="8" height="1" fill="var(--phi-lamp-off)"/><rect x="3" y="4" width="10" height="1" fill="var(--phi-lamp-off)"/><rect x="3" y="5" width="10" height="1" fill="var(--phi-lamp-off)"/><rect x="3" y="6" width="10" height="1" fill="var(--phi-lamp-off-dark)"/><rect x="3" y="7" width="10" height="1" fill="var(--phi-lamp-off-dark)"/><rect x="4" y="8" width="8" height="1" fill="var(--phi-lamp-off-dark)"/><rect x="5" y="9" width="6" height="1" fill="var(--phi-lamp-off-dark)"/><rect x="6" y="10" width="4" height="1" fill="var(--phi-lamp-off-dark)"/><rect x="5" y="11" width="6" height="1" fill="var(--phi-lamp-off-dark)"/></svg>'
     + '<svg class="phi-part phi-eyes phi-eyes-x" viewBox="0 0 25 14" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" draggable="false"><rect x="0" y="3" width="10" height="1" fill="var(--phi-outline)"/><rect x="15" y="3" width="10" height="1" fill="var(--phi-outline)"/><rect x="0" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="4" width="2" height="1" fill="var(--phi-outline)"/><rect x="6" y="4" width="2" height="1" fill="var(--phi-outline)"/><rect x="9" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="15" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="17" y="4" width="2" height="1" fill="var(--phi-outline)"/><rect x="21" y="4" width="2" height="1" fill="var(--phi-outline)"/><rect x="24" y="4" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="8" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="15" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="18" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="21" y="5" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="5" width="2" height="1" fill="var(--phi-outline)"/><rect x="1" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="4" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="7" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="16" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="19" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="22" y="6" width="2" height="1" fill="var(--phi-outline)"/><rect x="0" y="7" width="2" height="1" fill="var(--phi-outline)"/><rect x="3" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="6" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="8" y="7" width="2" height="1" fill="var(--phi-outline)"/><rect x="15" y="7" width="2" height="1" fill="var(--phi-outline)"/><rect x="18" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="21" y="7" width="1" height="1" fill="var(--phi-outline)"/><rect x="23" y="7" width="2" height="1" fill="var(--phi-outline)"/><rect x="0" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="2" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="6" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="9" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="15" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="17" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="21" y="8" width="2" height="1" fill="var(--phi-outline)"/><rect x="24" y="8" width="1" height="1" fill="var(--phi-outline)"/><rect x="0" y="9" width="10" height="1" fill="var(--phi-outline)"/><rect x="15" y="9" width="10" height="1" fill="var(--phi-outline)"/><rect x="1" y="4" width="1" height="1" fill="var(--phi-error)"/><rect x="4" y="4" width="2" height="1" fill="var(--phi-error)"/><rect x="8" y="4" width="1" height="1" fill="var(--phi-error)"/><rect x="16" y="4" width="1" height="1" fill="var(--phi-error)"/><rect x="19" y="4" width="2" height="1" fill="var(--phi-error)"/><rect x="23" y="4" width="1" height="1" fill="var(--phi-error)"/><rect x="2" y="5" width="1" height="1" fill="var(--phi-error)"/><rect x="4" y="5" width="2" height="1" fill="var(--phi-error)"/><rect x="7" y="5" width="1" height="1" fill="var(--phi-error)"/><rect x="17" y="5" width="1" height="1" fill="var(--phi-error)"/><rect x="19" y="5" width="2" height="1" fill="var(--phi-error)"/><rect x="22" y="5" width="1" height="1" fill="var(--phi-error)"/><rect x="3" y="6" width="1" height="1" fill="var(--phi-error)"/><rect x="6" y="6" width="1" height="1" fill="var(--phi-error)"/><rect x="18" y="6" width="1" height="1" fill="var(--phi-error)"/><rect x="21" y="6" width="1" height="1" fill="var(--phi-error)"/><rect x="2" y="7" width="1" height="1" fill="var(--phi-error)"/><rect x="4" y="7" width="2" height="1" fill="var(--phi-error)"/><rect x="7" y="7" width="1" height="1" fill="var(--phi-error)"/><rect x="17" y="7" width="1" height="1" fill="var(--phi-error)"/><rect x="19" y="7" width="2" height="1" fill="var(--phi-error)"/><rect x="22" y="7" width="1" height="1" fill="var(--phi-error)"/><rect x="1" y="8" width="1" height="1" fill="var(--phi-error)"/><rect x="4" y="8" width="2" height="1" fill="var(--phi-error)"/><rect x="8" y="8" width="1" height="1" fill="var(--phi-error)"/><rect x="16" y="8" width="1" height="1" fill="var(--phi-error)"/><rect x="19" y="8" width="2" height="1" fill="var(--phi-error)"/><rect x="23" y="8" width="1" height="1" fill="var(--phi-error)"/></svg>'

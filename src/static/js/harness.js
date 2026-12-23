@@ -919,22 +919,71 @@ let harnessLastAppliedReport = null;
   function _initHarnessDrag() {
     if (!harnessPet || !harnessPanel) return;
     let petMoved = false;
+    let petDragRaf = 0;
+    let petCurLeft = 0, petCurTop = 0;
+    let petTargetLeft = 0, petTargetTop = 0;
+    let petDragActive = false;
+    let petDragLastTs = 0;
+    const PET_DRAG_RATE = 23; // ~42ms 轻微弹性滞后（与 phi-pet.js 倾角估算同步）
+    const petReducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+    const stepPetDrag = now => {
+      petDragRaf = 0;
+      const dt = petDragLastTs ? Math.min(0.05, Math.max(0.001, (now - petDragLastTs) / 1000)) : 0.016;
+      petDragLastTs = now;
+      const k = 1 - Math.exp(-PET_DRAG_RATE * dt);
+      const dx = petTargetLeft - petCurLeft;
+      const dy = petTargetTop - petCurTop;
+      if (Math.abs(dx) < 0.2 && Math.abs(dy) < 0.2) {
+        petCurLeft = petTargetLeft;
+        petCurTop = petTargetTop;
+        harnessPet.style.left = petCurLeft.toFixed(1) + 'px';
+        harnessPet.style.top = petCurTop.toFixed(1) + 'px';
+        if (petDragActive) {
+          petDragRaf = requestAnimationFrame(stepPetDrag);
+        } else {
+          petDragLastTs = 0;
+        }
+        return;
+      }
+      petCurLeft += dx * k;
+      petCurTop += dy * k;
+      harnessPet.style.left = petCurLeft.toFixed(2) + 'px';
+      harnessPet.style.top = petCurTop.toFixed(2) + 'px';
+      petDragRaf = requestAnimationFrame(stepPetDrag);
+    };
+
     harnessPet.addEventListener('pointerdown', event => {
       event.preventDefault();
       const rect = harnessPet.getBoundingClientRect();
       const startX = event.clientX;
       const startY = event.clientY;
       petMoved = false;
+      petDragActive = true;
+      petCurLeft = rect.left;
+      petCurTop = rect.top;
+      petTargetLeft = rect.left;
+      petTargetTop = rect.top;
       const move = ev => {
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
         if (Math.abs(dx) + Math.abs(dy) > 4) petMoved = true;
-        harnessPet.style.left = (rect.left + dx) + 'px';
-        harnessPet.style.top = (rect.top + dy) + 'px';
+        petTargetLeft = rect.left + dx;
+        petTargetTop = rect.top + dy;
         harnessPet.style.right = 'auto';
         harnessPet.style.bottom = 'auto';
+        if (petReducedMotion) {
+          petCurLeft = petTargetLeft;
+          petCurTop = petTargetTop;
+          harnessPet.style.left = petCurLeft + 'px';
+          harnessPet.style.top = petCurTop + 'px';
+        } else if (!petDragRaf) {
+          petDragLastTs = 0;
+          petDragRaf = requestAnimationFrame(stepPetDrag);
+        }
       };
       const up = () => {
+        petDragActive = false;
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
         // T229：触屏被系统抢占（来电/手势）只发 pointercancel 不发 pointerup——不收尾则
