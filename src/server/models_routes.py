@@ -766,6 +766,9 @@ async def api_models_chat(request: Request):
         # 时 200＋usage 齐全但 content 缺失，原先放在提取之后会被早退分支整个
         # 跳过——usage 落盘与缓存命中率双双漏计。只要 JSON 解析得开且 usage 在，
         # 就与有 content 路径同口径记账；正文透传不受影响。
+        if not isinstance(data, dict):
+            logger.warning("AI proxy non-stream: upstream JSON root is not an object")
+            return Response(content=raw, media_type="application/json")
         if data.get("usage"):
             logger.info(f"AI proxy usage: {data['usage']}")
             usage_stats.record_usage(provider, model_name,
@@ -816,20 +819,22 @@ async def api_models_chat(request: Request):
                         if data_str != "[DONE]":
                             try:
                                 data = json.loads(data_str)
-                                if data.get("usage"):
-                                    last_usage = data["usage"]
-                                # choices 为空数组是合法帧（推理型上游在 reasoning/usage
-                                # 帧里会这么给）：默认值救不了 key 存在但值为 [] 的情况，
-                                # 直接 [0] 会 IndexError 刷 warning（2026-11-19 书生实测）
-                                first_choice = (data.get("choices") or [{}])[0] if isinstance(data, dict) else {}
-                                delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
-                                delta = delta if isinstance(delta, dict) else {}
-                                delta_text = delta.get("content")
-                                if not delta_text:
-                                    delta_text = delta.get("reasoning_content") or ""
-                                if delta_text and streamed_len < 200_000:
-                                    streamed_content.append(delta_text)
-                                    streamed_len += len(delta_text)
+                                if isinstance(data, dict):
+                                    if data.get("usage"):
+                                        last_usage = data["usage"]
+                                    # choices 为空数组是合法帧（推理型上游在 reasoning/usage
+                                    # 帧里会这么给）：默认值救不了 key 存在但值为 [] 的情况，
+                                    # 直接 [0] 会 IndexError 刷 warning（2026-11-19 书生实测）
+                                    choices = data.get("choices")
+                                    first_choice = choices[0] if isinstance(choices, list) and choices else {}
+                                    delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
+                                    delta = delta if isinstance(delta, dict) else {}
+                                    delta_text = delta.get("content")
+                                    if not delta_text:
+                                        delta_text = delta.get("reasoning_content") or ""
+                                    if delta_text and streamed_len < 200_000:
+                                        streamed_content.append(delta_text)
+                                        streamed_len += len(delta_text)
                             except Exception as e:
                                 # 解析失败照常透传原帧，仅补可观测：每条流最多一条
                                 # warning（含截断样本），避免坏帧刷屏/泄露完整回复
@@ -900,19 +905,21 @@ async def api_models_chat(request: Request):
                     if data_str != "[DONE]":
                         try:
                             data = json.loads(data_str)
-                            if data.get("usage"):
-                                last_usage = data["usage"]
-                            # 同上：choices=[] 是合法帧，别让 [0] 抛 IndexError
-                            first_choice = (data.get("choices") or [{}])[0] if isinstance(data, dict) else {}
-                            delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
-                            delta = delta if isinstance(delta, dict) else {}
-                            delta_text = delta.get("content")
-                            if not delta_text:
-                                delta_text = delta.get("reasoning_content") or ""
-                            if delta_text and streamed_len < 200_000:
-                                # 仅用于结束后提取苏格拉底状态，封顶防止超长流式回复无上限累积
-                                streamed_content.append(delta_text)
-                                streamed_len += len(delta_text)
+                            if isinstance(data, dict):
+                                if data.get("usage"):
+                                    last_usage = data["usage"]
+                                # 同上：choices=[] 是合法帧，别让 [0] 抛 IndexError
+                                choices = data.get("choices")
+                                first_choice = choices[0] if isinstance(choices, list) and choices else {}
+                                delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
+                                delta = delta if isinstance(delta, dict) else {}
+                                delta_text = delta.get("content")
+                                if not delta_text:
+                                    delta_text = delta.get("reasoning_content") or ""
+                                if delta_text and streamed_len < 200_000:
+                                    # 仅用于结束后提取苏格拉底状态，封顶防止超长流式回复无上限累积
+                                    streamed_content.append(delta_text)
+                                    streamed_len += len(delta_text)
                         except Exception as e:
                             # 解析失败照常透传原帧，仅补可观测：每条流最多一条
                             # warning（含截断样本），避免坏帧刷屏/泄露完整回复

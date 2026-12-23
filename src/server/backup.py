@@ -1059,6 +1059,7 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
     base = _uploads_dir()
     try:
         base.mkdir(parents=True, exist_ok=True)
+        base_resolved = base.resolve()
     except OSError:
         return 0
     meta = _read_json(_uploads_meta_path(), {})
@@ -1078,6 +1079,13 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
         if len(content) > 20 * 1024 * 1024:
             continue
         target = base / (file_id + ".bin")
+        if target.is_symlink():
+            continue
+        try:
+            if not target.resolve().is_relative_to(base_resolved):
+                continue
+        except (OSError, ValueError):
+            continue
         if not target.exists() or replace:
             if restored_bytes + len(content) > _UPLOAD_RESTORE_MAX_BYTES:
                 continue
@@ -1089,11 +1097,16 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
             count += 1
         txt = fulltext.get(file_id)
         txt_target = base / (file_id + ".txt")
-        if isinstance(txt, str) and (not txt_target.exists() or replace):
+        if isinstance(txt, str) and not txt_target.is_symlink():
             try:
-                txt_target.write_text(txt, encoding="utf-8")
-            except OSError:
-                pass
+                txt_safe = txt_target.resolve().is_relative_to(base_resolved)
+            except (OSError, ValueError):
+                txt_safe = False
+            if txt_safe and (not txt_target.exists() or replace):
+                try:
+                    txt_target.write_text(txt, encoding="utf-8")
+                except OSError:
+                    pass
         entry = meta_in.get(file_id)
         if isinstance(entry, dict):
             clean = {
