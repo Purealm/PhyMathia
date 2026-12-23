@@ -330,6 +330,55 @@ class PdfScanHelperTest(unittest.TestCase):
     def test_pdf_page_count_broken_file(self):
         self.assertEqual(docs.pdf_page_count(b"not a pdf"), 0)
 
+    def test_render_page_large_pdf_downsamples_and_small_keeps_upscale_cap(self):
+        """长边目标 max_edge：超大页 scale<1 降采样、普通 A4 约 1.9 倍到 1600px、极小页封顶 2 倍。"""
+        seen_scales = []
+
+        class _FakeImage:
+            def convert(self, _mode):
+                return self
+
+            def save(self, buf, format, quality):
+                self.format = format
+                buf.write(b"\xff\xd8\xff\xe0fake-jpeg")
+
+        class _FakePage:
+            def __init__(self, w, h):
+                self._w, self._h = w, h
+
+            def get_size(self):
+                return (self._w, self._h)
+
+            def render(self, scale):
+                seen_scales.append(scale)
+                return type("_Bmp", (), {"to_pil": lambda _self: _FakeImage()})()
+
+        class _FakeDoc:
+            def __init__(self, _content):
+                self._pages = [_FakePage(w, h) for (w, h) in sizes]
+
+            def __len__(self):
+                return len(self._pages)
+
+            def __getitem__(self, idx):
+                return self._pages[idx]
+
+            def close(self):
+                pass
+
+        sizes = [(5000, 2500), (595, 842), (200, 100), (10_000_000, 100)]
+        with mock.patch.dict(sys.modules, {"pypdfium2": type("M", (), {"PdfDocument": _FakeDoc})}):
+            for page_no in range(1, len(sizes) + 1):
+                out = docs.render_pdf_page(b"%PDF-fake", page_no)
+                self.assertTrue(out.startswith(b"\xff\xd8\xff"), "渲染产物应为 JPEG 字节")
+
+        self.assertAlmostEqual(seen_scales[0], 1600 / 5000, places=6)
+        self.assertLess(seen_scales[0], 1.0, "5000pt 大图必须降采样到 scale<1（回归 max(1.0) 锁死）")
+        self.assertAlmostEqual(seen_scales[1], 1600 / 842, places=6)
+        self.assertAlmostEqual(seen_scales[2], 2.0, places=6)
+        self.assertAlmostEqual(10_000_000 * seen_scales[3], 1600, delta=1,
+                               msg="超大页渲染后长边仍须压在 max_edge，不设固定缩放下限")
+
 
 class OcrEngineTest(unittest.TestCase):
     """ocr.py RapidOCR 单引擎与缓存（引擎桩替，不联网）。"""

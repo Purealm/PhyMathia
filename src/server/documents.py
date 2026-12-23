@@ -200,8 +200,11 @@ def render_pdf_page(content: bytes, page_number: int,
         page = doc[page_number - 1]
         width, height = page.get_size()
         longest = max(float(width or 0), float(height or 0), 1.0)
-        # 大页面降采样、小页面保持原尺寸：渲染侧就压到与前端同一上限，省内存
-        scale = max(1.0, min(2.0, max_edge / longest))
+        # 长边对齐 max_edge：普通页放大（封顶 2 倍）到约 max_edge 保清晰度，
+        # 大图纸/海报页（longest > max_edge）降采样，不原尺寸渲染撑爆内存。
+        # 注意不能套 max(1.0, ...)——会把 <1 的降采样比拉回 1；longest >= 1 时比例恒 > 0，
+        # 也无需设固定下限（下限反而会让超大页长边超过 max_edge）。
+        scale = min(2.0, max_edge / longest)
         bitmap = page.render(scale=scale)
         image = bitmap.to_pil().convert("RGB")
         buf = io.BytesIO()

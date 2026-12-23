@@ -404,6 +404,27 @@ def test_save_messages_count_capped(acc_env):
     assert ei.value.status_code == 413
 
 
+@pytest.mark.parametrize("bad_messages", ["bad", 123, None, True, {"a": 1}, 3.5])
+def test_save_messages_non_list_rejected_400(acc_env, bad_messages):
+    """dict 体的 messages 非 list：一律 400，不落盘、不 500、不假 200。"""
+    async def _call():
+        return await session_routes.api_save_messages(
+            "sess_bad_type", _fake_request({"messages": bad_messages}), Response())
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(_call())
+    assert ei.value.status_code == 400
+    msg_file = accounts.resolve_paths().messages_dir / "sess_bad_type.json"
+    assert not msg_file.exists(), "非法 messages 不得产生消息文件"
+
+
+def test_save_messages_top_level_list_still_ok(acc_env):
+    """裸列表体是合法入口（payload 本身为 list），不受非 list 拦截影响。"""
+    resp = asyncio.run(session_routes.api_save_messages(
+        "sess_top_list",
+        _fake_request([{"role": "user", "content": "hi", "timestamp": 1}]), Response()))
+    assert resp["ok"] is True and resp["count"] == 1 and resp["written"] is True
+
+
 def _knowledge_item(kid, size=0):
     return {"id": kid, "title": f"牛顿第二定律{kid}", "source": "manual",
             "sessionId": "", "topic": "物理", "concept": "F=ma", "pad": "z" * size}

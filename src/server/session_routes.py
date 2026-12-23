@@ -867,32 +867,35 @@ async def api_save_messages(session_id: str, request: Request, response: Respons
         raise HTTPException(status_code=400,
                             detail="'messages' must be a list or an object with a 'messages' list")
     messages = payload if isinstance(payload, list) else payload.get("messages", [])
-    if isinstance(messages, list):
-        # 530 写入上限：单次推送条数硬顶（单个画布的合法历史远小于此，失控推送才
-        # 会撞——整单 413 拒，不让失控批量进合并器）；单条正文超长截断（消息保存
-        # 是同步热路径，拒绝会卡死整条保存链；助手长答/画布节点正文合法量级远
-        # 小于上限，截断语义沿 543「截断」先例）
-        if len(messages) > _MESSAGES_COUNT_MAX:
-            raise HTTPException(status_code=413,
-                                detail=f"单次消息推送 {len(messages)} 条超过上限 "
-                                       f"{_MESSAGES_COUNT_MAX} 条，拒绝写入")
-        for msg in messages:
-            if isinstance(msg, dict):
-                content = msg.get("content")
-                if isinstance(content, str) and len(content) > _MESSAGE_CONTENT_MAX_CHARS:
-                    msg["content"] = content[:_MESSAGE_CONTENT_MAX_CHARS]
-            if isinstance(msg, dict) and msg.get("role") == "assistant" and not str(msg.get("summary") or "").strip():
-                try:
-                    msg["summary"] = _graph_message_summary(msg)
-                except Exception:
-                    pass
-            # 前缀缓存拍板（2026-09-25 三代窗）：详摘要在落盘时出生定形，读取侧
-            # 只用不改（旧数据缺字段由 context.summary_detail 现算兜底）。
-            if isinstance(msg, dict) and msg.get("role") == "assistant" and not str(msg.get("summary_detail") or "").strip():
-                try:
-                    msg["summary_detail"] = context.summary_detail(msg)
-                except Exception:
-                    pass
+    if not isinstance(messages, list):
+        # dict 里 messages 给字符串/数字/null/布尔等：统一 400，别漏到下游
+        # merge_message_lists（list(123) 抛 TypeError 500、"bad" 拆成单字符）或 len(None)。
+        raise HTTPException(status_code=400, detail="'messages' must be a list")
+    # 530 写入上限：单次推送条数硬顶（单个画布的合法历史远小于此，失控推送才
+    # 会撞——整单 413 拒，不让失控批量进合并器）；单条正文超长截断（消息保存
+    # 是同步热路径，拒绝会卡死整条保存链；助手长答/画布节点正文合法量级远
+    # 小于上限，截断语义沿 543「截断」先例）
+    if len(messages) > _MESSAGES_COUNT_MAX:
+        raise HTTPException(status_code=413,
+                            detail=f"单次消息推送 {len(messages)} 条超过上限 "
+                                   f"{_MESSAGES_COUNT_MAX} 条，拒绝写入")
+    for msg in messages:
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, str) and len(content) > _MESSAGE_CONTENT_MAX_CHARS:
+                msg["content"] = content[:_MESSAGE_CONTENT_MAX_CHARS]
+        if isinstance(msg, dict) and msg.get("role") == "assistant" and not str(msg.get("summary") or "").strip():
+            try:
+                msg["summary"] = _graph_message_summary(msg)
+            except Exception:
+                pass
+        # 前缀缓存拍板（2026-09-25 三代窗）：详摘要在落盘时出生定形，读取侧
+        # 只用不改（旧数据缺字段由 context.summary_detail 现算兜底）。
+        if isinstance(msg, dict) and msg.get("role") == "assistant" and not str(msg.get("summary_detail") or "").strip():
+            try:
+                msg["summary_detail"] = context.summary_detail(msg)
+            except Exception:
+                pass
     account = _account_id(request, payload)
     try:
         msgs_path = _get_messages_path(session_id, account)
