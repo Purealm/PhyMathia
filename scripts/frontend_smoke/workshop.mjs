@@ -300,6 +300,96 @@ export async function run() {
     return true;
   });
 
+  // ---- 2026-12-24：backlog 630–634（初筛先于交付／材料持久化／体检修正／直跑提速／样例与画布抓料）----
+  check('节点工坊：体检不误报 mermaid/HTML 步骤、查代码块存在、裸公式不被 1 个正常公式豁免（632）', () => {
+    resetWorkshop(true);
+    sandbox.openRecipeWorkshop({
+      recipe: {
+        name: '图解节点', base: { kind: 'module' }, content_kind: 'mermaid',
+        generate: { prompt: '画图并简短说明' },
+        ports: { static: [{ label: '图解', drag_form: 'draft' }, { label: '说明', drag_form: 'draft' }], inputs: [{ label: '主题', type: 'text' }] },
+      },
+    });
+    try {
+      const merOut = '```mermaid\ngraph TD;\n  A[牛顿第一定律 惯性定律] --> B[惯性参考系];\n'
+        + '  C[牛顿第二定律 F=ma] --> D[动量定理与冲量];\n'
+        + '  E[牛顿第三定律 作用力反作用力] --> F[动量守恒定律];\n```\n这张图把牛顿三大定律与守恒定律的关系连成了线。';
+      const m1 = sandbox._rwJudgeOutput(merOut, state().recipe);
+      if (!m1.pass) throw new Error('正常 mermaid 图解不该亮旗：' + m1.flags.map(f => f.key).join(','));
+      const m2 = sandbox._rwJudgeOutput('这是一段没有代码块的普通说明文字，内容长度足够长，用来验证缺少 mermaid 围栏代码块时会报缺少图表代码这一面旗。', state().recipe);
+      if (!m2.flags.some(f => f.key === 'mermaid')) throw new Error('缺 mermaid 代码块未报 mermaid 旗');
+
+      const htmlRecipe = JSON.parse(JSON.stringify(state().recipe));
+      htmlRecipe.content_kind = 'html_iframe';
+      const h1 = sandbox._rwJudgeOutput('```html\n<!DOCTYPE html><html><body><canvas id="cv"></canvas><script>let x = 1; /* demo */</script></body></html>\n```\n上面是一个可交互的演示网页，拖动滑块即可查看运动过程。', htmlRecipe);
+      if (!h1.pass) throw new Error('正常 HTML 网页不该亮旗：' + h1.flags.map(f => f.key).join(','));
+      const h2 = sandbox._rwJudgeOutput('只有纯文字没有任何网页代码也没有标签，字数要足够多所以在这里多写几句说明用来凑够最小字数门槛避免太短干扰测试。', htmlRecipe);
+      if (!h2.flags.some(f => f.key === 'html')) throw new Error('缺 HTML 代码未报 html 旗');
+
+      const mdRecipe = JSON.parse(JSON.stringify(htmlRecipe));
+      mdRecipe.content_kind = 'markdown';
+      const mix = sandbox._rwJudgeOutput('第一步 分析\n已包公式 $E = mc^2$ 正常；但裸式 \\frac{1}{2}mv^2 与 \\sqrt{2gh} 和 \\alpha 没包。再多写几句解释文字把正文字数垫过一百二十字门槛，确保只有公式问题能被单独看清。', mdRecipe);
+      if (!mix.flags.some(f => f.key === 'formula')) throw new Error('1 个正常公式不能豁免其余 3 处裸公式（漏判回归）');
+      if (mix.flags.some(f => f.key === 'steps')) throw new Error('已有「第一步」不应误报没分步骤');
+      const wrappedOnly = sandbox._rwJudgeOutput('第一步 推导\n行内 $\\frac{1}{2}mv^2$ 与 $\\sqrt{2gh}$ 以及 $\\alpha$ 都已经用美元符号包好，下面继续写很多解释文字确保正文长度超过一百二十个字，检验已包公式内部的反斜杠命令不会被误算成裸公式。', mdRecipe);
+      if (wrappedOnly.flags.some(f => f.key === 'formula')) throw new Error('$...$ 内已包公式里的反斜杠被误算成裸公式');
+      return true;
+    } finally {
+      resetWorkshop(true);
+    }
+  });
+
+  check('节点工坊：样例材料填入与画布抓料轮换（支持配方节点、LaTeX 反斜杠已转义）（634）', () => {
+    resetWorkshop(true);
+    sandbox.openRecipeWorkshop({
+      recipe: {
+        name: '样例节点', base: { kind: 'module' }, content_kind: 'markdown',
+        generate: { prompt: '分步解题' },
+        ports: { static: [{ label: '步骤', drag_form: 'draft' }], inputs: [] },
+      },
+    });
+    const prevNodes = sandbox.getGraphViewNodes;
+    try {
+      if (sandbox.rwSmartFillSample() !== true) throw new Error('空材料时点填入样例题应成功');
+      const filled = String((state().materials || {}).general || '');
+      if (!filled.trim()) throw new Error('样例材料没写进 materials.general');
+      // 示例源码里的 LaTeX 反斜杠必须是双反斜杠（单反斜杠会被 JS 吞成 Tab/换页/普通字母）
+      const src = fs.readFileSync('src/static/js/graph-workshop.js', 'utf8');
+      if (!src.includes('\\\\frac{1}{2}mv_2^2') || !src.includes('\\\\int_0^1') || !src.includes('\\\\pi')) {
+        throw new Error('示例 LaTeX 反斜杠未双写转义');
+      }
+
+      // 多输入口样例按 in-0 / in-1 对齐，且不覆盖已填内容
+      state().materials = { 'in-0': '用户已填的题' };
+      const recipe2 = JSON.parse(JSON.stringify(state().recipe));
+      recipe2.ports.inputs = [{ label: '题目', type: 'text' }, { label: '答案', type: 'text' }];
+      state().recipe = recipe2;
+      state().lastSampleMaterials = { 'in-0': '样例题A', 'in-1': '样例答案B' };
+      sandbox.rwSmartFillSample();
+      if (state().materials['in-0'] !== '用户已填的题' || state().materials['in-1'] !== '样例答案B') {
+        throw new Error('样例填充应只补空位不覆盖已填：' + JSON.stringify(state().materials));
+      }
+
+      // 画布抓料：普通节点与带 recipeId 的配方节点都能抓，连点轮换
+      sandbox.getGraphViewNodes = () => [
+        { id: 'cn-1', label: '普通题卡', content: '画布第一题：求匀加速位移。', x: 0, y: 0 },
+        { id: 'cn-2', label: '配方节点', recipeId: 'rec-x', content: '画布第二题：求动量守恒速度。', x: 100, y: 0 },
+      ];
+      state().lastPickedCanvasNodeId = '';
+      if (sandbox.rwSmartPickCanvasMaterial() !== true) throw new Error('第一次抓画布材料失败');
+      const firstPick = state().materials['in-0'];
+      if (sandbox.rwSmartPickCanvasMaterial() !== true) throw new Error('第二次抓画布材料失败');
+      const secondPick = state().materials['in-0'];
+      if (!firstPick || !secondPick || firstPick === secondPick) {
+        throw new Error('连续两次抓画布应轮换不同节点：' + firstPick + ' vs ' + secondPick);
+      }
+      return true;
+    } finally {
+      sandbox.getGraphViewNodes = prevNodes;
+      resetWorkshop(true);
+    }
+  });
+
   check('节点工坊：空白进来默认一句话档，切手动调不丢草稿', () => {
     resetWorkshop(true);
     sandbox.openRecipeWorkshop({});
@@ -1646,6 +1736,170 @@ export async function run() {
         sandbox.fetch = prev.fetch;
         sandbox.confirm = prev.confirm;
         sandbox.renderMarkdown = prev.markdown;
+        resetWorkshop(true);
+      }
+    }],
+    ['630＋633 先内容初筛后入册落图：初筛补丁复跑在落图 confirm 前完成，交付入库最终版，落图后禁再改草稿且首轮提示直跑', async () => {
+      resetWorkshop(true);
+      const nodeName = '初筛顺序节点' + (Date.now() % 100000);
+      sandbox.openRecipeWorkshop({
+        recipe: {
+          name: nodeName, base: { kind: 'module' },
+          generate: { prompt: '你在做受力分析：分步输出。' },
+          ports: { static: [{ label: '步骤', drag_form: 'draft' }, { label: '检查', drag_form: 'draft' }], inputs: [] },
+          appearance: { palette: 'amber' }, content_kind: 'markdown',
+        },
+        mode: 'smart',
+      });
+      const st = state();
+      st.smartDone = true;
+      st.materials = { general: '质量 2 kg 物块沿光滑斜面下滑，求加速度与末速度，斜面倾角 30 度。' };
+      const prev = {
+        proxy: sandbox.proxyChatWithModel, sse: sandbox._sseContentFrames,
+        fetch: sandbox.fetch, confirm: sandbox.confirm, markdown: sandbox.renderMarkdown,
+        nodes: sandbox.getGraphViewNodes, close: sandbox.closeRecipeWorkshop, saveGraph: sandbox._saveGraphState,
+        winGet: sandbox.window.getGraphState, winSave: sandbox.window.saveGraphState, winSid: sandbox.window.getCurrentSessionId,
+      };
+      const memGraph = { customNodes: [], connections: [], collapsed: {}, hidden: {}, positions: {}, pinned: {}, sizes: {}, groups: [], portCounts: {}, inputPortCounts: {}, removedEdges: [], harnessDeleted: {}, pan: { x: 0, y: 0 }, zoom: 1, layoutVersion: 1, harnessCheckpoint: null };
+      const fakeNodes = [{ id: 'up-a', kind: 'module', label: '斜面题原题', content: '斜面题', x: 0, y: 0 }];
+      let trials = 0;
+      let criticCalls = 0;
+      let draftCalls = 0;
+      let promptReadyAtConfirm = false;
+      let closedInfo = null;
+      const events = [];
+      const stepBodies = [];
+      const tc = (name, args) => ({ id: 'c-' + name + '-' + Math.random().toString(36).slice(2, 6), type: 'function', function: { name, arguments: JSON.stringify(args || {}) } });
+      const script = [
+        { content: '直接试跑', tool_calls: [tc('workshop_run_trial')] },
+        { content: '体检过了，放到画布', tool_calls: [tc('workshop_place_on_canvas', { upstream_ids: ['up-a'] })] },
+        { content: '试着落图后再改一笔', tool_calls: [tc('workshop_patch_recipe', { instruction: '落图后再改提示词' })] },
+        { content: '已全部办好，收尾。', tool_calls: [] },
+      ];
+      const goodOutput = '第一步 研究对象\n取质量为 2 kg 的物块为研究对象，沿光滑斜面方向建立坐标轴进行分析。\n'
+        + '第二步 列方程\n沿斜面方向有 $mg\\sin\\theta = ma$，所以加速度 $a = g\\sin\\theta = 10 \\times 0.5 = 5\\,\\text{m/s}^2$，方程清楚。\n'
+        + '第三步 检查\n当斜面竖直时 $\\theta = 90^\\circ$ 得 $a = g$ 符合自由落体，量纲也是加速度单位，结果自洽无误。';
+      try {
+        sandbox.confirm = (msg) => {
+          if (String(msg).indexOf('放到画布') >= 0) {
+            events.push('confirm-place');
+            promptReadyAtConfirm = String((state().recipe.generate || {}).prompt || '').indexOf('[初筛修正版]') >= 0;
+          }
+          return true;
+        };
+        sandbox.renderMarkdown = () => '<p>（渲染省略）</p>';
+        sandbox.getGraphViewNodes = () => fakeNodes;
+        sandbox.closeRecipeWorkshop = (opts) => {
+          closedInfo = { discard: !!(opts && opts.discard) };
+          return prev.close(opts);
+        };
+        const savedGraphStates = [];
+        sandbox._saveGraphState = (gs) => { savedGraphStates.push(gs); };
+        sandbox.window.getGraphState = () => memGraph;
+        sandbox.window.saveGraphState = () => {};
+        sandbox.window.getCurrentSessionId = () => 'sess_ws_critic_order';
+        sandbox.proxyChatWithModel = async () => ({ ok: true, status: 200, body: {} });
+        sandbox._sseContentFrames = async function* () {
+          trials += 1;
+          events.push(trials === 1 ? 'trial-1' : 'trial-2');
+          yield goodOutput;
+        };
+        sandbox.fetch = async (url, init) => {
+          const target = String(url);
+          if (target.indexOf('/workshop/step') >= 0) {
+            const body = JSON.parse(init.body);
+            stepBodies.push(body);
+            const reply = script[Math.min(stepBodies.length - 1, script.length - 1)];
+            return { ok: true, status: 200, json: async () => ({ status: 'ok', content: reply.content, tool_calls: reply.tool_calls }) };
+          }
+          if (target.indexOf('/workshop/critic') >= 0) {
+            criticCalls += 1;
+            events.push('critic');
+            return {
+              ok: true, status: 200,
+              json: async () => ({ status: 'ok', verdict: 'fail', score: 3, issues: [{ kind: '深度', detail: '缺数值代入说明' }], say: '内容初筛：1 处问题' }),
+            };
+          }
+          if (target.indexOf('/recipe/draft') >= 0) {
+            draftCalls += 1;
+            events.push('draft-patch');
+            const recipe = JSON.parse(JSON.stringify(state().recipe));
+            recipe.generate.prompt = String(recipe.generate.prompt || '') + '\n[初筛修正版] 补数值代入说明';
+            return {
+              ok: true, status: 200,
+              json: async () => ({ status: 'ok', say: '按初筛意见改了', mode: 'patch', recipe, changed: ['generate.prompt'], question: null, warnings: [], field_errors: [] }),
+            };
+          }
+          throw new Error('初筛顺序用例不该打别的接口：' + target);
+        };
+        await sandbox.rwSmartAgentRun();
+        // 顺序硬契约：首跑 → 初筛评分 → 初筛补丁 → 复跑 → 全部完成后才弹落图 confirm
+        const seqText = events.join(',');
+        if (seqText !== 'trial-1,critic,draft-patch,trial-2,confirm-place') {
+          throw new Error('初筛必须先于落图交付执行：' + seqText);
+        }
+        if (!promptReadyAtConfirm) throw new Error('落图 confirm 弹出时草稿已是初筛修正后的版本');
+        if (criticCalls !== 1) throw new Error('内容初筛整轮应恰好一次，实际 ' + criticCalls);
+        if (draftCalls !== 1) throw new Error('落图后补丁必须被护栏拦截（不打 /recipe/draft），实际补丁 ' + draftCalls + ' 次');
+        const saved = sandbox.getUserRecipes().filter(item => item.name === nodeName)[0];
+        if (!saved || String(saved.generate.prompt || '').indexOf('[初筛修正版]') < 0) {
+          throw new Error('配方库入册的必须是初筛修正后的最终版');
+        }
+        // 第 3 步（落图后 patch）工具回灌被拒说明，且闭环关窗清草稿
+        const lastMsgs = (stepBodies[3] || {}).messages || [];
+        const patchMsg = lastMsgs.filter(m => m.role === 'tool' && m.name === 'workshop_patch_recipe')[0];
+        const patchRes = patchMsg ? JSON.parse(patchMsg.content) : null;
+        if (!patchRes || patchRes.ok !== false) throw new Error('落图后补丁回灌应为 ok:false，实际：' + (patchMsg && patchMsg.content));
+        if (!closedInfo || closedInfo.discard !== true) throw new Error('落图闭环后应按 discard 关窗');
+        if (sandbox.localStorage.getItem(draftKey)) throw new Error('闭环落图后不应残留旧草稿键');
+        // 提速：首轮 user 提示直接叫模型调 workshop_run_trial，不再让先查清单/读配方
+        const firstUser = ((stepBodies[0] || {}).messages || []).filter(m => m.role === 'user').slice(-1)[0];
+        const firstText = String((firstUser || {}).content || '');
+        if (firstText.indexOf('请直接调用 workshop_run_trial') < 0 || firstText.indexOf('先把该看的看了') >= 0) {
+          throw new Error('首轮指令未切到直接试跑口径');
+        }
+        return true;
+      } finally {
+        sandbox.proxyChatWithModel = prev.proxy;
+        sandbox._sseContentFrames = prev.sse;
+        sandbox.fetch = prev.fetch;
+        sandbox.confirm = prev.confirm;
+        sandbox.renderMarkdown = prev.markdown;
+        sandbox.getGraphViewNodes = prev.nodes;
+        sandbox.closeRecipeWorkshop = prev.close;
+        sandbox._saveGraphState = prev.saveGraph;
+        restoreWindowStub('getGraphState', prev.winGet);
+        restoreWindowStub('saveGraphState', prev.winSave);
+        restoreWindowStub('getCurrentSessionId', prev.winSid);
+        resetWorkshop(true);
+      }
+    }],
+    ['631 草稿持久化带 materials：防抖落盘真实触发，模拟刷新重开后测试材料不丢（含超长截断）', async () => {
+      resetWorkshop(true);
+      sandbox.openRecipeWorkshop({});
+      try {
+        const text = '斜面物块测试材料：质量 2 kg，倾角 30 度，动摩擦因数 0.1，求加速度。';
+        sandbox.rwMaterialChanged('general', text);
+        sandbox._rwSaveDraftNow();
+        const raw = sandbox.localStorage.getItem(draftKey);
+        const data = raw ? JSON.parse(raw) : null;
+        if (!data || !data.materials || data.materials.general !== text) {
+          throw new Error('防抖落盘后 localStorage 里应带 materials：' + raw);
+        }
+        // 模拟刷新页面：关状态、清内存重开（localStorage 保留）
+        sandbox.closeRecipeWorkshop();
+        sandbox._rwResetForSmoke();
+        sandbox.openRecipeWorkshop({});
+        if ((state().materials || {}).general !== text) {
+          throw new Error('刷新重开后材料没恢复：' + JSON.stringify(state().materials));
+        }
+        // 超长材料截断到 8000 字符防撑爆 localStorage
+        sandbox.rwMaterialChanged('general', '长'.repeat(9000));
+        sandbox._rwSaveDraftNow();
+        const capped = JSON.parse(sandbox.localStorage.getItem(draftKey)).materials.general;
+        if (capped.length !== 8000) throw new Error('材料应按 8000 字截断落盘，实际 ' + capped.length);
+        return true;
+      } finally {
         resetWorkshop(true);
       }
     }],

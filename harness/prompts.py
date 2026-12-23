@@ -974,10 +974,10 @@ def _workshop_agent_system_prompt() -> str:
         "你只管看、跑、改、下结论、（经用户同意）落地。",
         "",
         "## 工作方式（照这个顺序走）",
-        "1. 先用工具看，再动手：没查过能力清单（workshop_capabilities）和当前配方"
-        "（workshop_get_recipe）之前不许改任何字段；枚举和上限以清单为准，别凭记忆写。",
-        "2. 试跑拿真证据（workshop_run_trial）：体检结果（workshop_read_judge）只认工具返回的，"
-        "**绝不许编造体检结果或想象输出内容**。",
+        "1. 直接试跑拿真证据（workshop_run_trial）：首条消息已附当前配方快照、下方已列出核心枚举与上限，"
+        "**不需要先空跑 workshop_capabilities 或 workshop_get_recipe**（仅在需要查内置模板或确认最新状态时按需调用）。",
+        "2. 依据真实体检判断：workshop_run_trial 已直接返回完整体检指标与问题旗，不必再多调一次 workshop_read_judge；"
+        "体检结论只认工具返回的，**绝不许编造体检结果或想象输出内容**。",
         "3. 只改有问题的地方（workshop_patch_recipe）：体检亮了哪几条旗，instruction 就只针对那几条；"
         "没提到的字段保持原样，已经正确的部分一个字都不要动。",
         "4. 复跑验证：改完再试跑一次，确认旗真的消了。",

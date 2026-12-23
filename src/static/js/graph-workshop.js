@@ -109,6 +109,16 @@ function _rwSaveDraftSoon() {
   }, 500);
 }
 
+function _rwPersistableMaterials(materials) {
+  const out = {};
+  if (!materials || typeof materials !== 'object') return out;
+  Object.keys(materials).forEach(function (key) {
+    const val = String(materials[key] || '');
+    if (val) out[String(key)] = val.slice(0, 8000);
+  });
+  return out;
+}
+
 function _rwSaveDraftNow() {
   // persistMuted：入册之后这份草稿已经变成配方库里的正式条目，不该再把草稿键写回来
   // （否则「入册/丢弃时清空草稿」这条永远不成立）。下一次编辑由 _rwTouch 解除静音。
@@ -120,6 +130,7 @@ function _rwSaveDraftNow() {
       origin: recipeWorkshop.origin,
       conversation: recipeWorkshop.conversation.slice(-RECIPE_WORKSHOP_HISTORY_LIMIT),
       runs: recipeWorkshop.runs.slice(-3),
+      materials: _rwPersistableMaterials(recipeWorkshop.materials),
       // 界面档位跟着草稿走：刷新后还在「一句话」或「手动调」，预览卡的收起状态也不跳
       ui: { mode: recipeWorkshop.mode || 'smart', cardCollapsed: !!recipeWorkshop.cardCollapsed },
       savedAt: Date.now(),
@@ -139,6 +150,7 @@ function _rwReadDraft() {
       origin: String(data.origin || 'new'),
       conversation: Array.isArray(data.conversation) ? data.conversation : [],
       runs: Array.isArray(data.runs) ? data.runs : [],
+      materials: (data.materials && typeof data.materials === 'object' && !Array.isArray(data.materials)) ? data.materials : {},
       ui: (data.ui && typeof data.ui === 'object') ? data.ui : {},
     };
   } catch (e) { return null; }
@@ -442,7 +454,7 @@ function openRecipeWorkshop(opts) {
     savedAt: 0,
     wishDraft: true,       // 下一轮对话按「从零起稿」发给模型，拿到初稿后转补丁
     trialModelId: '',
-    materials: {},
+    materials: (restored && restored.materials) ? JSON.parse(JSON.stringify(restored.materials)) : {},
     output: '',
     outputPorts: [],
     runError: '',
@@ -1142,11 +1154,190 @@ function rwClearOnGenerated() {
 
 // ---- 左栏：对话（给建议、答问题、把一句话翻成字段改动）----
 const RECIPE_WORKSHOP_EXAMPLES = [
-  { key: 'review', label: '错题复盘', brief: '做一个错题复盘节点：喂一道错题，输出错因、正确思路、同类练习，出口给「提示」和「再测一道」。' },
-  { key: 'physics', label: '物理建模', brief: '做一个物理建模节点：输入题目和图，输出研究对象、假设、受力、方程、结果检查，出口给「解释假设」和「换个条件」。' },
-  { key: 'formula', label: '公式理解', brief: '做一个公式理解节点：喂一个公式，讲清适用条件、各量含义、量纲、常见误用，出口给「推导过程」和「应用练习」。' },
-  { key: 'proof', label: '数学证明', brief: '做一个数学证明节点：喂一道证明题，输出已知条件、关键思路、证明步骤、条件检查，出口给「给个提示」和「反例检查」。' },
+  {
+    key: 'review', label: '错题复盘',
+    brief: '做一个错题复盘节点：喂一道错题和我的答案，输出错因、正确思路、同类题眼，出口给「错因」「正确思路」和「同类题眼」。',
+    sample_materials: {
+      'in-0': '质量为 2 kg 的物块从高 5 m 的光滑斜面静止滑下，求滑到底端时的速度（g=10 m/s²）。',
+      'in-1': '用 v = gt，先算 t = 5/10 = 0.5 s，再算 v = 5 m/s。',
+    },
+  },
+  {
+    key: 'physics', label: '受力分析',
+    brief: '做一个受力分析节点：输入题目和受力图，输出研究对象、受力清单、方程、结果检查，出口给「研究对象」「受力清单」「方程」和「换个条件」。',
+    sample_materials: {
+      'in-0': '一个质量为 m 的物块放在倾角为 θ 的粗糙斜面上，动摩擦因数为 μ，由静止释放后沿斜面加速下滑，求物块的加速度。',
+      'in-1': '斜面倾角 θ，物块受竖直向下的重力 mg、垂直斜面向上的支持力 N、沿斜面向上的滑动摩擦力 f。',
+    },
+  },
+  {
+    key: 'formula', label: '公式理解',
+    brief: '做一个公式理解节点：喂一个公式，讲清直觉含义、推导过程、易错点，出口给「直觉」「推导」和「易错点」。',
+    sample_materials: {
+      'in-0': '动能定理：$W_{\\text{合}} = \\frac{1}{2}mv_2^2 - \\frac{1}{2}mv_1^2$',
+    },
+  },
+  {
+    key: 'proof', label: '证明检查',
+    brief: '做一个证明检查节点：喂命题和证明，逐段检查依据、点出缺口、给修补建议，出口给「缺口」「修补建议」和「结论」。',
+    sample_materials: {
+      'in-0': '证明：对任意正实数 a, b，有 (a + b)/2 ≥ √(ab)。',
+      'in-1': '因为 (√a - √b)² ≥ 0，展开得 a + b - 2√(ab) ≥ 0，移项除以 2 即得结论。',
+    },
+  },
+  {
+    key: 'socratic', label: '苏格拉底追问',
+    brief: '做一个苏格拉底追问节点：喂一道题，不要直接给答案，给简短点评后列 3~6 个分层追问（基础/进阶），正文自动长出追问按钮。',
+    sample_materials: {
+      'in-0': '一个质量为 m 的小球用长为 L 的轻绳系着在竖直平面内做圆周运动，求小球能通过最高点的最小速度。',
+    },
+  },
+  {
+    key: 'contrast', label: '概念辨析',
+    brief: '做一个概念辨析节点：喂两个容易混的概念，对着讲区别、联系和对比例子，出口给「区别」「联系」和「例子」。',
+    sample_materials: {
+      'in-0': '动量（p = mv）',
+      'in-1': '动能（E_k = 1/2 mv²）',
+    },
+  },
+  {
+    key: 'diagram', label: '可视化图解',
+    brief: '做一个可视化图解节点：喂一个主题，产出 mermaid 关系图和简短读图说明，出口给「图解说明」。',
+    sample_materials: {
+      'in-0': '牛顿三大定律与动量守恒、能量守恒之间的逻辑关系',
+    },
+  },
+  {
+    key: 'dimension', label: '量纲检查',
+    brief: '做一个量纲检查节点：喂一个物理表达式，逐项查量纲、推整体、下结论，出口给「量纲」和「结论」。',
+    sample_materials: {
+      'in-0': '单摆周期猜测公式：$T = 2\\pi \\sqrt{\\frac{g}{L}}$',
+    },
+  },
+  {
+    key: 'cards', label: '公式速记卡',
+    brief: '做一个公式速记卡节点：喂章节主题，列出关键公式和记忆钩子，适合考前突击，出口给「关键公式」和「记忆钩子」。',
+    sample_materials: {
+      'in-0': '高中物理：匀变速直线运动与自由落体',
+    },
+  },
+  {
+    key: 'steps', label: '分步解题',
+    brief: '做一个分步解题节点：喂一道题，按步推进并在最后自检，出口给「步骤」和「检查」。',
+    sample_materials: {
+      'in-0': '求定积分 $\\int_0^1 x e^x \\, dx$ 的值。',
+    },
+  },
 ];
+
+function _rwHasMaterials(recipe) {
+  return _rwBuildWorkflowContext(recipe || _rwNormalized() || _rwCurrentRecipe()).upstream.length > 0;
+}
+
+function _rwApplySampleMaterials(sampleMap, recipe) {
+  if (!recipeWorkshop || !sampleMap || typeof sampleMap !== 'object') return false;
+  const keys = _rwMaterialsKeys(recipe || _rwNormalized() || _rwCurrentRecipe());
+  const sampleValues = Object.keys(sampleMap).map(function (k) { return String(sampleMap[k] || '').trim(); }).filter(Boolean);
+  if (!sampleValues.length) return false;
+  let filled = 0;
+  keys.forEach(function (key, index) {
+    if (String((recipeWorkshop.materials || {})[key] || '').trim()) return;
+    const val = String(sampleMap[key] || sampleValues[index] || (index === 0 ? sampleValues[0] : '') || '').trim();
+    if (val) {
+      recipeWorkshop.materials[key] = val;
+      filled += 1;
+    }
+  });
+  return filled > 0;
+}
+
+function _rwDefaultSampleMaterials(recipe) {
+  const r = recipe || _rwNormalized() || _rwCurrentRecipe();
+  const inputs = _rwInputPorts(r);
+  const contentKind = String((r && r.content_kind) || 'markdown');
+  if (contentKind === 'mermaid') {
+    return { 'in-0': '牛顿三大定律与动量守恒、能量守恒之间的逻辑关系', general: '牛顿三大定律与动量守恒、能量守恒之间的逻辑关系' };
+  }
+  if (!inputs.length) {
+    return { general: '一个质量为 m 的物块放在倾角为 θ 的粗糙斜面上，动摩擦因数为 μ，由静止释放后沿斜面加速下滑，求物块的加速度。' };
+  }
+  const out = {};
+  inputs.forEach(function (port, index) {
+    const label = String((port && port.label) || '');
+    const type = String((port && port.type) || '');
+    if (type === 'formula' || label.indexOf('公式') >= 0 || label.indexOf('表达式') >= 0) {
+      out['in-' + index] = '动能定理：$W_{\\text{合}} = \\frac{1}{2}mv_2^2 - \\frac{1}{2}mv_1^2$';
+    } else if (type === 'diagram' || label.indexOf('图') >= 0) {
+      out['in-' + index] = '斜面倾角 θ，物块受竖直向下的重力 mg、垂直斜面向上的支持力 N、沿斜面向上的滑动摩擦力 f。';
+    } else if (label.indexOf('答案') >= 0 || label.indexOf('证明') >= 0) {
+      out['in-' + index] = '我先设加速度 a = g sinθ，忘了把摩擦力算进去。';
+    } else if (label.indexOf('概念') >= 0) {
+      out['in-' + index] = index === 0 ? '动量（p = mv）' : '动能（E_k = 1/2 mv²）';
+    } else {
+      out['in-' + index] = '一个质量为 m 的物块放在倾角为 θ 的粗糙斜面上，动摩擦因数为 μ，由静止释放后沿斜面加速下滑，求物块的加速度。';
+    }
+  });
+  return out;
+}
+
+function rwSmartFillSample() {
+  if (!recipeWorkshop) return false;
+  const recipe = _rwNormalized() || _rwCurrentRecipe();
+  const sample = (recipeWorkshop.lastSampleMaterials && Object.keys(recipeWorkshop.lastSampleMaterials).length)
+    ? recipeWorkshop.lastSampleMaterials
+    : _rwDefaultSampleMaterials(recipe);
+  const ok = _rwApplySampleMaterials(sample, recipe);
+  if (ok) {
+    _rwSaveDraftSoon();
+    _rwRenderAll();
+    if (typeof toastMsg === 'function') toastMsg('已填入一道样例题，可以直接「试跑一下」或「让 Φ 自己配好」');
+  }
+  return ok;
+}
+
+function _rwCanvasMaterialNodes() {
+  if (typeof _rwTopNodes !== 'function') return [];
+  const topNodes = _rwTopNodes().filter(function (node) {
+    return node && String(node.content || node.summary || node.label || node.title || '').trim();
+  });
+  const ordered = [];
+  _rwUpstreamCandidates().forEach(function (item) {
+    const hit = topNodes.filter(function (node) { return String(node.id) === String(item.id); })[0];
+    if (hit) ordered.push(hit);
+  });
+  // 连线候选只收普通节点；其余画布节点（含配方节点）也能抓来当材料
+  topNodes.forEach(function (node) {
+    if (!ordered.some(function (item) { return String(item.id) === String(node.id); })) ordered.push(node);
+  });
+  return ordered;
+}
+
+function rwSmartPickCanvasMaterial() {
+  if (!recipeWorkshop) return false;
+  const ordered = _rwCanvasMaterialNodes();
+  if (!ordered.length) {
+    if (typeof toastMsg === 'function') toastMsg('当前画布上还没有可抓取的节点');
+    return false;
+  }
+  // 多次点击依次轮换画布节点，避免永远只能抓到同一个
+  const prevId = recipeWorkshop.lastPickedCanvasNodeId;
+  let idx = -1;
+  if (prevId) {
+    for (let i = 0; i < ordered.length; i += 1) {
+      if (String(ordered[i].id) === String(prevId)) { idx = i; break; }
+    }
+  }
+  const picked = ordered[(idx + 1) % ordered.length];
+  recipeWorkshop.lastPickedCanvasNodeId = String(picked.id || '');
+  const text = String(picked.content || picked.summary || picked.label || picked.title || '').trim().slice(0, 2000);
+  if (!text) return false;
+  const keys = _rwMaterialsKeys(_rwNormalized() || _rwCurrentRecipe());
+  recipeWorkshop.materials[keys[0] || 'general'] = text;
+  _rwSaveDraftSoon();
+  _rwRenderAll();
+  if (typeof toastMsg === 'function') toastMsg('已从画布抓取「' + String(picked.label || picked.title || '节点') + '」作为试跑材料');
+  return true;
+}
 
 function _rwPushChat(role, text, opts) {
   if (!recipeWorkshop) return;
@@ -1225,6 +1416,9 @@ function _rwRenderAskState() {
 function rwUseExample(key) {
   const hit = RECIPE_WORKSHOP_EXAMPLES.filter(function (item) { return item.key === key; })[0];
   if (!hit) return;
+  if (recipeWorkshop && hit.sample_materials) {
+    recipeWorkshop.lastSampleMaterials = hit.sample_materials;
+  }
   const input = document.getElementById('rwChatInput');
   if (!input) return;
   input.value = hit.brief;
@@ -1335,6 +1529,12 @@ async function _rwRequestDraft(instruction, opts) {
       recipeWorkshop.question = data.question || null;
       recipeWorkshop.wishDraft = false;
       recipeWorkshop.dirty = true;
+      if (data.sample_materials && typeof data.sample_materials === 'object' && Object.keys(data.sample_materials).length) {
+        recipeWorkshop.lastSampleMaterials = data.sample_materials;
+        if (!_rwHasMaterials(recipeWorkshop.recipe)) {
+          _rwApplySampleMaterials(data.sample_materials, recipeWorkshop.recipe);
+        }
+      }
       _rwSaveDraftNow();
       const say = String(data.say || '').trim() || '改好了，卡片上高亮的就是。';
       const chips = recipeWorkshop.changedFields.slice(0, 6);
@@ -1803,13 +2003,21 @@ const RECIPE_WORKSHOP_JUDGE_MIN_CHARS = 120;
 function _rwJudgeOutput(text, recipe) {
   const state = recipeWorkshop || {};
   const raw = String(text || '');
+  const contentKind = String((recipe && recipe.content_kind) || 'markdown');
+  const isCodeVisual = contentKind === 'mermaid' || contentKind === 'html_iframe';
   const body = raw.replace(/```[\s\S]*?```/g, '');   // 代码块里的编号不算正文步骤
   const flat = raw.replace(/\s+/g, '');
   const chars = flat.length;
   // 行首可叠 markdown 装饰（#标题/列表符/加粗），编号含全角括号与「步骤X」——这批写法冒烟钉死
   const steps = (body.match(/(^|\n)[ \t]*(?:#{1,6}[ \t]*|[-*+•>]+[ \t]*)*(?:第[ \t]*[一二三四五六七八九十百\d]+[ \t]*步|步骤[ \t]*[一二三四五六七八九十百\d]+|[（(]?\d+[）).、．])/g) || []).length;
   const tex = (body.match(/\$\$[\s\S]+?\$\$|\$[^$\n]{1,160}\$/g) || []).length;
-  const bareTex = (body.match(/\\[a-zA-Z]{2,}/g) || []).length;
+  // 先剥掉已正确包裹的公式段再数裸 LaTeX，避免「正文里夹了 1 个正常公式就漏掉其余 10 处裸公式」
+  const outsideMath = body
+    .replace(/\$\$[\s\S]+?\$\$/g, ' ')
+    .replace(/\$[^$\n]{1,160}\$/g, ' ')
+    .replace(/\\\[[\s\S]+?\\\]/g, ' ')
+    .replace(/\\\([\s\S]+?\\\)/g, ' ');
+  const bareTex = (outsideMath.match(/\\[a-zA-Z]{2,}/g) || []).length;
   const staticPorts = (recipe && recipe.ports && recipe.ports.static) || [];
   const ports = (state.outputPorts || []).length;
   // 动态出口的真实开关是 parser 键（rwToggleDynamic 只产 parser/fallback/each，没有 enabled）；
@@ -1824,13 +2032,20 @@ function _rwJudgeOutput(text, recipe) {
   const echoLen = materials.length ? Math.min(30, materials[0].length) : 0;
   const echo = echoLen >= 20 && flat.slice(0, echoLen) === materials[0].slice(0, echoLen);
   const flags = [];
-  if (chars < RECIPE_WORKSHOP_JUDGE_MIN_CHARS) {
+  const minChars = isCodeVisual ? 60 : RECIPE_WORKSHOP_JUDGE_MIN_CHARS;
+  if (chars < minChars) {
     flags.push({ key: 'short', label: '太短', detail: '正文只有 ' + chars + ' 字，多半没展开' });
   }
-  if (staticPorts.length >= 2 && steps === 0) {
+  if (contentKind === 'mermaid' && !/```mermaid\s+[\s\S]+?```/i.test(raw)) {
+    flags.push({ key: 'mermaid', label: '缺少图表代码', detail: '内容载体是 Mermaid 图解，但正文里没有找到 ```mermaid 代码块' });
+  }
+  if (contentKind === 'html_iframe' && !/```html\s+[\s\S]+?```/i.test(raw) && !/<(?:!doctype|html|div|svg|canvas|script|style)\b/i.test(raw)) {
+    flags.push({ key: 'html', label: '缺少网页代码', detail: '内容载体是交互网页，但正文里没有找到 HTML 代码' });
+  }
+  if (!isCodeVisual && staticPorts.length >= 2 && steps === 0) {
     flags.push({ key: 'steps', label: '没分步骤', detail: '设置了 ' + staticPorts.length + ' 个出口，正文却没有步骤结构' });
   }
-  if (bareTex >= 3 && tex === 0) {
+  if (!isCodeVisual && bareTex >= 3) {
     flags.push({ key: 'formula', label: '公式没包', detail: '有 ' + bareTex + ' 处裸 LaTeX，没用 $…$ 包起来' });
   }
   if (echo) {
@@ -2036,6 +2251,9 @@ function rwSmartKey(event) {
 function rwSmartUseExample(key) {
   const item = RECIPE_WORKSHOP_EXAMPLES.filter(function (entry) { return entry.key === String(key); })[0];
   if (!item || !recipeWorkshop) return;
+  if (item.sample_materials) {
+    recipeWorkshop.lastSampleMaterials = item.sample_materials;
+  }
   const input = document.getElementById('rwSmartInput');
   if (input) input.value = item.brief;
   recipeWorkshop.smartInstruction = item.brief;
@@ -2120,7 +2338,10 @@ function _rwSmartResultHtml() {
     + '<button type="button" class="rw-btn rw-btn-ghost" onclick="rwSmartReset()"' + lockAttr + '>换一个想法</button>'
     + '</div>'
     + (!materialsReady && !state.agentBusy
-      ? '<div class="rw-smart-note">要让 Φ 自己调，得先喂一道题当材料——<button type="button" class="rw-btn rw-btn-ghost rw-btn-mini" onclick="rwSmartTrial()">去贴材料</button>，贴完回来点「让 Φ 自己配好」。</div>'
+      ? '<div class="rw-smart-note">要让 Φ 自己调，得先喂一道题当材料——'
+        + '<button type="button" class="rw-btn rw-btn-ghost rw-btn-mini" onclick="rwSmartFillSample()">填入样例题</button>'
+        + (_rwCanvasMaterialNodes().length ? '<button type="button" class="rw-btn rw-btn-ghost rw-btn-mini" onclick="rwSmartPickCanvasMaterial()">从画布抓一道题</button>' : '')
+        + '<button type="button" class="rw-btn rw-btn-ghost rw-btn-mini" onclick="rwSmartTrial()">自己贴材料</button></div>'
       : '')
     + '<div class="rw-smart-note">建议先「试跑一下」看真实输出再放；「放到画布」会先入册再放节点，之后还能在配方管理里改。</div>';
 }
@@ -2435,6 +2656,11 @@ async function _rwAgentExecTool(ctx, name, args) {
         return { result: { judge: state.judge }, meta: {} };
       }
       case 'workshop_patch_recipe': {
+        // 入册/落图即本轮定稿交付：此后草稿已随入册静音（persistMuted）或已落画布，
+        // 再放行补丁会改在内存里却进不了配方库/画布（或直接丢掉）——挡回并让模型收尾。
+        if (ctx.placed || (state.savedName && state.persistMuted)) {
+          return { result: { ok: false, changed: [], error: '本轮已入册/放到画布（交付的就是初筛后的最终版），不再改草稿，请直接收尾说明' }, meta: {} };
+        }
         const judge = state.judge;
         let instruction = String(args.instruction || '').trim() || '按体检结果只改有问题的字段';
         // 复用 rwAutoTune 的同一个翻译器：体检旗＋输出节选拼进补丁指令，两链口径一致
@@ -2463,6 +2689,16 @@ async function _rwAgentExecTool(ctx, name, args) {
       // ---- C2 副作用三件：入册 / 查上游（只读）/ 落图＋连线 ----
       // 每个副作用执行前 confirm 问一次；被拒不重试（结果 refused 回灌，提示词也钉了）。
       case 'workshop_save_recipe': {
+        // 入册前先跑一次 C3 内容初筛（若尚未评过且结构体检已过），确保入册的是初筛修补后的版本
+        if (ctx.model && !ctx.criticDone && state.judge && state.judge.pass && String(state.output || '').trim()) {
+          await _rwAgentRunCriticOnce(ctx);
+          if (state.agentSeq !== ctx.seq) return { result: { ok: false, cancelled: true }, meta: {} };
+        }
+        // 仅「初筛补丁复跑后」体检反而亮旗时拦下不交付半成品（未跑初筛的原路 confirm 语义不变）
+        if (ctx.criticAction === 'patched' && state.judge && !state.judge.pass) {
+          const restLabels = (state.judge.flags || []).map(function (flag) { return flag.label; }).join('、');
+          return { result: { ok: false, error: '当前配方结构体检未通过（' + (restLabels || '有未消旗标') + '），先调优至体检通过再入册' }, meta: {} };
+        }
         const name = String((_rwNormalized() || _rwCurrentRecipe()).name || '').trim() || '（还没起名）';
         if (typeof confirm === 'function'
           && !confirm('把这份节点配方入册（存进你的配方库，以后随时能用）？\n名字：「' + name + '」')) {
@@ -2490,12 +2726,22 @@ async function _rwAgentExecTool(ctx, name, args) {
           return { result: { error: '这轮已经放到画布了——放完就收尾，别重复放' }, meta: {} };
         }
         // 软闸同款判定：只认 run 的 recipeId 章（这份配方跑过才许放），别绕试跑
-        const recipe = _rwNormalized() || _rwCurrentRecipe();
+        let recipe = _rwNormalized() || _rwCurrentRecipe();
         const trialed = (state.runs || []).some(function (run) {
           return run && run.recipeId && run.recipeId === String(recipe.id || '');
         });
         if (!trialed) {
           return { result: { ok: false, error: '这份配方还没试跑过——先 workshop_run_trial 拿到真实输出再放，别绕过试跑' }, meta: {} };
+        }
+        // 落图前先跑一次 C3 内容初筛（若尚未评过且结构体检已过），避免「先放旧快照、后打补丁再关窗丢草稿」
+        if (ctx.model && !ctx.criticDone && state.judge && state.judge.pass && String(state.output || '').trim()) {
+          await _rwAgentRunCriticOnce(ctx);
+          if (state.agentSeq !== ctx.seq) return { result: { ok: false, cancelled: true }, meta: {} };
+          recipe = _rwNormalized() || _rwCurrentRecipe();
+        }
+if (ctx.criticAction === 'patched' && state.judge && !state.judge.pass) {
+          const restLabels = (state.judge.flags || []).map(function (flag) { return flag.label; }).join('、');
+          return { result: { ok: false, error: '当前配方结构体检未通过（' + (restLabels || '有未消旗标') + '），先调优至体检通过再放到画布' }, meta: {} };
         }
         // 连线只认候选名单里的 id（名单外的一律丢弃并在结果里说清）
         const candidates = _rwUpstreamCandidates();
@@ -2542,6 +2788,84 @@ function rwSmartAgentCancel() {
   if (typeof toastMsg === 'function') toastMsg('好，停下这一轮');
 }
 
+// C3 内容初筛单次执行器：落图/入册前或循环收尾时调用，整轮最多跑一次（ctx.criticDone 兜底）
+async function _rwAgentRunCriticOnce(ctx) {
+  if (!ctx || ctx.criticDone) return;
+  const state = ctx.state;
+  const seq = ctx.seq;
+  const model = ctx.model;
+  if (!state || !model || state.agentSeq !== seq) return;
+  const judgeNow = state.judge;
+  if (!judgeNow || !judgeNow.pass || !String(state.output || '').trim()) return;
+  ctx.criticDone = true;
+  let critic = await _rwAgentCriticFetch(model, {
+    output: String(state.output || ''),
+    recipe_name: String((_rwNormalized() || _rwCurrentRecipe()).name || ''),
+    materials_summary: String(ctx.materialsBrief || ''),
+  }, seq);
+  if (state.agentSeq !== seq) {
+    ctx.critic = null;
+    ctx.stopReason = 'cancel';
+    return;
+  }
+  if (!critic) {
+    ctx.critic = { verdict: 'warn', score: -1, issues: [], say: '这次评分没拿到' };
+    _rwAgentLogLine('内容初筛：这次没评上（评分没拿到），跳过', 'warn');
+    return;
+  }
+  ctx.critic = critic;
+  if (critic.verdict === 'pass') {
+    _rwAgentLogLine('内容初筛：未发现问题'
+      + (typeof critic.score === 'number' && critic.score >= 0 ? '（' + critic.score + '/10 分）' : ''));
+    return;
+  }
+  if ((critic.issues || []).length) {
+    const issues = critic.issues || [];
+    const issueLines = issues.map(function (it) {
+      return String((it && it.kind) || '问题') + '：' + String((it && it.detail) || '');
+    });
+    _rwAgentLogLine('内容初筛：发现 ' + issues.length + ' 处——' + issueLines.join('；'), 'warn');
+    const instruction = ['内容初筛发现 ' + issues.length + ' 处内容问题（结构体检已通过，别动结构相关字段，只改对应处）：']
+      .concat(issueLines.map(function (line) { return '- ' + line; }))
+      .concat(['请只改上述问题对应的字段（优先「生成要求」），不要重写整份配方，也别动已经正确的部分。'])
+      .join('\n');
+    const data = await _rwRequestDraft(instruction, { mode: 'patch' });
+    if (state.agentSeq !== seq) {
+      ctx.critic = null;
+      ctx.stopReason = 'cancel';
+      return;
+    }
+    if (data && Array.isArray(data.changed) && data.changed.length) {
+      ctx.criticAction = 'patched';
+      _rwAgentLogLine('按初筛意见改了 ' + data.changed.length + ' 处：' + chopsHuman(data.changed.slice(0, 6)));
+      if (ctx.trials < RECIPE_WORKSHOP_AGENT_MAX_TRIALS) {
+        const run = await _rwRunTrialOnce(true);
+        if (state.agentSeq !== seq) {
+          ctx.critic = null;
+          ctx.stopReason = 'cancel';
+          return;
+        }
+        if (run && run.ok) {
+          ctx.trials += 1;
+          const judge2 = state.judge || {};
+          const labels2 = (judge2.flags || []).map(function (flag) { return flag.label; }).join('、');
+          _rwAgentLogLine('复跑验证：' + (judge2.pass ? '体检仍通过' : '体检亮旗：' + (labels2 || '无')),
+            judge2.pass ? '' : 'warn');
+        } else {
+          _rwAgentLogLine('复跑没跑通：' + String((run && run.error) || '未知原因'), 'warn');
+        }
+      } else {
+        _rwAgentLogLine('试跑已达上限（' + RECIPE_WORKSHOP_AGENT_MAX_TRIALS + ' 次），改完这轮不再复跑', 'warn');
+      }
+    } else {
+      ctx.criticAction = 'blocked';
+      _rwAgentLogLine('初筛补丁一个字段都没动——配方原样保留', 'warn');
+    }
+  } else {
+    _rwAgentLogLine('内容初筛：' + (String(critic.say || '') || '有点拿不太准'), 'warn');
+  }
+}
+
 async function rwSmartAgentRun() {
   const state = recipeWorkshop;
   if (!state || state.agentBusy || state.smartBusy || state.running || state.autotuning || recipeWorkshopBusy) return;
@@ -2569,10 +2893,14 @@ async function rwSmartAgentRun() {
   state.agentLog = [];
   _rwRenderSmart();
   _rwRenderRun();
-  const ctx = { state: state, seq: seq, trials: 0, order: [], placed: false };
   const materialsBrief = wf.upstream.map(function (item) {
     return '【' + item.label + '】' + String(item.content || '').replace(/\s+/g, ' ').slice(0, 400);
   }).join('\n');
+  const ctx = {
+    state: state, seq: seq, trials: 0, order: [], placed: false,
+    model: model, materialsBrief: materialsBrief,
+    criticDone: false, critic: null, criticAction: '', stopReason: '',
+  };
   const wish = String(state.smartInstruction || recipeNow.desc || recipeNow.name || '').trim();
   const messages = [{
     role: 'user',
@@ -2580,14 +2908,13 @@ async function rwSmartAgentRun() {
       '任务：把下面这份节点配方调到「体检通过」。用户当初的需求是：「' + (wish || '（没留原话）') + '」',
       '当前配方快照：\n' + JSON.stringify(recipeNow),
       '试跑材料（用户已贴，原样喂给试跑）：\n' + (materialsBrief || '（空）'),
-      '先把该看的看了（workshop_capabilities / workshop_get_recipe），再试跑拿真输出，按体检结果只改有问题处，复跑验证。'
+      '当前配方快照已附在上面，请直接调用 workshop_run_trial 试跑拿真输出（不必先查能力清单或重复读配方），按返回的体检结果只改有问题处，复跑验证。'
         + '体检通过后可以替用户落地：要接上游先 workshop_list_upstream 看候选，然后 workshop_place_on_canvas'
-        + '（也可先 workshop_save_recipe 入册）——这些是副作用动作，执行前会问用户一次，被拒不重试、直接收尾说明。最多 '
-        + RECIPE_WORKSHOP_AGENT_MAX_STEPS + ' 步、' + RECIPE_WORKSHOP_AGENT_MAX_TRIALS + ' 次试跑。'
-        + '体检通过后系统还会自动做一次内容初筛（评分不归你管，初筛发现问题至多再改一轮）。',
+        + '（也可先 workshop_save_recipe 入册）——落图前系统会自动做一次内容初筛，副作用动作执行前会问用户一次，被拒不重试、直接收尾说明。最多 '
+        + RECIPE_WORKSHOP_AGENT_MAX_STEPS + ' 步、' + RECIPE_WORKSHOP_AGENT_MAX_TRIALS + ' 次试跑。',
     ].join('\n\n'),
   }];
-  _rwAgentLogLine('开工：先查能力和配方，再试跑拿真输出。');
+  _rwAgentLogLine('开工：直接试跑拿真输出，按体检结果精准调优。');
   let stopReason = '';       // ''＝自然收尾｜cancel｜net｜steps｜noprog-empty｜noprog-flags
   let finalText = '';
   let stepsUsed = 0;
@@ -2636,71 +2963,13 @@ async function rwSmartAgentRun() {
       }
     }
     if (!stopReason && !finalText) stopReason = 'steps';   // 12 步走满还没收尾
-    // ---- C3 内容初筛：结构体检过了才评一次内容（材料摘要＋输出全文都带上）----
-    // critic 也是模型、会错杀漏杀：回包坏降级「没评上」；发现问题至多一轮既有
-    // 补丁管道（instruction 注明「内容初筛发现…只改对应处」），复跑仍受 2 次
-    // 试跑总闸；改完不再二次评分——初筛只做一次，收尾永远留「初筛≠终审」。
-    const judgeAtEnd = state.judge;
-    if (state.agentSeq === seq && stopReason !== 'cancel' && stopReason !== 'net'
-      && judgeAtEnd && judgeAtEnd.pass && String(state.output || '').trim()) {
-      critic = await _rwAgentCriticFetch(model, {
-        output: String(state.output || ''),
-        recipe_name: String((_rwNormalized() || _rwCurrentRecipe()).name || ''),
-        materials_summary: materialsBrief,
-      }, seq);
-      if (state.agentSeq !== seq) {
-        critic = null;   // 评分在途中被取消：当作没评，走取消收尾
-        stopReason = 'cancel';
-      } else if (!critic) {
-        critic = { verdict: 'warn', score: -1, issues: [], say: '这次评分没拿到' };
-        _rwAgentLogLine('内容初筛：这次没评上（评分没拿到），跳过', 'warn');
-      } else if (critic.verdict === 'pass') {
-        _rwAgentLogLine('内容初筛：未发现问题'
-          + (typeof critic.score === 'number' && critic.score >= 0 ? '（' + critic.score + '/10 分）' : ''));
-      } else if ((critic.issues || []).length) {
-        const issues = critic.issues || [];
-        const issueLines = issues.map(function (it) {
-          return String((it && it.kind) || '问题') + '：' + String((it && it.detail) || '');
-        });
-        _rwAgentLogLine('内容初筛：发现 ' + issues.length + ' 处——' + issueLines.join('；'), 'warn');
-        // 至多一轮补丁：与 rwAutoTune / workshop_patch_recipe 同一条 /recipe/draft patch 管道
-        const instruction = ['内容初筛发现 ' + issues.length + ' 处内容问题（结构体检已通过，别动结构相关字段，只改对应处）：']
-          .concat(issueLines.map(function (line) { return '- ' + line; }))
-          .concat(['请只改上述问题对应的字段（优先「生成要求」），不要重写整份配方，也别动已经正确的部分。'])
-          .join('\n');
-        const data = await _rwRequestDraft(instruction, { mode: 'patch' });
-        if (state.agentSeq !== seq) {
-          critic = null;
-          stopReason = 'cancel';
-        } else if (data && Array.isArray(data.changed) && data.changed.length) {
-          criticAction = 'patched';
-          _rwAgentLogLine('按初筛意见改了 ' + data.changed.length + ' 处：' + chopsHuman(data.changed.slice(0, 6)));
-          if (ctx.trials < RECIPE_WORKSHOP_AGENT_MAX_TRIALS) {
-            const run = await _rwRunTrialOnce(true);
-            if (state.agentSeq !== seq) {
-              critic = null;
-              stopReason = 'cancel';
-            } else if (run && run.ok) {
-              ctx.trials += 1;
-              const judge2 = state.judge || {};
-              const labels2 = (judge2.flags || []).map(function (flag) { return flag.label; }).join('、');
-              _rwAgentLogLine('复跑验证：' + (judge2.pass ? '体检仍通过' : '体检亮旗：' + (labels2 || '无')),
-                judge2.pass ? '' : 'warn');
-            } else {
-              _rwAgentLogLine('复跑没跑通：' + String((run && run.error) || '未知原因'), 'warn');
-            }
-          } else {
-            _rwAgentLogLine('试跑已达上限（' + RECIPE_WORKSHOP_AGENT_MAX_TRIALS + ' 次），改完这轮不再复跑', 'warn');
-          }
-        } else {
-          criticAction = 'blocked';
-          _rwAgentLogLine('初筛补丁一个字段都没动——配方原样保留', 'warn');
-        }
-      } else {
-        // warn/fail 但没给 issues：只报判决，不瞎改
-        _rwAgentLogLine('内容初筛：' + (String(critic.say || '') || '有点拿不太准'), 'warn');
-      }
+    // ---- C3 内容初筛：若未在入册/落图前跑过，收尾时补跑一次（整轮至多一次）----
+    if (state.agentSeq === seq && stopReason !== 'cancel' && stopReason !== 'net' && !ctx.criticDone) {
+      await _rwAgentRunCriticOnce(ctx);
     }
+    if (ctx.stopReason) stopReason = ctx.stopReason;
+    critic = ctx.critic;
+    criticAction = ctx.criticAction;
   } finally {
     state.agentBusy = false;
     state.agentAbort = null;
@@ -3018,6 +3287,8 @@ window.rwToggleCard = rwToggleCard;
 window.rwSmartInputChanged = rwSmartInputChanged;
 window.rwSmartKey = rwSmartKey;
 window.rwSmartUseExample = rwSmartUseExample;
+window.rwSmartFillSample = rwSmartFillSample;
+window.rwSmartPickCanvasMaterial = rwSmartPickCanvasMaterial;
 window.rwSmartGenerate = rwSmartGenerate;
 window.rwSmartPlace = rwSmartPlace;
 window.rwSmartTrial = rwSmartTrial;

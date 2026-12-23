@@ -27,6 +27,10 @@ TEMPLATE_MATCH_THRESHOLD = 2
 RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     {
         "key": "mistake_review",
+        "sample_materials": {
+            "in-0": "质量为 2 kg 的物块从高 5 m 的光滑斜面静止滑下，求滑到底端时的速度（g=10 m/s²）。",
+            "in-1": "用 v = gt，先算 t = 5/10 = 0.5 s，再算 v = 5 m/s。",
+        },
         "label": "错题复盘",
         "brief": "喂做错的题和当时的答案，拆错因、给正确思路、点同类题眼",
         "strong": ["错题", "错因", "订正"],
@@ -50,6 +54,10 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "force_analysis",
+        "sample_materials": {
+            "in-0": "一个质量为 m 的物块放在倾角为 θ 的粗糙斜面上，动摩擦因数为 μ，由静止释放后沿斜面加速下滑，求物块的加速度。",
+            "in-1": "斜面倾角 θ，物块受竖直向下的重力 mg、垂直斜面向上的支持力 N、沿斜面向上的滑动摩擦力 f。",
+        },
         "label": "受力分析",
         "brief": "喂题目和受力图，拆研究对象、受力清单、方程，出口可换条件再算",
         "strong": ["受力"],
@@ -74,6 +82,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "formula_insight",
+        "sample_materials": {
+            "in-0": "动能定理：$W_{\\text{合}} = \\frac{1}{2}mv_2^2 - \\frac{1}{2}mv_1^2$",
+        },
         "label": "公式理解",
         "brief": "喂一个公式，讲直觉、推导、易错点",
         "strong": ["公式理解", "理解公式", "公式直觉"],
@@ -97,6 +108,10 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "proof_check",
+        "sample_materials": {
+            "in-0": "证明：对任意正实数 a, b，有 (a + b)/2 ≥ √(ab)。",
+            "in-1": "因为 (√a - √b)² ≥ 0，展开得 a + b - 2√(ab) ≥ 0，移项除以 2 即得结论。",
+        },
         "label": "证明检查",
         "brief": "喂命题和证明，逐段找缺口、给修补建议、下结论",
         "strong": ["证明", "证伪"],
@@ -120,6 +135,10 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "concept_contrast",
+        "sample_materials": {
+            "in-0": "动量（p = mv）",
+            "in-1": "动能（E_k = 1/2 mv²）",
+        },
         "label": "概念辨析",
         "brief": "喂两个容易混的概念，对着讲区别、联系、对比例子",
         "strong": ["辨析", "分不清"],
@@ -143,6 +162,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "socratic_ask",
+        "sample_materials": {
+            "in-0": "一个质量为 m 的小球用长为 L 的轻绳系着在竖直平面内做圆周运动，求小球能通过最高点的最小速度。",
+        },
         "label": "苏格拉底追问",
         "brief": "喂一段材料，正文自动长出分层追问按钮（基础/进阶）",
         "strong": ["苏格拉底", "追问", "考我", "问我"],
@@ -167,6 +189,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "viz_diagram",
+        "sample_materials": {
+            "in-0": "牛顿三大定律与动量守恒、能量守恒之间的逻辑关系",
+        },
         "label": "可视化图解",
         "brief": "喂一个主题，产出 mermaid 关系图＋怎么读这张图",
         "strong": ["流程图", "关系图", "图解", "mermaid"],
@@ -186,6 +211,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "dimension_check",
+        "sample_materials": {
+            "in-0": "单摆周期猜测公式：$T = 2\\pi \\sqrt{\\frac{g}{L}}$",
+        },
         "label": "量纲检查",
         "brief": "喂一个表达式，逐项查量纲、推整体、下结论",
         "strong": ["量纲", "单位检查", "检查单位", "查单位", "单位对不对"],
@@ -208,6 +236,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "formula_cards",
+        "sample_materials": {
+            "in-0": "高中物理：匀变速直线运动与自由落体",
+        },
         "label": "公式速记卡",
         "brief": "喂章节主题，列关键公式和记忆钩子，考前突击用",
         "strong": ["背公式", "速记", "默写", "公式卡", "考前突击"],
@@ -230,6 +261,9 @@ RECIPE_TEMPLATES: List[Dict[str, Any]] = [
     },
     {
         "key": "step_by_step",
+        "sample_materials": {
+            "in-0": "求定积分 $\\int_0^1 x e^x \\, dx$ 的值。",
+        },
         "label": "分步解题",
         "brief": "喂一道题，按步推进并在最后自检（最通用的解题底稿）",
         "strong": ["解题", "分步", "做题"],

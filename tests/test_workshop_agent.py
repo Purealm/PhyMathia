@@ -95,6 +95,16 @@ class WorkshopAgentSystemPromptTest(unittest.TestCase):
         ):
             self.assertIn(phrase, prompt, f"提示词缺红线「{phrase}」")
 
+    def test_prompt_lets_model_trial_first_without_forced_lookup(self):
+        prompt = prompts_mod.HARNESS_WORKSHOP_AGENT_SYSTEM_PROMPT
+        # 提速口径（2026-12-24）：首条已带配方快照与枚举速览，直接试跑，不再强制先查清单/配方
+        self.assertIn("直接试跑", prompt)
+        self.assertIn("不需要先空跑 workshop_capabilities", prompt)
+        self.assertNotIn("之前不许改任何字段", prompt)
+        by_name = {item["function"]["name"]: item for item in tools_mod.build_workshop_tools()}
+        self.assertIn("按需", by_name["workshop_capabilities"]["function"]["description"])
+        self.assertIn("按需", by_name["workshop_get_recipe"]["function"]["description"])
+
     def test_steps_budget_is_twelve(self):
         # C2 拍板 8→10（副作用尾巴）；C3 拍板 10→12（初筛走 /workshop/critic 不占
         # 步数，余量给循环＋尾巴）。前后端同口径由冒烟盯前端常量

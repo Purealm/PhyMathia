@@ -231,6 +231,7 @@ async def draft_recipe(
         base = normalize_recipe_input(template["recipe"])
     msg_mode = "patch" if template is not None else mode
     template_label = str((template or {}).get("label") or "")
+    sample_materials = dict(template.get("sample_materials") or {}) if isinstance(template, dict) else {}
     resolved = _resolve_model(model)
     _apply_thinking_default(resolved, str(thinking or ""))
     messages = build_recipe_draft_messages(
@@ -300,6 +301,7 @@ async def draft_recipe(
             "field_errors": [],
             "mode": mode,
             "template": template_label,
+            "sample_materials": sample_materials,
         }
     merged = deep_merge(base or {}, patch) if base else dict(patch)
     normalized = normalize_recipe_input(merged)
@@ -360,4 +362,5 @@ async def draft_recipe(
         "field_errors": field_errors,
         "mode": mode,
         "template": template_label,
+        "sample_materials": sample_materials,
     }

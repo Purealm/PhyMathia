@@ -385,6 +385,34 @@ class TemplateLibraryTest(unittest.TestCase):
             self.assertNotIn("recipe", entry, "目录不许带配方正文（端点载荷要轻）")
             self.assertTrue(entry["key"] and entry["label"] and entry["keywords"])
 
+    def test_all_templates_carry_valid_sample_materials(self):
+        for item in RECIPE_TEMPLATES:
+            sm = item.get("sample_materials")
+            self.assertIsInstance(sm, dict, f"模板 {item['key']} 缺 sample_materials")
+            self.assertTrue(sm, f"模板 {item['key']} sample_materials 为空")
+            inputs = ((item["recipe"].get("ports") or {}).get("inputs")) or []
+            for key, val in sm.items():
+                self.assertTrue(str(val).strip(), f"模板 {item['key']} 样例 {key} 为空串")
+                # 控制字符防线：JS/Python 反斜杠漏转义会把 \t 变成 Tab、\f 变成换页符
+                self.assertFalse(any(ord(ch) < 32 for ch in val), f"模板 {item['key']} 样例含控制字符：{val!r}")
+                if key.startswith("in-"):
+                    self.assertTrue(int(key[3:]) < max(len(inputs), 1), f"样例键 {key} 超出输入口数")
+
+    def test_draft_response_returns_template_sample_materials(self):
+        out = _run(
+            {"recipe": {"desc": "拆错因"}, "say": "配好了"},
+            mode="draft", instruction="帮我做个错题复盘节点",
+        )
+        expected = next(t["sample_materials"] for t in RECIPE_TEMPLATES if t["key"] == "mistake_review")
+        self.assertEqual(out["template"], "错题复盘")
+        self.assertEqual(out["sample_materials"], expected)
+        # 补丁模式不挑模板，也不附带模板样例材料
+        patched = _run(
+            {"recipe": {"generate": {"prompt": "改一点"}}},
+            mode="patch", draft=dict(BASE), instruction="改生成要求",
+        )
+        self.assertEqual(patched["sample_materials"], {})
+
 
 class MaxTokensClampTest(unittest.TestCase):
     """498：配方草稿通道的 max_tokens 清洗/钳制。
