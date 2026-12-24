@@ -1348,7 +1348,7 @@ def _try_deterministic_undo(
                         # T235：单批上限 error 的文案是编辑语境的「请把剩余修改拆成
                         # 下一批指令」——撤销没有下一批，原样弹给用户是胡说。delete_node
                         # 的逆一对多展开（restore＋每条入射边一条 add_edge）让两个多边
-                        # 删除就能顶过上限（tests/test_harness.py 的
+                        # 删除就能顶过上限（tests/test_harness_undo.py 的
                         # test_undo_partial_failure_reports_error_not_undo 钉的就是这条）。
                         # 半滚会把一条删除的 restore 和它的 add_edge 切两半，造出「节点
                         # 回来、边没回来」的不一致态——按撤销语义重写：告知真实代价与

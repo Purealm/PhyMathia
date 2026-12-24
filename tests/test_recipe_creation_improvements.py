@@ -37,7 +37,7 @@ from harness.core import build_next_snapshot, normalize_snapshot
 from harness.review_ops import _focus_subgraph
 from harness.tools import _args_to_op, build_tools, parse_tool_calls
 
-# review_graph 桩路径用的模型条目（与 tests/test_harness.py 既有用法同形）
+# review_graph 桩路径用的模型条目（与 harness 测试的 review_graph 桩模型条目同形）
 MODEL = {
     "provider": "opencode",
     "model": "mimo-v2.5-free",
