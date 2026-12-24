@@ -25,8 +25,14 @@ const entries = [
   // 与主包同序，排在 render.js 之前（主题 token / 共享词表先于 viz-spec.js）。
   'viz-theme.js',
   'viz-labels.js',
+  'viz-spec-validate.js',
+  'viz-spec-runtime-base.js',
+  'viz-spec-runtime-osc.js',
+  'viz-spec-runtime-vector.js',
+  'viz-spec-runtime-mech.js',
   'viz-spec.js',
   'viz-selection-bridge.js',
+  'render-viz.js',
   'render.js',
   'graph-recipes.js',
   'graph.js',
@@ -38,12 +44,15 @@ const entries = [
   'graph-data.js',
   'graph-consistency.js',
   'graph-search.js',
+  'graph-render-nodes.js',
   'graph-render.js',
   // T261 拆分随迁：graph-interact 裸调 _runLayout/_savePositions、graph.js 守卫调
   // diff 高亮、graph-workflow.js 导出块读 autoArrangeGraph——viewer 子集两件都要带
   'graph-render-diff.js',
   'graph-render-layout.js',
+  'graph-interact-actions.js',
   'graph-interact.js',
+  'graph-custom-nodes.js',
   'graph-custom.js',
   // 工作流族随迁（T261 拆出四件；2026-10-24 T397 再拆五件同带）：主件尾部导出块与
   // DOMContentLoaded 初始化引用族内函数

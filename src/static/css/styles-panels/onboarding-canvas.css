@@ -1,0 +1,1638 @@
+
+    .knowledge-panel {
+      position: fixed; top: 0; right: 0; bottom: 0; z-index: var(--z-toast);
+      width: min(560px, 92vw);
+      transform: translateX(100%);
+      /* 静止态彻底不绘制（2026-11-25，backlog 514）：知识/记忆两块面板关着时仍在合成树里
+         占整高表面。visibility 延迟到滑出结束再落，入场即时（同 2026-11-20 引导遮罩写法）。 */
+      visibility: hidden;
+      transition: transform 0.35s cubic-bezier(0.4,0,0.2,1), visibility 0s linear 0.35s;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .knowledge-panel.active {
+      transform: translateX(0);
+      visibility: visible;
+      transition: transform 0.35s cubic-bezier(0.4,0,0.2,1), visibility 0s linear 0s;
+    }
+
+    /* Knowledge panel - 底色/磨砂交给 .aurora-glass--panel（本规则再写 background 简写会盖掉极光层）。
+       第 4 轮「所有面板统一极光磨砂」：这里原来自带一团 CSS 极光（::before/::after 两团 + 两个
+       auroraDrift1/2 关键帧），与共享语言的色斑层是同一件事的两套实现——留着就是两层极光叠着跑，
+       且浅色那两团是冷紫/青绿（与浅色暖调口径冲突）。统一收进 .aurora-glass，此处只留结构。 */
+    .knowledge-panel {
+      border-left: 1px solid var(--kp-panel-border);
+      box-shadow: -4px 0 24px var(--kp-panel-shadow);
+    }
+
+    .kp-header {
+      position: relative; z-index: 2; padding: 20px 24px 16px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .kp-header h2 { font-size: 18px; font-weight: 600; color: var(--kp-header-color); }
+    .kp-close {
+      width: 32px; height: 32px; border: none; border-radius: var(--r-md); cursor: pointer;
+      display: flex; align-items: center; justify-content: center; font-size: 18px;
+      background: var(--kp-close-bg); color: var(--kp-close-color);
+      transition: background 0.2s;
+    }
+    .kp-close:hover {
+      background: var(--kp-close-hover-bg); color: var(--kp-close-hover-color);
+    }
+    .kp-header-actions { display: flex; align-items: center; gap: 8px; }
+    .kp-tool-btn {
+      padding: var(--sp-2) var(--sp-5); border-radius: var(--r-pill); border: 1px solid var(--kp-card-border);
+      font-size: var(--fs-sm); font-weight: 600; cursor: pointer; white-space: nowrap;
+      /* **必须写 background-color，不能写 background 简写**（2026-09-27）：简写会把
+         background-image 一并重置成 none，而 .aurora-glass 的极光层正是靠它画的。
+         本表在 styles.css 之后加载、同特指性，赢的正是这条简写——于是「优化摘要」胶囊
+         实测 0 层渐变（面板 11 层），和进度胶囊 2026-09-14 那次是同一个病。
+         写 background-color 则只碰颜色这一个长写属性，image 原样留给 .aurora-glass。 */
+      background-color: var(--kp-filter-bg); color: var(--kp-filter-color);
+      transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .kp-tool-btn:hover,
+    .kp-tool-btn.running {
+      background-color: var(--kp-filter-active-bg); color: var(--kp-filter-active-color);
+    }
+    /* 知识面板的「优化摘要 / 停止优化」小胶囊：与引导浮卡、生成进度胶囊同一套极光玻璃。
+       它自带浅色背景，会盖住极光层，故这里让位（透明度交给 aurora-glass 的 tint）。 */
+    .kp-tool-btn.aurora-glass {
+      /* 让位给 aurora-glass 的底色/极光层：background-color 置空（基础规则已改长写，
+         不会误伤 image，这里只需颜色让位）。仍然不要写 background-image: inherit ——
+         那会把父级的 none 继承下来，特指性还高于 .aurora-glass，极光层直接被抹掉。 */
+      border-radius: var(--r-pill);
+      border: none;
+      background-color: transparent;
+      color: var(--text-primary);
+      padding: var(--sp-2) var(--sp-5);
+    }
+    .kp-tool-btn.aurora-glass.running {
+      color: var(--kp-filter-active-color);
+    }
+    .kp-tool-btn.aurora-glass:hover {
+      filter: brightness(1.08);
+    }
+    /* 批量「优化摘要」内联进度（header 挂点 #kpOptimizeProgress）：n/N 文本 + 2px 细
+       进度条，行内贴在按钮左侧。设计口径：
+       - 常驻行内不弹层——批量是长任务，用户需要随时瞄一眼而不被打断（替代原逐条
+         刷屏 toast）；
+       - 轨道用 --kp-card-border（半透明描边色，磨砂底上不抢眼），填充用 --accent
+         （与面板强调色同一变量，主题切换自动联动）；
+       - 2px 高度是刻意的：进度是信息不是主角，比按钮矮一截才不破坏 header 行高。 */
+    .kp-optimize-progress {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: var(--fs-sm); font-weight: 600; color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    .kp-optimize-progress[hidden] { display: none; }
+    .kp-optimize-progress-track {
+      display: block; width: 64px; height: 2px;
+      background: var(--kp-card-border); overflow: hidden;
+    }
+    .kp-optimize-progress-fill {
+      display: block; height: 100%; width: 0;
+      background: var(--accent);
+      transition: width 0.25s var(--ease-out);
+    }
+    /* 删除可撤销提示条（knowledge.js #phymathia_kp_undo）：showToast 不支持按钮/回调
+       （签名不能动，全仓调用点依赖纯文本），删除撤销走独立挂点。样式沿用全局 toast
+       的极光磨砂胶囊（aurora-glass--compact），位置在其上方（toast 120px / 这里 170px）
+       错开，两者同屏不遮挡。显示/隐藏的 opacity/transform 由 knowledge.js 切换。 */
+    .kp-undo-toast {
+      position: fixed; bottom: 170px; left: 50%; transform: translateX(-50%) translateY(10px);
+      display: flex; align-items: center; gap: 12px;
+      color: var(--text-primary); border: 1px solid var(--border-color);
+      border-radius: var(--r-md); padding: 8px 12px 8px 20px;
+      font-size: var(--fs-md); z-index: var(--z-toast-top); opacity: 0;
+      transition: opacity 0.3s, transform 0.3s; white-space: nowrap;
+    }
+    .kp-undo-toast-btn {
+      cursor: pointer; border: none; border-radius: var(--r-sm);
+      padding: 4px 14px; font-size: var(--fs-md); font-weight: 600;
+      background: var(--accent); color: var(--on-accent);
+    }
+
+    /* Tabs */
+    .kp-tabs {
+      display: flex; gap: 8px; padding: 0 24px 14px; position: relative; z-index: 2;
+    }
+    .kp-tab {
+      flex: 1; padding: 8px 12px; border-radius: var(--r-sm); border: 1px solid transparent;
+      font-size: var(--fs-md); font-weight: 600; cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+      background: transparent; color: var(--kp-filter-color);
+    }
+    .kp-tab.active {
+      background: var(--kp-filter-active-bg); color: var(--kp-filter-active-color);
+    }
+    .kp-tab:hover { background: var(--kp-filter-bg); }
+    .kp-tab.active:hover { background: var(--kp-filter-active-bg); }
+    #kpKnowledgeView, #kpFormulasView {
+      display: flex; flex-direction: column; min-height: 0; flex: 1;
+    }
+
+    /* Formula library */
+    .kp-formula-list {
+      flex: 1; overflow-y: auto; padding: 0 24px 24px; position: relative; z-index: 2;
+      /* 常显细条：脱离全局基线的「悬停才显形」，说明见 styles.css 顶部全局滚动条段 */
+      --scroll-thumb: var(--kp-scrollbar-thumb);
+      scrollbar-color: var(--kp-scrollbar-thumb) transparent;
+    }
+    .kp-formula-list::-webkit-scrollbar { width: 4px; }
+    .kp-formula-list::-webkit-scrollbar-thumb { background: var(--kp-scrollbar-thumb); border-radius: var(--r-xs); }
+    .kp-formula-card {
+      display: flex; align-items: flex-start; gap: 12px;
+      padding: 14px 16px; border-radius: var(--r-lg); margin-bottom: 10px;
+      background: var(--kp-card-bg); border: 1px solid var(--kp-card-border);
+      box-shadow: var(--kp-card-shadow);
+    }
+    .kp-formula-card:hover {
+      background: var(--kp-card-hover-bg); border-color: var(--kp-card-hover-border);
+    }
+    .kp-formula-latex {
+      flex-shrink: 0; min-width: 150px; max-width: 46%;
+      padding: 8px 10px; border-radius: var(--r-md); font-size: var(--fs-lg);
+      font-family: 'Cambria Math', 'Latin Modern Math', serif;
+      background: var(--kp-formula-bg); color: var(--kp-formula-color);
+      overflow-x: auto;
+    }
+    .kp-formula-info { flex: 1; min-width: 0; }
+    .kp-formula-concept { font-size: var(--fs-lg); font-weight: 600; color: var(--kp-stat-num-color); margin-bottom: 2px; }
+    .kp-formula-src { font-size: var(--fs-xs); color: var(--kp-accent); cursor: pointer; margin-bottom: 3px; user-select: none; }
+    .kp-formula-src:hover { text-decoration: underline; opacity: 0.85; }
+    .kp-formula-meta { font-size: var(--fs-xs); color: var(--kp-filter-color); opacity: 0.7; margin-bottom: 4px; }
+    .kp-formula-meaning { font-size: var(--fs-sm); color: var(--kp-filter-color); line-height: 1.5; margin-bottom: 6px; }
+    .kp-formula-actions { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
+    .kp-formula-card .kp-action-btn { flex-shrink: 0; padding: var(--sp-2) var(--sp-5); font-size: var(--fs-xs); }
+
+    /* Stats row */
+    .kp-stats {
+      position: relative; z-index: 2; display: grid; grid-template-columns: repeat(4,1fr);
+      gap: 10px; padding: 0 24px 14px;
+    }
+    .kp-stat-card {
+      padding: 12px 10px; border-radius: var(--r-lg); text-align: center;
+      background: var(--kp-stat-card-bg); border: 1px solid var(--kp-stat-card-border);
+    }
+    .kp-stat-num { font-size: 22px; font-weight: 700; line-height: 1.2; color: var(--kp-stat-num-color); }
+    .kp-stat-label { font-size: var(--fs-xs); margin-top: 2px; color: var(--kp-stat-label-color); }
+
+    /* Filters */
+    .kp-filters {
+      position: relative; z-index: 2; padding: 0 24px 12px;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    }
+    .kp-filter-group { display: flex; gap: 4px; }
+    .kp-filter-btn {
+      padding: var(--sp-2) var(--sp-5); border-radius: var(--r-pill); border: none; font-size: var(--fs-sm);
+      cursor: pointer; transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out); font-weight: 500;
+      background: var(--kp-filter-bg); color: var(--kp-filter-color);
+    }
+    .kp-filter-btn.active,
+    .kp-filter-btn:hover {
+      background: var(--kp-filter-active-bg); color: var(--kp-filter-active-color);
+    }
+    .kp-search {
+      flex: 1; min-width: 120px; padding: 6px 12px; border-radius: var(--r-pill);
+      border: none; font-size: var(--fs-sm); outline: none; transition: background-color 0.2s, box-shadow 0.2s, color 0.2s;
+      background: var(--kp-search-bg); color: var(--kp-search-color);
+    }
+    .kp-search::placeholder { color: var(--kp-search-placeholder); }
+    .kp-search:focus { background: var(--kp-search-focus-bg); box-shadow: var(--kp-search-focus-shadow); }
+    /* 搜索框包裹层：容纳右侧 × 一键清除（输入有值时才显形，纯 CSS :placeholder-shown 判定） */
+    .kp-search-wrap {
+      flex: 1; min-width: 120px; position: relative; display: flex; align-items: center;
+    }
+    .kp-search-wrap .kp-search { padding-right: 30px; }
+    .kp-search-clear {
+      position: absolute; right: 6px; display: none;
+      width: 18px; height: 18px; line-height: 16px; text-align: center; padding: 0;
+      border: none; border-radius: 50%; cursor: pointer; font-size: var(--fs-xs);
+      background: var(--kp-filter-bg); color: var(--kp-filter-color);
+      transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+    }
+    .kp-search-clear:hover { background: var(--kp-filter-active-bg); color: var(--kp-filter-active-color); }
+    .kp-search:not(:placeholder-shown) ~ .kp-search-clear { display: block; }
+    /* 结果计数条：知识点页仅筛选/搜索激活时由 JS 填充文案（全库条数统计条已有）；
+       公式页无统计条，常显。同一套小样式复用 */
+    .kp-result-count {
+      padding: 0 24px 8px; font-size: var(--fs-xs); color: var(--kp-filter-color); opacity: 0.8;
+    }
+    /* 空态「清除筛选」按钮（时间线无结果时） */
+    .kp-clear-btn {
+      margin-top: 10px; padding: 6px 16px; border: none; border-radius: var(--r-pill); cursor: pointer;
+      font-size: var(--fs-sm); background: var(--kp-filter-active-bg); color: var(--kp-filter-active-color);
+      transition: filter var(--dur-base) var(--ease-out);
+    }
+    .kp-clear-btn:hover { filter: brightness(1.1); }
+    /* 公式速查的搜索栏：flex: 0 0 auto 修复列布局垂直拉伸根因（flex: 1 在 column 布局中是纵向拉伸），
+       宽度自然（占满行宽），高度紧凑。包裹层出现后外距/宽度语义移到 wrap 上 */
+    #kpFormulasView .kp-search-wrap {
+      flex: 0 0 auto;
+      margin: 0 24px 8px;
+    }
+    #kpFormulasView .kp-search {
+      flex: 0 0 auto;
+      padding: 3px 26px 3px 10px;
+      font-size: var(--fs-xs);
+      line-height: 1.4;
+      min-height: 22px;
+    }
+
+    /* Timeline */
+    .kp-timeline {
+      flex: 1; overflow-y: auto; padding: 0 24px 24px; position: relative; z-index: 2;
+      /* 常显细条：脱离全局基线的「悬停才显形」，说明见 styles.css 顶部全局滚动条段 */
+      --scroll-thumb: var(--kp-scrollbar-thumb);
+      scrollbar-color: var(--kp-scrollbar-thumb) transparent;
+    }
+    .kp-timeline::-webkit-scrollbar { width: 4px; }
+    .kp-timeline::-webkit-scrollbar-thumb { background: var(--kp-scrollbar-thumb); border-radius: var(--r-xs); }
+
+    .kp-date-group { margin-bottom: 20px; }
+    .kp-date-label {
+      font-size: var(--fs-sm); font-weight: 600; margin-bottom: 10px; padding-left: 14px;
+      position: relative;
+    }
+    .kp-date-label::before {
+      content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+      width: 4px; height: 16px; border-radius: var(--r-xs);
+    }
+    .kp-date-label { color: var(--kp-date-label-color); }
+    .kp-date-label::before { background: linear-gradient(180deg, var(--kp-panel-decoration-from), var(--kp-panel-decoration-to)); }
+
+    /* Knowledge card */
+    .kp-card {
+      border-radius: var(--r-lg); margin-bottom: 10px; cursor: pointer; transition: background-color 0.25s, border-color 0.25s, box-shadow 0.25s;
+      position: relative; overflow: hidden;
+      background: var(--kp-card-bg); border: 1px solid var(--kp-card-border);
+      box-shadow: var(--kp-card-shadow);
+    }
+    .kp-card:hover {
+      background: var(--kp-card-hover-bg); border-color: var(--kp-card-hover-border);
+      box-shadow: var(--kp-card-hover-shadow);
+    }
+
+    .kp-card-header { padding: 14px 16px 10px; display: flex; align-items: flex-start; gap: 10px; }
+    .kp-card-dot {
+      width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex-shrink: 0;
+    }
+    .kp-card-dot.physics { background: #4a9eff; box-shadow: var(--kp-card-dot-physics-shadow); }
+    .kp-card-dot.math { background: #00e5a0; box-shadow: var(--kp-card-dot-math-shadow); }
+    .kp-card-dot.other { background: #8b5cf6; box-shadow: var(--kp-card-dot-other-shadow); }
+
+    .kp-card-info { flex: 1; min-width: 0; }
+    .kp-card-title { font-size: var(--fs-lg); font-weight: 600; line-height: 1.3; color: var(--kp-card-title-color); }
+    .kp-card-meta { font-size: var(--fs-xs); margin-top: 4px; display: flex; align-items: center; gap: 6px; color: var(--kp-card-meta-color); }
+    /* 来源标记改成内联 SVG 线稿，尺寸按 1.15em 跟原来的 emoji 字号对齐；
+       颜色吃父级 --kp-card-meta-color，五套皮肤都跟着走，不用逐个皮肤加规则。 */
+    .kp-source-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
+    .kp-source-icon svg { width: 1.15em; height: 1.15em; display: block; }
+
+    .kp-card-summary { padding: 0 16px 10px; font-size: var(--fs-sm); line-height: 1.5; color: var(--kp-card-summary-color); }
+
+    .kp-card-tags { padding: 0 16px 12px; display: flex; flex-wrap: wrap; gap: 4px; }
+    .kp-tag {
+      padding: 2px 8px; border-radius: var(--r-sm); font-size: var(--fs-2xs); font-weight: 500;
+      background: var(--kp-tag-bg); color: var(--kp-tag-color);
+    }
+    .kp-tag-physics {
+      background: color-mix(in srgb, var(--domain-physics) 16%, transparent);
+      color: var(--domain-physics);
+    }
+    .kp-tag-math {
+      background: color-mix(in srgb, var(--domain-math) 16%, transparent);
+      color: var(--domain-math);
+    }
+
+    /* Card detail (expanded)：grid-template-rows 0fr→1fr 过渡方案（2026-10-01），
+       替代旧 max-height 600px 硬裁切——长详情被截断且动画高度不真实；
+       内层 min-height:0 是 0fr 收拢生效的必要条件，动画时长与旧版一致保持顺滑 */
+    .kp-card-detail {
+      display: grid; grid-template-rows: 0fr; overflow: hidden;
+      transition: grid-template-rows 0.35s ease;
+    }
+    .kp-card.expanded .kp-card-detail { grid-template-rows: 1fr; }
+    .kp-card-detail-inner {
+      min-height: 0; overflow: hidden;
+      padding: 0 16px 14px; border-top: 1px solid var(--kp-detail-border);
+      margin-top: 0; padding-top: 12px;
+    }
+    .kp-formulas { margin: 8px 0; }
+    .kp-formula-item {
+      padding: 8px 12px; border-radius: var(--r-md); margin-bottom: 6px;
+      font-family: 'Cambria Math', 'Latin Modern Math', serif; font-size: var(--fs-lg);
+      background: var(--kp-formula-bg); color: var(--kp-formula-color);
+    }
+    .kp-detail-actions {
+      display: flex; gap: 8px; margin-top: 10px;
+    }
+    .kp-action-btn {
+      padding: var(--sp-3) var(--sp-6); border-radius: var(--r-md); border: none; font-size: var(--fs-sm);
+      cursor: pointer; font-weight: 500; transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .kp-btn-primary {
+      color: var(--kp-btn-primary-color); background: var(--kp-btn-primary-bg);
+    }
+    .kp-btn-primary:hover { background: var(--kp-btn-primary-hover-bg); }
+    .kp-btn-danger {
+      background: transparent; color: var(--danger-fg); border: 1px solid var(--kp-btn-danger-border); border-color: var(--danger-border);}
+    .kp-btn-danger:hover { color: var(--danger-fg); border-color: var(--danger); background: var(--danger-bg);}
+
+    /* 加载更多（长列表分批渲染的列表尾部按钮）：次级观感，玻璃描边 + hover 提亮，
+       不复用 kp-btn-primary 的色块——它是详情区的主操作样式，分批按钮不该抢视觉 */
+    .kp-load-more {
+      display: block; width: calc(100% - 32px); margin: 12px auto 4px;
+      padding: var(--sp-3) var(--sp-6); border-radius: var(--r-md);
+      border: 1px solid var(--kp-detail-border); background: transparent;
+      color: var(--kp-empty-color); font-size: var(--fs-sm); cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+    }
+    .kp-load-more:hover {
+      border-color: var(--accent); color: var(--accent);
+    }
+
+    /* Empty state */
+    .kp-empty { text-align: center; padding: 60px 20px; }
+    .kp-empty-icon { font-size: 48px; margin-bottom: 12px; opacity: 0.3; }
+    .kp-empty-text { font-size: var(--fs-lg); color: var(--kp-empty-color); }
+
+    /* Bookmark modal */
+    .bookmark-modal-overlay {
+      position: fixed; inset: 0; z-index: var(--z-above-toast); background: rgba(0,0,0,0.5);
+      backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center;
+    }
+    .bookmark-modal-overlay.active { display: flex; }
+    /* 底色/磨砂/阴影交给 .aurora-glass--dialog（本规则再写 background 简写会盖掉极光层） */
+    .bookmark-modal {
+      width: min(420px, 90vw); border-radius: var(--r-xl); padding: 24px;
+      position: relative;
+      border: 1px solid var(--modal-border);
+    }
+    .bookmark-modal h3 { font-size: 16px; font-weight: 600; margin-bottom: 16px; color: var(--modal-title-color); }
+    .bm-field { margin-bottom: 12px; }
+    .bm-field label { display: block; font-size: var(--fs-sm); font-weight: 500; margin-bottom: 4px; color: var(--modal-label-color); }
+    .bm-field input, .bm-field select, .bm-field textarea {
+      width: 100%; padding: 8px 12px; border-radius: var(--r-md); border: none; font-size: var(--fs-md); outline: none;
+      background: var(--field-bg); color: var(--modal-field-color);
+    }
+    .bm-field input:focus, .bm-field select:focus, .bm-field textarea:focus,
+    .memory-form-field input:focus, .memory-form-field select:focus,
+    .socratic-modal textarea:focus {
+      border-color: var(--accent); box-shadow: 0 0 0 2px var(--btn-active-border); outline: none;
+    }
+    .bm-field textarea { resize: vertical; min-height: 60px; font-family: inherit; }
+    .bm-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+    .bm-btn {
+      padding: var(--sp-3) var(--sp-7); border-radius: var(--r-md); border: none; font-size: var(--fs-md);
+      cursor: pointer; font-weight: 500; transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .bm-btn-cancel {
+      background: var(--bm-btn-cancel-bg); color: var(--bm-btn-cancel-color);
+    }
+    .bm-btn-cancel:hover { color: var(--bm-btn-cancel-hover-color); background: var(--bm-btn-cancel-hover-bg); }
+    .bm-btn-save { color: var(--on-accent); background: var(--accent); }
+    .bm-btn-save:hover { background: var(--accent-hover); }
+    .bm-btn-replace { color: var(--bm-btn-replace-color); background: var(--bm-btn-replace-bg); }
+    .bm-btn-replace:hover { background: var(--bm-btn-replace-hover-bg); }
+
+    /* Extracting indicator */
+    .kp-extracting {
+      display: none; align-items: center; gap: 8px; padding: 8px 16px;
+      border-radius: var(--r-md); font-size: var(--fs-sm); margin: 0 24px 8px;
+    }
+    .kp-extracting { background: var(--kp-extracting-bg); color: var(--kp-extracting-color); }
+    .kp-extracting.active { display: flex; }
+    .kp-spinner {
+      width: 14px; height: 14px; border: 2px solid transparent;
+      border-top-color: currentColor; border-radius: 50%;
+      animation: kp-spin 0.8s linear infinite;
+    }
+    @keyframes kp-spin { to { transform: rotate(360deg); } }
+
+    /* Knowledge header-btn icon */
+    .knowledge-btn-icon { display: inline-flex; align-items: center; }
+    .knowledge-btn-icon svg { width: 16px; height: 16px; }
+
+    /* ====== 首次使用引导 ====== */
+    .onboarding-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-guide);
+      pointer-events: none;
+      opacity: 0;
+      /* 静止态彻底不绘制（2026-11-20 屏闪）：本层内 .onboarding-spotlight 用
+         9999px 扩散阴影铺满屏，层的绘制边界被撑到 20000×20000（Chrome 层上限，
+         实测 CDP LayerTree 两个 400 MP 的层常驻）。opacity:0 只让合成器省掉像素，
+         层的几何与动画（spotlight::after 的 onboard-pulse 无限呼吸）照样每帧跑；
+         画布元素一多、显存一紧就丢层重合成，观感是整屏闪一下、偶发顶栏文字空白。
+         visibility 参与过渡但要延迟到淡出结束再落，入场仍是即时可见。 */
+      visibility: hidden;
+      transition: opacity 0.4s ease, visibility 0s linear 0.4s;
+    }
+    .onboarding-overlay.active {
+      opacity: 1;
+      pointer-events: auto;
+      visibility: visible;
+      transition: opacity 0.4s ease, visibility 0s linear 0s;
+    }
+    .onboarding-backdrop {
+      position: absolute;
+      inset: 0;
+      background: var(--onboarding-backdrop);
+      transition: background 0.4s ease;
+    }
+    /* 聚光灯切口 - 通过 box-shadow 实现透明高亮区。
+       spread 从 9999px 收到 150vmax（2026-11-20 屏闪）：元素在视口任意位置到对角的
+       最远距离 ≤ 1.42×vmax，150vmax 足够盖住整个视口且留余量；而 9999px 在 1080p 上
+       会把绘制边界撑到两万像素见方＝400 MP 的层，每次切步/重绘都要按这个面积分配 tile。 */
+    .onboarding-spotlight {
+      position: absolute;
+      border-radius: var(--r-lg);
+      box-shadow: 0 0 0 150vmax var(--onboarding-spotlight);
+      /* 只过渡四个几何量：`all` 会把描边/阴影也拉进补间，目标切换时闪一下 */
+      transition: left 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+                  top 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+                  width 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+                  height 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+      z-index: 1;
+    }
+    /* 切口＝一圈 accent 细边加外扩柔光：说明「看这里」，但不跟卡片抢注意力。
+       旧版用 transform 缩放做呼吸，整天在缩的边框读起来像在抖，改成只呼吸透明度。 */
+    .onboarding-spotlight::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border-radius: var(--r-lg);
+      border: 1.5px solid color-mix(in srgb, var(--accent) 72%, transparent);
+      box-shadow:
+        0 0 0 5px color-mix(in srgb, var(--accent) 10%, transparent),
+        0 0 24px color-mix(in srgb, var(--accent) 26%, transparent);
+      animation: onboard-pulse 2.6s ease-in-out infinite;
+    }
+    @keyframes onboard-pulse {
+      0%, 100% { opacity: 0.55; }
+      50% { opacity: 1; }
+    }
+    /* 版式＝三段落：头部（图标章＋kicker＋步数，细线隔开）、正文（标题/引子/术语表）、
+       底部（节点链进度＋按钮）。底色/磨砂仍交给 .aurora-glass--dialog，这里一行 background 都不写。 */
+    .onboarding-card {
+      position: absolute;
+      z-index: 2;
+      width: min(400px, calc(100vw - 40px));
+      border: 1px solid var(--border);
+      border-radius: var(--r-xl);
+      text-align: left;
+      opacity: 0;
+      transform: translateY(12px);
+      transition: opacity 0.35s ease, transform 0.35s ease;
+      /* 再加一层更深的投影：卡片浮在遮罩与壁纸之上，边界只靠描边太弱 */
+      box-shadow: 0 26px 64px color-mix(in srgb, #000 26%, transparent);
+    }
+    .onboarding-card.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .ob-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 20px 12px;
+      border-bottom: 1px solid color-mix(in srgb, var(--text-primary) 9%, transparent);
+    }
+    .ob-mark {
+      width: 30px;
+      height: 30px;
+      flex: 0 0 30px;
+      border-radius: var(--r-md);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 12%, transparent);
+    }
+    .ob-mark svg { width: 16px; height: 16px; }
+    .ob-mark img {
+      width: 22px;
+      height: 22px;
+      object-fit: contain;
+      border-radius: var(--r-sm);
+    }
+    .ob-kicker {
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: var(--text-secondary);
+    }
+    .ob-count {
+      margin-left: auto;
+      font-size: var(--fs-xs);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.08em;
+      color: color-mix(in srgb, var(--text-secondary) 78%, transparent);
+    }
+    .ob-body { padding: 18px 20px 6px; }
+    .onboarding-card .ob-title {
+      font-size: 21px;
+      font-weight: 650;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+      color: var(--text-primary);
+    }
+    .onboarding-card .ob-desc {
+      margin: 9px 0 0;
+      font-size: var(--fs-lg);
+      line-height: 1.75;
+      color: var(--text-secondary);
+    }
+    .onboarding-card .ob-desc strong { color: var(--text-primary); font-weight: 600; }
+    /* 术语/解释两列：左列是界面上的真实叫法，右列一句话说清它干什么。
+       列表自带细分隔线，不再给每行套方框——五行嵌套圆角盒会把卡片变成一叠表单。 */
+    .ob-list {
+      margin: 16px 0 0;
+      padding: 0;
+    }
+    .ob-row {
+      display: flex;
+      align-items: baseline;
+      gap: 16px;
+      padding: 9px 0;
+      border-top: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+    }
+    .ob-term {
+      flex: 0 0 76px;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-primary);
+    }
+    .ob-text {
+      margin: 0;
+      font-size: var(--fs-sm);
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+    .onboarding-footer {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 20px 16px;
+    }
+    /* 进度＝一条缩小的探索网：走过的实心、当前的带光晕、没到的空心。
+       九步的点阵换成这个，是因为产品本身就是一张节点网——进度条用同一套语法。 */
+    .ob-rail {
+      display: flex;
+      align-items: center;
+      margin-right: auto;
+    }
+    .ob-rail-line {
+      width: 9px;
+      height: 1px;
+      background: color-mix(in srgb, var(--text-primary) 20%, transparent);
+    }
+    .ob-rail-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      border: 1px solid color-mix(in srgb, var(--text-primary) 32%, transparent);
+      transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+    .ob-rail-dot.done {
+      background: color-mix(in srgb, var(--accent) 55%, transparent);
+      border-color: transparent;
+    }
+    .ob-rail-dot.active {
+      background: var(--accent);
+      border-color: transparent;
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .onboarding-actions {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .ob-btn {
+      padding: var(--sp-3) var(--sp-7);
+      border-radius: var(--r-md);
+      font-size: var(--fs-md);
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .ob-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .ob-btn svg,
+    .ob-hint svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+    .ob-btn-skip {
+      background: transparent;
+      color: var(--text-secondary);
+      padding: var(--sp-3) var(--sp-5);
+      font-size: var(--fs-md);
+    }
+    .ob-btn-skip:hover { color: var(--text-primary); }
+    .ob-btn-next {
+      background: var(--accent);
+      color: var(--on-accent);
+      box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+    .ob-btn-next:hover {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+      box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 34%, transparent);
+    }
+    .ob-btn-finish {
+      background: var(--accent);
+      color: var(--on-accent);
+      padding: var(--sp-3) var(--sp-7);
+    }
+    .ob-btn-finish:hover { filter: brightness(1.08); }
+    .ob-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-secondary);
+      font-size: var(--fs-sm);
+      min-width: 0;
+    }
+    /* 欢迎/汇总页：全屏居中、宽一档，短屏可滚（不裁字） */
+    .onboarding-card.ob-welcome {
+      left: 50% !important;
+      top: 50% !important;
+      width: min(470px, calc(100vw - 40px));
+      transform: translate(-50%, -50%) translateY(12px);
+      max-height: calc(100vh - 32px);
+      overflow-y: auto;
+    }
+    .onboarding-card.ob-welcome.visible {
+      transform: translate(-50%, -50%) translateY(0);
+    }
+    /* 示例问题：用左侧一条竖线引出来，像引文，不像表单里的一格 */
+    .ob-quote {
+      margin: 15px 0 0;
+      padding: 2px 0 2px 12px;
+      border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .ob-quote-label {
+      font-size: var(--fs-xs);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: var(--accent);
+    }
+    .ob-quote-text {
+      margin: 5px 0 0;
+      font-size: var(--fs-md);
+      font-weight: 600;
+      line-height: 1.6;
+      color: var(--text-primary);
+    }
+    .ob-quote-note {
+      margin-top: 6px;
+      font-size: var(--fs-xs);
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+    .ob-example-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 9px;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .ob-example-link:hover { text-decoration: underline; }
+    .ob-example-link svg { width: 13px; height: 13px; }
+    .ob-btn-ghost {
+      background: var(--surface-1);
+      border: 1px solid var(--btn-active-border);
+      color: var(--text-secondary);
+      padding: var(--sp-3) var(--sp-5);
+    }
+    .ob-btn-ghost:hover {
+      color: var(--text-primary);
+      border-color: var(--accent);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .onboarding-spotlight::after { animation: none; }
+      .onboarding-card,
+      .ob-rail-dot { transition: none; }
+    }
+    /* 帮助按钮 (侧边栏底部)
+       2026-09-30 侧栏改版：底部内容从 3 条满宽横条换成了 .sidebar-tiles 三列磁贴
+       ＋ .sidebar-clear-all 小字红字，容器只留上边框与窄内边距。 */
+    .sidebar-help {
+      padding: 10px 12px 12px;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .sidebar-help-btn {
+      width: 100%;
+      padding: 8px;
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      border-radius: var(--r-md);
+      color: var(--accent);
+      font-size: var(--fs-sm);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+    }
+    .sidebar-help-btn:hover {
+      background: var(--btn-hover-bg);
+      border-color: var(--accent);
+    }
+
+    /* ====== 内置示例图讲解：真实画布上的交互式导览 ====== */
+    .example-guide-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-guide-top);
+      pointer-events: none;
+      /* 静止态彻底不绘制（2026-11-20 屏闪，与 .onboarding-overlay 同因）：
+         backdrop 恒 transparent、spotlight 恒 opacity:0，但层与 ::after 的
+         onboard-pulse 无限呼吸动画照样常驻，实测层边界 20000×20000＝400 MP。
+         引导关闭时它是纯开销，且每次画布重绘都要陪跑合成。 */
+      visibility: hidden;
+    }
+    .example-guide-overlay.active { visibility: visible; }
+    .example-guide-backdrop {
+      position: absolute;
+      inset: 0;
+      background: transparent;
+      pointer-events: none;
+    }
+    .example-guide-spotlight {
+      position: fixed;
+      z-index: 1;
+      pointer-events: none;
+      border: 2px solid var(--accent);
+      border-radius: var(--r-lg);
+      /* spread 9999px → 150vmax：同 .onboarding-spotlight（2026-11-20 屏闪），
+         这个元素在示例讲解里还会被 rAF 逐帧写 left/top/width/height，
+         400 MP 的绘制边界每帧重算一次＝屏闪最直白的来源。 */
+      box-shadow:
+        0 0 0 150vmax rgba(3, 7, 18, 0.16),
+        0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent),
+        0 18px 50px rgba(0,0,0,0.25);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    .example-guide-spotlight.show { opacity: 1; }
+    .example-guide-spotlight::after {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border-radius: var(--r-xl);
+      border: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+      opacity: 0.75;
+      animation: onboard-pulse 1.8s ease-in-out infinite;
+    }
+    .example-guide-dialog {
+      position: absolute;
+      z-index: 2;
+      top: 12px;
+      right: 12px;
+      bottom: 12px;
+      width: min(430px, calc(100vw - 24px));
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      /* 底色/磨砂/阴影交给 .aurora-glass--panel */
+      border: 1px solid var(--border);
+      border-radius: var(--r-xl);
+      overflow: hidden;
+      transform: translateX(calc(100% + 32px));
+      transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .example-guide-overlay.active .example-guide-dialog { transform: translateX(0); }
+    .example-guide-dialog.example-guide-panel-left {
+      left: 12px;
+      right: auto;
+      transform: translateX(calc(-100% - 32px));
+    }
+    .example-guide-overlay.active .example-guide-dialog.example-guide-panel-left { transform: translateX(0); }
+    .example-guide-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 15px 18px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .example-guide-title { font-size: 17px; font-weight: 700; color: var(--text-primary); }
+    /* 步数接在标题后面，与引导卡的「3 / 9」同款口径 */
+    .example-guide-count {
+      margin-left: 6px;
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.08em;
+      color: color-mix(in srgb, var(--text-secondary) 80%, transparent);
+    }
+    .example-guide-subtitle { margin-top: 4px; font-size: var(--fs-xs); line-height: 1.6; color: var(--text-secondary); }
+    .example-guide-close {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--r-md);
+      border: 1px solid var(--border);
+      background: var(--btn-active-bg);
+      color: var(--text-secondary);
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .example-guide-close:hover { color: var(--text-primary); border-color: var(--accent); }
+    .example-guide-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 18px;
+      /* 整栏约 900px 高、正文常常只有四五行走完，旧版顶对齐会留半屏空白。
+         改成纵向居中当「一页幻灯片」；safe center 保证内容超高时从顶部开始而不是被裁掉 */
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      justify-content: safe center;
+    }
+    .example-guide-step-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: var(--r-lg);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      margin-bottom: 14px;
+    }
+    .example-guide-step-icon svg { width: 20px; height: 20px; }
+    .example-guide-step-title { font-size: 17px; font-weight: 700; color: var(--text-primary); margin-bottom: 10px; }
+    .example-guide-step-desc { font-size: var(--fs-md); line-height: 1.8; color: var(--text-secondary); }
+    .example-guide-step-desc strong { color: var(--accent); }
+    /* 本步要点：一行一条、细线分栏。原来是每条一个描边圆角盒＋对勾，
+       连续三条就把右栏堆成一摞卡片，跟左边的画布抢结构感。 */
+    .example-guide-points {
+      margin: 16px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+    }
+    .example-guide-points li {
+      position: relative;
+      padding: 9px 0 9px 18px;
+      font-size: var(--fs-sm);
+      line-height: 1.65;
+      color: var(--text-secondary);
+      border-top: 1px solid color-mix(in srgb, var(--text-primary) 8%, transparent);
+    }
+    .example-guide-points li:first-child { border-top: none; }
+    .example-guide-points li::before {
+      content: '';
+      position: absolute;
+      left: 2px;
+      top: 15px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: color-mix(in srgb, var(--accent) 70%, transparent);
+    }
+    .example-guide-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .example-guide-dots { display: flex; gap: 5px; flex-wrap: wrap; max-width: 46%; }
+    .example-guide-dot {
+      width: 9px;
+      height: 9px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: var(--border);
+      cursor: pointer;
+      transition: width 0.2s ease, border-radius 0.2s ease, background-color 0.2s ease;
+    }
+    .example-guide-dot.active { width: 22px; border-radius: var(--r-sm); background: var(--accent); }
+    .example-guide-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+    .example-guide-next-icon { font-size: var(--fs-sm); }
+    body.example-graph-demo-active .app-container .chat-header,
+    body.example-graph-demo-active .app-container .header-secondary-bar,
+    body.example-graph-demo-active .sidebar {
+      pointer-events: none;
+      opacity: 0.45;
+    }
+    body.example-graph-demo-active .graph-node .graph-regen-btn,
+    body.example-graph-demo-active .graph-node .graph-add-port-btn {
+      filter: grayscale(0.2);
+    }
+    @media (max-width: 760px) {
+      .example-guide-dialog {
+        top: auto;
+        left: 10px;
+        right: 10px;
+        bottom: 10px;
+        width: auto;
+        max-height: 56vh;
+        transform: translateY(calc(100% + 32px));
+      }
+      .example-guide-overlay.active .example-guide-dialog { transform: translateY(0); }
+      .example-guide-footer { padding: 10px 12px; }
+      .example-guide-actions .ob-btn-skip { display: none; }
+    }
+
+    /* ====== 可视化卡片 (viz-card) ====== */
+    .viz-card {
+      margin: 12px 0;
+      border-radius: var(--r-lg);
+      overflow: hidden;
+      border: 1px solid var(--viz-card-border);
+      background: var(--viz-card-bg);
+      box-shadow: var(--viz-card-shadow);
+      transition: border-color 0.3s;
+    }
+    .viz-card:hover {
+      border-color: var(--viz-card-hover-border);
+    }
+    .viz-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: var(--viz-toolbar-bg);
+      border-bottom: 1px solid var(--viz-toolbar-border);
+      gap: 8px;
+    }
+    .viz-label {
+      font-size: var(--fs-md);
+      font-weight: 600;
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .viz-actions {
+      display: flex;
+      gap: 4px;
+    }
+    .viz-btn {
+      background: var(--viz-btn-bg);
+      border: 1px solid var(--viz-btn-border);
+      color: var(--viz-btn-color);
+      font-size: var(--fs-md);
+      /* 2026-10-10 起按钮为纯图标（中文文字删除，hover title 兜底），收紧为方钮内边距 */
+      padding: var(--sp-1) var(--sp-2);
+      border-radius: var(--r-md);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    /* M1 可视化校验角标：pending 灰 / pass 绿 / warn 黄 / fail 红；
+       unsupported 未声明约定的页面不渲染角标（宁可漏报不可误报） */
+    .viz-check-badge {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: var(--r-pill);
+      border: 1px solid var(--viz-btn-border);
+      color: var(--viz-btn-color);
+      white-space: nowrap;
+      flex: none;
+      user-select: none;
+    }
+    .viz-check-badge.pending {
+      opacity: 0.75;
+      border-style: dashed;
+      cursor: default;
+    }
+    .viz-check-badge.pass {
+      color: var(--success-fg);
+      border-color: var(--success-border);
+      background: var(--success-bg);
+      cursor: default;
+    }
+    .viz-check-badge.warn {
+      color: #a87408;
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+      cursor: pointer;
+    }
+    .viz-check-badge.fail {
+      color: var(--danger-fg);
+      border-color: var(--danger-border);
+      background: var(--danger-bg);
+      cursor: pointer;
+    }
+    .viz-check-badge.clickable:hover {
+      filter: brightness(1.1);
+    }
+    html[data-theme="dark"] .viz-check-badge.pass { color: #6fe3a5; }
+    html[data-theme="dark"] .viz-check-badge.warn { color: #ffd479; }
+    html[data-theme="dark"] .viz-check-badge.fail { color: #ff8585; }
+    /* 全屏顶栏的校验角标：标题与关闭按钮之间 */
+    .viz-fullscreen-bar .viz-check-badge {
+      margin-left: 12px;
+    }
+    /* 深色模式下，无原生主题机制的可视化 iframe 用滤镜整体深色化兜底
+       （AI 生成的可视化多为硬编码浅色；自带主题机制的会被桥接脚本标记并走原生切换）
+       invert(0.93) 而非 1：不完全反转保留色相感；saturate 降低避免反转色刺眼；
+       brightness/contrast 微调让深色更柔和，避免纯黑白 */
+    html[data-theme="dark"] .viz-iframe.viz-theme-filtered,
+    html[data-theme="dark"] #vizFullscreenIframe.viz-theme-filtered {
+      filter: invert(0.93) hue-rotate(180deg) saturate(0.72) brightness(0.94) contrast(0.95);
+    }
+    .viz-iframe {
+      width: 100%;
+      height: 400px;
+      border: none;
+      display: block;
+      background: var(--white);
+      /* 过渡声明在基础规则上（不能在 dark 规则内，否则切回浅色时 transition 消失导致无过渡） */
+      transition: filter 0.45s ease;
+    }
+    .viz-iframe.viz-iframe-tall {
+      height: 520px;
+    }
+    /* T375：viz iframe 视口门控的待载态——壳已挂、srcdoc 未写；:has 不可用的
+       老内核自动退化为无提示的空壳（可接受，进视口即加载） */
+    .viz-card:has(iframe[data-viz-pending]) {
+      position: relative;
+    }
+    .viz-card:has(iframe[data-viz-pending])::after {
+      content: '交互内容进入视野时加载…';
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      color: var(--text-secondary, #888);
+      font-size: var(--fs-md);
+      letter-spacing: 0.05em;
+    }
+
+    /* 全屏覆盖层 */
+    .viz-fullscreen-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-max);
+      background: var(--viz-overlay-bg);
+      display: none;
+      flex-direction: column;
+      padding: 0;
+    }
+    .viz-fullscreen-overlay.active {
+      display: flex;
+    }
+    /* 底色/磨砂交给 .aurora-glass--panel（本规则再写 background 简写会盖掉极光层） */
+    .viz-fullscreen-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--viz-bar-border);
+      flex-shrink: 0;
+    }
+    .viz-fullscreen-title {
+      font-size: var(--fs-lg);
+      font-weight: 600;
+      color: var(--viz-title-color);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .viz-fullscreen-close {
+      background: var(--viz-close-bg);
+      border: 1px solid var(--viz-close-border);
+      color: var(--viz-close-color);
+      font-size: var(--fs-lg);
+      padding: 6px 16px;
+      border-radius: var(--r-md);
+      cursor: pointer;
+      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+    }
+    .viz-fullscreen-close:hover {
+      background: #ef4444;
+      border-color: #ef4444;
+      color: var(--white);
+    }
+    .viz-fullscreen-iframe {
+      flex: 1;
+      width: 100%;
+      border: none;
+      background: var(--white);
+      transition: filter 0.45s ease;
+    }
+
+    /* ====== 思维导图主画布 ====== */
+    .app-container .graph-workspace {
+      display: flex;
+    }
+    .graph-workspace {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      position: relative;
+    }
+    .graph-canvas {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      touch-action: none;
+      cursor: grab;
+      background:
+        radial-gradient(circle at 12px 12px, color-mix(in srgb, var(--accent) 12%, transparent) 1px, transparent 1px),
+        radial-gradient(circle at 0 0, rgba(0, 0, 0, 0.04), transparent 55%);
+      background-size: 24px 24px, 100% 100%;
+    }
+    .graph-canvas.panning {
+      cursor: grabbing;
+    }
+    .graph-canvas-inner {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 1px;
+      height: 1px;
+      transform-origin: 0 0;
+      will-change: transform;
+    }
+    .graph-edge-layer {
+      position: absolute;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+      overflow: visible;
+    }
+    .graph-edge {
+      fill: none;
+      stroke: rgba(100, 140, 220, 0.4);
+      stroke-width: 1.6;
+      vector-effect: non-scaling-stroke;
+    }
+    .graph-node {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      min-width: 150px;
+      max-width: 230px;
+      min-height: 52px;
+      padding: 9px 12px;
+      border-radius: var(--r-lg);
+      background: rgba(18, 26, 48, 0.94);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      cursor: grab;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+      user-select: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      overflow: hidden;
+      z-index: 2;
+    }
+    .graph-node:hover {
+      border-color: var(--accent);
+      box-shadow: 0 10px 32px color-mix(in srgb, var(--accent) 22%, transparent);
+    }
+    .graph-node.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent), 0 10px 32px rgba(0, 0, 0, 0.32);
+    }
+    .graph-node.dragging {
+      cursor: grabbing;
+      z-index: 20;
+    }
+    .graph-node-label {
+      width: 100%;
+      font-size: var(--fs-md);
+      font-weight: 700;
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .graph-node-sub {
+      width: 100%;
+      margin-top: 4px;
+      font-size: var(--fs-2xs);
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .graph-node-user {
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .graph-node-answer {
+      border-color: rgba(16, 185, 129, 0.5);
+    }
+    .graph-node-module {
+      min-width: 122px;
+      max-width: 170px;
+      min-height: 42px;
+      padding: 7px 10px;
+    }
+    .graph-module-physics {
+      border-color: rgba(245, 158, 11, 0.6);
+    }
+    .graph-module-math {
+      border-color: rgba(59, 130, 246, 0.6);
+    }
+    .graph-module-graph {
+      border-color: rgba(8, 145, 178, 0.6);
+    }
+    .graph-module-viz {
+      border-color: rgba(16, 185, 129, 0.6);
+    }
+    .graph-module-socratic {
+      border: 1px solid rgba(244, 63, 94, 0.6);
+    }
+    .graph-module-learn {
+      border: 1px solid rgba(168, 85, 247, 0.6);
+    }
+    .graph-node.dimmed {
+      opacity: 0.42;
+    }
+    .graph-canvas-toolbar {
+      position: absolute;
+      right: 14px;
+      top: 12px;
+      display: flex;
+      gap: 4px;
+      padding: 5px;
+      border-radius: var(--r-xl);
+      z-index: var(--z-toolbar);
+    }
+    .graph-tool-btn {
+      background: transparent;
+      width: 32px;
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-primary);
+      border-radius: var(--r-md);
+      cursor: pointer;
+      font-size: 16px;
+      backdrop-filter: blur(8px);
+    }
+    .graph-tool-btn:hover {
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    @media (max-width: 820px) {
+      .graph-node {
+        min-width: 128px;
+        max-width: 190px;
+      }
+    }
+
+    /* ====== 全屏画布与节点内展开 ====== */
+    .app-container {
+      max-width: none !important;
+    }
+    .app-container .chat-header,
+    .app-container .header-secondary-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      z-index: 60;
+      /* 底色/磨砂归 .aurora-glass--panel（这里写背景会盖掉极光层） */
+      border-bottom: 1px solid var(--border);
+      padding: 8px 14px;
+    }
+    .app-container .header-secondary-bar {
+      top: 50px;
+      padding: 6px 14px;
+    }
+
+    /* ---------- 糖果·顶栏：去掉「上淡下浓」的明暗渐变（2026-11-13 用户拍板）----------
+     * 用户报「顶部的栏感觉有一段颜色渐变，导致下方颜色深，删除这个渐变试试」。查因：
+     * 顶栏/二级栏走 .aurora-glass--panel，其 --glass-veil 继承 styles.css 糖果家族块的
+     * `linear-gradient(180deg, rgba(255,224,236,.04), rgba(8,5,12,.13) 84%)`
+     * ——这条纵向渐变把栏的下半截压深；二级栏又紧贴主栏下沿，两条栏的暗边连成一片。
+     * 处置：veil 归零（--glass-veil: none），**不动 background-image 本身**——
+     * 极光是「3 色斑 + veil」四层清单，配套 background-size/background-position，
+     * 删一层会把后面的色斑与 veil 一起拖歪（2026-09-27 实测口径，见 ui-glass.md）。
+     * 顶栏组＝.chat-header（主栏）＋.header-secondary-bar（二级栏）一起改，否则
+     * 主栏没了渐变、二级栏还留着，两条栏的接缝会不齐。
+     * 色斑（--aurora-1/2/3）保留：那是糖果的马卡龙柔光签名，与本次要删的
+     * 「明暗渐变」是两回事；要连色斑一起归零另说。
+     * ★ 落位说明：本块属「常驻主题规则」（竖屏同样生效），不是横屏打磨那轮的产物，
+     *   故放本文件（顶栏组的既定归属地，1293 段同族）——styles.css 里那处
+     *   .app-container .chat-header 是 design-ruler.mjs「横屏打磨」契约的探针字面量，
+     *   要求其每一处都落在 @media (orientation: landscape) 内（竖屏一像素不许动）。
+     *   把常驻规则塞进 styles.css 会被那条契约判红（本轮实踩），故避其管辖文件。
+     * 2026-11-21 二拍（用户「不要渐变，要通透」）：veil 归零后栏上仍有一段颜色洗——那是
+     *   三团极光色斑：第三团锚在栏底偏右（74% 104%），宽短载体恰好截到它的浓端，读作
+     *   「上浅下深的渐变」。11-13 预留的「要连色斑一起归零另说」就此兑现：--aurora-1/2/3
+     *   归 transparent（--plain 档同款写法），background-image 四层清单不动（2026-09-27
+     *   口径：删层会拖歪后面色斑与 veil 的 size/position）。底色通透化（撤 .90 提实、
+     *   退回家族 --panel 档）见 graph-override.css 同日块。 */
+    html[data-panel-skin="candy"] .app-container .chat-header,
+    html[data-panel-skin="candy"] .app-container .header-secondary-bar {
+      --glass-veil: none;
+      --aurora-1: transparent;
+      --aurora-2: transparent;
+      --aurora-3: transparent;
+    }
+    html[data-theme="light"][data-panel-skin="candy"] .app-container .chat-header,
+    html[data-theme="light"][data-panel-skin="candy"] .app-container .header-secondary-bar {
+      --glass-veil: none;
+      --aurora-1: transparent;
+      --aurora-2: transparent;
+      --aurora-3: transparent;
+    }
+    .app-container .graph-workspace {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      display: block;
+      overflow: hidden;
+    }
+    .app-container .graph-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .graph-canvas-toolbar {
+      top: 100px;
+    }    .graph-node {
+      width: 280px;
+      min-height: 64px;
+      border-radius: var(--r-lg);
+      padding: 12px 14px;
+    }
+    .graph-node-label {
+      font-size: 15px;
+    }    .graph-node-actions {
+      display: none;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+    }    .graph-node.expanded {
+      width: min(680px, 88vw);
+      max-width: min(680px, 88vw);
+      min-height: 180px;
+      z-index: 50;
+      border-color: var(--accent);
+      box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+    }    .graph-node.expanded .graph-node-actions {
+      display: flex;
+    }    .graph-edge {
+      stroke: color-mix(in srgb, var(--accent) 72%, var(--white));
+      stroke-width: 3.5px;
+      stroke-dasharray: none;
+      opacity: 0.95;
+      filter: drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 35%, transparent));
+    }
+
+    @media (max-width: 820px) {
+      .graph-node {
+        width: 220px;
+        min-width: 220px;
+        max-width: 220px;
+      }
+      .graph-node.expanded {
+        width: min(640px, 94vw);
+        max-width: min(640px, 94vw);
+      }
+    }
+
+    /* ====== 中心发散、全内容、高对比画布 ====== */
+    .graph-node {
+      width: 440px;
+      min-width: 440px;
+      max-width: 520px;
+      min-height: 84px;
+      border-width: 4px !important;
+      background: rgba(14, 22, 44, 0.96) !important;
+      border-radius: var(--r-lg);
+      overflow: visible !important;
+    }
+    .graph-node-answer {
+      width: 520px;
+      max-width: 580px;
+    }
+    .graph-node-module {
+      width: 440px;
+      max-width: 500px;
+    }
+    .graph-node-full-content {
+      display: block;
+      width: 100%;
+      max-height: none;
+      overflow: visible;
+      margin-top: 10px;
+      color: var(--text-primary);
+      font-size: var(--fs-md);
+      line-height: 1.75;
+      overflow-wrap: anywhere;
+    }
+    .graph-node-actions {
+      display: flex !important;
+      margin-top: 12px;
+    }
+    .graph-node-label {
+      font-size: 17px;
+      line-height: 1.45;
+    }
+    .graph-node-sub {
+      margin-top: 5px;
+      font-size: var(--fs-sm);
+    }
+    .graph-node-user {
+      border-color: color-mix(in srgb, var(--accent) 95%, transparent) !important;
+      background: color-mix(in srgb, var(--accent) 24%, transparent) !important;
+      box-shadow: 0 0 30px color-mix(in srgb, var(--accent) 38%, transparent), 0 18px 50px rgba(0, 0, 0, 0.4);
+    }
+    .graph-node-answer {
+      border-color: rgba(16, 185, 129, 0.95) !important;
+      background: rgba(10, 70, 56, 0.24) !important;
+      box-shadow: 0 0 30px rgba(16, 185, 129, 0.38), 0 18px 50px rgba(0, 0, 0, 0.4);
+    }
+    .graph-node-module.graph-module-physics {
+      border-color: #f59e0b !important;
+      background: rgba(120, 66, 8, 0.28) !important;
+      box-shadow: 0 0 34px rgba(245, 158, 11, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-node-module.graph-module-math {
+      border-color: #3b82f6 !important;
+      background: rgba(24, 58, 128, 0.28) !important;
+      box-shadow: 0 0 34px rgba(59, 130, 246, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-node-module.graph-module-graph {
+      border-color: #0891b2 !important;
+      background: rgba(6, 72, 96, 0.28) !important;
+      box-shadow: 0 0 34px rgba(8, 145, 178, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-node-module.graph-module-viz {
+      border-color: #10b981 !important;
+      background: rgba(8, 76, 56, 0.28) !important;
+      box-shadow: 0 0 34px rgba(16, 185, 129, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-node-module.graph-module-socratic {
+      border: 4px solid #f43f5e !important;
+      background: rgba(87, 16, 38, 0.28) !important;
+      box-shadow: 0 0 34px rgba(244, 63, 94, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-node-module.graph-module-learn {
+      border: 4px solid #a855f7 !important;
+      background: rgba(70, 22, 104, 0.28) !important;
+      box-shadow: 0 0 34px rgba(168, 85, 247, 0.4), 0 18px 50px rgba(0, 0, 0, 0.42);
+    }
+    .graph-edge {
+      stroke: color-mix(in srgb, var(--accent) 65%, var(--white)) !important;
+      stroke-width: 7px !important;
+      opacity: 1 !important;
+      filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 55%, transparent));
+    }
+
+    /* ====== 动态尺寸与知识网络连接线 ====== */
+    .graph-node {
+      width: max-content;
+      min-width: 320px;
+      max-width: min(720px, 82vw);
+    }
+    .graph-node-answer {
+      min-width: 420px;
+      max-width: min(880px, 92vw);
+    }
+    .graph-node-module {
+      min-width: 360px;
+      max-width: min(720px, 86vw);
+    }
+    @media (max-width: 820px) {
+      .graph-node {
+        width: max-content;
+        min-width: 280px;
+        max-width: 92vw;
+      }
+      .graph-node-answer {
+        min-width: 320px;
+      }
+      .graph-node-module {
+        min-width: 300px;
+      }
+    }    .graph-canvas-inner {
+      position: relative;
+      min-width: 920px;
+      min-height: 520px;
+    }
+    .graph-edge-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .graph-edge {
+      fill: none;
+      stroke: rgba(100, 140, 220, 0.38);
+      stroke-width: 1.5;
+    }
+    .graph-node {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: center;
+      min-width: 132px;
+      max-width: 190px;
+      min-height: 42px;
+      padding: 8px 10px;
+      border-radius: var(--r-lg);
+      background: rgba(20, 30, 58, 0.9);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      cursor: pointer;
+      text-align: left;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+      transition: border-color 0.15s, box-shadow 0.15s;
+      overflow: hidden;
+    }
+    .graph-node:hover {
+      border-color: var(--accent);
+    }
+    .graph-node-label {
+      width: 100%;
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      line-height: 1.35;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .graph-node-sub {
+      width: 100%;
+      margin-top: 3px;
+      font-size: var(--fs-2xs);
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .graph-node-user {
+      border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    }
+    .graph-node-answer {
+      border-color: rgba(16, 185, 129, 0.4);
+    }
+    .graph-node-module {
+      min-width: 112px;
+      max-width: 150px;
+      min-height: 36px;
+      padding: 6px 9px;
+      background: rgba(24, 34, 60, 0.92);
+    }
+    .graph-module-physics {
+      border-color: rgba(245, 158, 11, 0.55);
+    }
+    .graph-module-math {
+      border-color: rgba(59, 130, 246, 0.55);
+    }
+    .graph-module-graph {
+      border-color: rgba(8, 145, 178, 0.55);
+    }
+    .graph-module-viz {
+      border-color: rgba(16, 185, 129, 0.55);
+    }
+    .graph-module-socratic {
+      border: 1px solid rgba(244, 63, 94, 0.55);
+    }
+    .graph-module-learn {
+      border: 1px solid rgba(168, 85, 247, 0.55);
+    }
+    @media (max-width: 820px) {
+      .graph-canvas-inner {
+        min-width: 720px;
+      }
+    }
+

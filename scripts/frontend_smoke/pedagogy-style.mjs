@@ -1,7 +1,7 @@
 // 讲解方式两轴（T613，2026-12-08）：知识门槛管「能用什么工具」，回应风格管「怎么讲」
 // T66 拆分约定：本文件只追加本域用例，改共享 localStorage 键且会 await 的用例须放 serial-*.mjs。
 // 本文件全部同步、只读源码，不 await、不写共享键。
-import { check, fs } from './_runner.mjs';
+import { check, fs, readJs } from './_runner.mjs';
 
 export function run() {
 // 三份手工同步的手工面靠这两条盯：前端常量必须与后端同措辞（全等，不是"包含"），
@@ -52,7 +52,7 @@ check('讲解方式：所有发送点都走 getPedagogySuffix，没有各自拼�
     'src/static/js/chat-features.js',
   ];
   for (const f of files) {
-    const src = fs.readFileSync(f, 'utf8');
+    const src = readJs(f);
     if (!src.includes('getPedagogySuffix(')) throw new Error(f + ' 未接入 getPedagogySuffix');
     // 旧口径：把档位文本塞进 system 或写死「难度要求：」
     for (const banned of ["role: 'system', content: getLevelPrompt()", "role: 'system', content: getLevelOnlyPrompt()"]) {

@@ -2,7 +2,7 @@
 // 范围：_graphSkillPlanChipHtml 的渲染/不渲染边界、名字缓存与就地换字、
 //       _settingsSkillGroups 的分组口径（byModule 优先、缺时按 scope 现算）。
 // 纯同步用例：全部直接调沙箱里的真函数，不碰 DOM（换字那条用空 DOM 桩验证不抛）。
-import { check, sandbox, fs } from './_runner.mjs';
+import { readCss, check, sandbox, fs, readJs } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 
@@ -157,7 +157,7 @@ export function run() {
   });
 
   check('skills-ui: 样式契约——标签走令牌圆角、且整块在最小化/无计划时不占位', () => {
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     if (!css.includes('.graph-skill-chip > summary.graph-skill-chip-summary')) throw new Error('缺标签 summary 样式');
     if (!/\.graph-skill-chip[^{]*\{[^}]*--r-sm/.test(css) && !/border-radius:\s*var\(--r-sm\)[^;]*;\s*color: var\(--text-secondary\)/.test(css)) {
       throw new Error('标签圆角应走 --r-sm 令牌（2026-11-21 小圆角化，不再用 --r-pill 大胶囊）');
@@ -168,7 +168,7 @@ export function run() {
     if (!/\.graph-node\.minimized \.graph-skill-chip\s*\{[^}]*display:\s*none/.test(css)) {
       throw new Error('最小化卡应隐藏技能标签');
     }
-    const render = readSrc('src/static/js/graph-render.js');
+    const render = readJs('src/static/js/graph-render.js');
     if (!/const skillChipHtml = skipBody \? '' : _graphSkillPlanChipHtml\(node\)/.test(render)) {
       throw new Error('渲染入口应跳过最小化卡，且在无计划时留空');
     }

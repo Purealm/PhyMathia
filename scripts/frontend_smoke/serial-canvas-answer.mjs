@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 6627–7457 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export async function run() {
 // ===== 串行边界追加：发送排队（T42）=====
@@ -859,7 +859,7 @@ check('发送排队：发送入口不允许再出现裸 isStreaming 守卫（T42
     ['chat-branch.js', 'startSocraticExplain', '_queueOrRunSocraticExit'],
   ];
   for (const [file, fn, marker] of entries) {
-    const src = fs.readFileSync('src/static/js/' + file, 'utf8');
+    const src = readJs('src/static/js/' + file);
     const body = extract(src, fn);
     if (body === null) throw new Error('找不到函数 ' + fn + '（' + file + '）——断言本身该更新了');
     if (!body.includes(marker)) {
@@ -1043,7 +1043,7 @@ check('重生成预警：面板提示行＋直接按钮 confirm 闸＋旁路不�
     }
     return null;
   };
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const giSrc = readJs('src/static/js/graph-interact.js');
   const warnBody = extract(giSrc, '_warnDownstreamBeforeRegenerate');
   if (warnBody === null) throw new Error('找不到 _warnDownstreamBeforeRegenerate——断言本身该更新了');
   if (!warnBody.includes('可能失效')) {
@@ -1084,8 +1084,8 @@ check('带要求重生成：按钮弹面板＋留空直发＋修订内核＋rege
     }
     return null;
   };
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const giSrc = readJs('src/static/js/graph-interact.js');
+  const grSrc = readJs('src/static/js/graph-render.js');
   // ① 工作流节点按钮：有内容弹面板、没内容保留「生成」直跑
   const actionsBody = extract(grSrc, '_nodeActions');
   if (actionsBody === null) throw new Error('找不到 _nodeActions——断言本身该更新了');
@@ -1203,7 +1203,7 @@ check('播放三角「从头生成」：不带内容直跑原管线＋T303 下�
     }
     return null;
   };
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
   const actionsBody = extract(grSrc, '_nodeActions');
   if (actionsBody === null) throw new Error('找不到 _nodeActions——断言本身该更新了');
   if (!actionsBody.includes("_iconPlayButton('wf-run', node.id, regenBusy ? '生成中...' : '从头生成（不带当前内容，重启工作流）', regenBusy, true)")) {
@@ -1239,7 +1239,7 @@ check('空内容节点挂播放三角「从头生成」：没生成过不该出�
     }
     return null;
   };
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
   const actionsBody = extract(grSrc, '_nodeActions');
   if (actionsBody === null) throw new Error('找不到 _nodeActions——断言本身该更新了');
   // 空内容分支：force 仍 false（空节点没内容可清，true 只会多弹下游失效确认），
@@ -1270,12 +1270,12 @@ check('节点版本历史：旧版保留＋‹›切换＋删版（2026-10-15 T3
     }
     return null;
   };
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
   const gwSrc = fs.readFileSync('src/static/js/graph-workflow.js', 'utf8');
   const gwRunSrc = fs.readFileSync('src/static/js/graph-workflow-run.js', 'utf8');
   const gwGenSrc = fs.readFileSync('src/static/js/graph-workflow-generate.js', 'utf8');
   const gwEntrySrc = fs.readFileSync('src/static/js/graph-workflow-entry.js', 'utf8');
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const giSrc = readJs('src/static/js/graph-interact.js');
   // 账本三件套在
   for (const fn of ['_beginWorkflowNodeVersionCycle', '_commitWorkflowNodeVersion', '_restoreWorkflowNodeVersion']) {
     if (!gwRunSrc.includes('function ' + fn)) throw new Error('版本账函数丢了：' + fn + '（T339）');
@@ -1351,7 +1351,7 @@ check('画布生成排队 + 生成中可切画布（2026-10-11）：六个入口
     return null;
   };
   const grab = (file, name) => {
-    const src = fs.readFileSync('src/static/js/' + file, 'utf8');
+    const src = readJs('src/static/js/' + file);
     const body = extract(src, name);
     if (body === null) throw new Error('找不到函数 ' + name + '（' + file + '）——断言本身该更新了');
     return body;
@@ -1438,7 +1438,7 @@ check('发送排队：模块已注册进构建顺序，且「待发送 N」标�
   if (!capsule.includes('sendQueueChip')) {
     throw new Error('sendQueueChip 没挂在 #progressStatus 胶囊里——用户盯着等的时候看不到它');
   }
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!css.includes('.progress-status .send-queue-chip')) {
     throw new Error('styles.css 里没有 .send-queue-chip 规则——标记会是个没样式的裸按钮');
   }
@@ -1451,11 +1451,11 @@ check('生成速度胶囊（2026-11-23）：实时估算 tok/s＋结束精确值
   if (!capsule.includes('class="stream-speed"')) {
     throw new Error('胶囊里没有 .stream-speed 读数位——速度没地方显示');
   }
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!css.includes('.progress-status .stream-speed')) {
     throw new Error('styles.css 缺 .stream-speed 规则');
   }
-  const override = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const override = readCss('src/static/css/graph-override.css');
   if (!/\.progress-status \.stream-speed \{ display: none; \}/.test(override)) {
     throw new Error('小屏没隐藏速度读数，窄胶囊会被挤爆');
   }
@@ -1524,7 +1524,7 @@ check('显示读数开关（2026-11-24）：默认全开，设置页可逐项关
     if (!settings.includes("'" + label + "'")) throw new Error('显示读数页缺「' + label + '」开关');
   }
   if (!settings.includes('function settingsSetReadout')) throw new Error('缺显示读数写入函数');
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   for (const cls of ['.readout-off-elapsed .elapsed-time', '.readout-off-progress .status-progress',
     '.readout-off-speed.readout-off-ttft .stream-speed']) {
     if (!css.includes(cls)) throw new Error('styles.css 缺 ' + cls + ' 隐藏规则');
@@ -1749,7 +1749,7 @@ check('画布多选：入口与样式在位，且单删/批删共用同一条删
   for (const id of ['sessionBulkBar', 'sessionBulkCount', 'sessionBulkDeleteBtn']) {
     if (!html.includes(`id="${id}"`)) throw new Error(`index.html 缺批量操作条元素 #${id}`);
   }
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   for (const sel of ['.session-bulk-bar', '.session-item.multi-select-item .session-check', '.sidebar-multiselect-btn']) {
     if (!css.includes(sel)) throw new Error(`styles.css 缺 ${sel} 规则——控件会没样式`);
   }
@@ -2277,10 +2277,10 @@ check('T265 接线：首问挂指路检查，点开入口记账齐全', () => {
   if (!wf.includes('if (!options.sourceNodeId) _maybeHintUnreadModules(worldSid);')) {
     throw new Error('startQuestionWorkflow 没挂指路（或挂到了带 sourceNodeId 的追问上）');
   }
-  const custom = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const custom = readJs('src/static/js/graph-custom.js');
   const marks = custom.split('_markModuleOpened(nodeId);').length - 1;
   if (marks < 3) throw new Error('点开入口记账少于三处（本页全屏/新窗口/人工编辑）');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('.graph-node-badge.graph-node-unread')) throw new Error('未读角标样式丢了');
   return true;
 });
@@ -2310,7 +2310,7 @@ check('风格家族（T128 演进）：注册表、存储键、页头入口、�
   // P2 多账号：内联脚本读键改为前缀感知（p + 'phymathia_style_family'），防闪语义不变
   if (!html.includes("localStorage.getItem(p + 'phymathia_style_family')")) throw new Error('启动内联脚本没预置家族（首屏会闪默认模板）');
   if (!/setAttribute\('data-panel-skin', fam\)/.test(html)) throw new Error('启动预置缺 data-panel-skin（面板质感首屏闪默认）');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('节点皮肤模板')) throw new Error('graph-override.css 缺「节点皮肤模板」节——新模板没有落点');
   return true;
 });
@@ -2322,7 +2322,7 @@ check('节点皮肤模板：注册表每个非默认 key 在 CSS 都有对应 [d
   const registry = ui.slice(start, ui.indexOf('];', start));
   const keys = [...registry.matchAll(/key:\s*'([a-z_]+)'/g)].map(m => m[1]);
   if (!keys.includes('aurora')) throw new Error('注册表解析异常：没找到默认模板 aurora');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   const missing = keys.filter(k => k !== 'aurora' && !css.includes(`[data-node-skin="${k}"] .graph-node`));
   if (missing.length) throw new Error('皮肤注册表与 CSS 覆盖块不同步，缺：' + missing.join(', '));
   return true;
@@ -2336,7 +2336,7 @@ check('节点皮肤模板：module 覆盖块重写背景与投影，并带 :hove
   const registry = ui.slice(start, ui.indexOf('];', start));
   const keys = [...registry.matchAll(/key:\s*'([a-z_]+)'/g)].map(m => m[1]).filter(k => k !== 'aurora');
   if (!keys.length) throw new Error('注册表解析异常：非默认模板一个都没取到');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   for (const k of keys) {
     const sel = `[data-node-skin="${k}"] .graph-node.graph-node-module {`;
     const i = css.indexOf(sel);
@@ -2362,7 +2362,7 @@ check('节点皮肤模板：人工家族覆盖块重写背景与投影（浅色�
   const start = ui.indexOf('const GRAPH_NODE_SKINS');
   const registry = ui.slice(start, ui.indexOf('];', start));
   const keys = [...registry.matchAll(/key:\s*'([a-z_]+)'/g)].map(m => m[1]).filter(k => k !== 'aurora');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   for (const k of keys) {
     const sel = `[data-node-skin="${k}"] .graph-node.graph-attr-manual,`;
     const i = css.indexOf(sel);
@@ -2386,7 +2386,7 @@ check('节点皮肤模板：根级皮肤变量块不得引用 --node-attr（须�
   const start = ui.indexOf('const GRAPH_NODE_SKINS');
   const registry = ui.slice(start, ui.indexOf('];', start));
   const keys = [...registry.matchAll(/key:\s*'([a-z_]+)'/g)].map(m => m[1]).filter(k => k !== 'aurora');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   for (const k of keys) {
     for (const sel of [`[data-node-skin="${k}"] {`, `[data-theme="light"][data-node-skin="${k}"] {`]) {
       const i = css.indexOf(sel);
@@ -2596,10 +2596,10 @@ checkSync('15秒推送：稳态零推送，内容变化才推整份历史，失�
 // _generateAnalysis 提示词吃 requirements。变异验证：闸放宽回一律无钮／force 短路
 // 回来／requirements 丢失，下面立刻红。
 check('T330 手建分析链生成入口：反馈卡闸收窄＋analysis 判内容＋force 真重跑＋requirements 路线（2026-10-19）', () => {
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
   const gwSrc = fs.readFileSync('src/static/js/graph-workflow-run.js', 'utf8');
   const gwGenSrc = fs.readFileSync('src/static/js/graph-workflow-generate.js', 'utf8');
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const giSrc = readJs('src/static/js/graph-interact.js');
   // ① 闸收窄：无钮只留给闭环反馈卡（socraticMeta），分析卡放行
   if (!grSrc.includes("node.kind === 'answer' && !node.manual && node.messageIndex < 0 && node.socraticMeta")) {
     throw new Error('摘钮闸没有收窄到苏格拉底反馈卡——手建分析卡的生成入口又没了（T330）');

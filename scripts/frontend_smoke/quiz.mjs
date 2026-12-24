@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 2583–2979 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, bundleSource, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, bundleSource, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export function run() {
 // ===== M2 检测闭环收口（quiz-relearn.js）：建议复习动作 / 同主题重测 / 重学引导 =====
@@ -423,7 +423,7 @@ check('quiz 总览：占比环悬停 3D 聚焦接线（指针命中/倾起变量
     'pointermove', 'pointerleave', '--quiz-donut-rx', '--quiz-donut-ry', 'focus-mode']) {
     if (!src.includes(needle)) throw new Error('quiz-render.js 缺 ' + needle);
   }
-  const panels = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const panels = readCss('src/static/css/styles-panels.css');
   if (!panels.includes('.quiz-donut-seg')) throw new Error('占比环逐扇区样式缺失');
   // 「邻块向环心收缩」的原点契约：transform-box: view-box 缩放原点必须是整环中心
   const segCss = panels.match(/\.quiz-donut-seg \{[^}]*\}/);

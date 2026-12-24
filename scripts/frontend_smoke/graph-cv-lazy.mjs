@@ -11,7 +11,7 @@
 // T452（2026-11-25）补盲区：流式补丁新增的卡原先一条都不挂 c-v。这里钉三件事——
 // 挑人口径（两例外＋必须有持久化尺寸）、挂载只作用于本轮新建元素（已有卡一个不碰）、
 // 接线位置（挂载必须在 _measureNodes 之前，且全量重建仍是 _applyNodeLazyLayout 唯一调用点）。
-import { check, drain, sandbox, vm, fs } from './_runner.mjs';
+import { check, drain, sandbox, vm, fs, readJs } from './_runner.mjs';
 
 export async function run() {
 check('T376: _applyNodeLazyLayout——有尺寸卡挂 c-v＋占位尺寸，ai_eval/minimized/无尺寸除外', () => {
@@ -188,13 +188,13 @@ check('T393: _buildGraphData 用持久化 sizes 垫首帧 w/h（占位读数被�
 });
 
 check('T376: 接线与克隆归位——渲染链插入后首帧前挂、导出克隆剥掉 c-v', () => {
-  const interact = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interact = readJs('src/static/js/graph-interact.js');
   const insertAt = interact.indexOf("graphInner.insertAdjacentHTML('beforeend', html)");
   const cvAt = interact.indexOf('_applyNodeLazyLayout(state)');
   const transformAt = interact.indexOf('_applyGraphTransform();');
   if (insertAt < 0 || cvAt < 0 || transformAt < 0) throw new Error('renderGraphCanvas 关键锚点缺失');
   if (!(insertAt < cvAt && cvAt < transformAt)) throw new Error('c-v 挂载不在「插入后、_applyGraphTransform 前」——赶不上首帧布局就白挂');
-  const render = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const render = readJs('src/static/js/graph-render.js');
   if (!render.includes('function _applyNodeLazyLayout')) throw new Error('graph-render.js 缺 helper 定义');
   if (!render.includes("node.kind === 'ai_eval'")) throw new Error('锯齿描边卡（ai_eval）没有排除——paint 包含常开会裁掉外扩 6px 的描边');
   const exporter = fs.readFileSync('src/static/js/graph-export.js', 'utf8');
@@ -258,8 +258,8 @@ check('T394: 卡换尺寸就重锚边——RO 合并一帧、只刷受影响的�
 });
 
 check('T394: 接线契约——三处重挂观察器（首帧/流式补丁/单卡重渲）＋增量刷新落点', () => {
-  const render = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
-  const interact = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const render = readJs('src/static/js/graph-render.js');
+  const interact = readJs('src/static/js/graph-interact.js');
   if (!render.includes('function _observeNodeGeometry')) throw new Error('graph-render.js 缺 _observeNodeGeometry 定义');
   const fnBody = (src, name) => {
     const i = src.indexOf('function ' + name);
@@ -444,8 +444,8 @@ check('T452: _patchGraphStreaming 端到端——新建卡挂 c-v、无尺寸的
 });
 
 check('T452: 接线契约——补丁只挂本轮新建卡（在 _measureNodes 之前），全量重建仍是唯一 _applyNodeLazyLayout 调用点', () => {
-  const render = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
-  const interact = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const render = readJs('src/static/js/graph-render.js');
+  const interact = readJs('src/static/js/graph-interact.js');
   const fnBody = (src, name) => {
     const i = src.indexOf('function ' + name);
     if (i < 0) throw new Error('缺函数 ' + name);
@@ -466,7 +466,7 @@ check('T452: 接线契约——补丁只挂本轮新建卡（在 _measureNodes �
   if ((render.match(/_applyNodeLazyLayout\(/g) || []).length !== 1) throw new Error('graph-render.js 里出现了定义之外的 _applyNodeLazyLayout 调用');
   if ((interact.match(/_applyNodeLazyLayout\(/g) || []).length !== 1) throw new Error('graph-interact.js 应恰好一处 _applyNodeLazyLayout 调用');
   const stray = fs.readdirSync('src/static/js')
-    .filter(f => f.endsWith('.js') && f !== 'graph-render.js' && f !== 'graph-interact.js')
+    .filter(f => f.endsWith('.js') && f !== 'graph-render.js' && f !== 'graph-interact.js' && f !== 'graph-interact-actions.js')
     .filter(f => fs.readFileSync('src/static/js/' + f, 'utf8').includes('_applyNodeLazyLayout('));
   if (stray.length) throw new Error('冒出了第三处调用点：' + stray.join(', '));
   return true;

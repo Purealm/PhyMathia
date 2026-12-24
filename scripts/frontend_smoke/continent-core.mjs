@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 3068–5057 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, bundleChunk, CONTINENT_SRC_FILES, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, bundleChunk, CONTINENT_SRC_FILES, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export async function run() {
 // ===== 知识大陆（graph-continent.js，大陆计划 v1）静态/沙箱回归 =====
@@ -36,7 +36,7 @@ check('graph-continent: v2/v3 静态契约（撤销栈只记边操作 / 联运�
   // 2026-10-03 词汇表统一守卫：旧称不得回流
   if (src.includes("画成大陆边") || src.includes("我的连线") || src.includes("暂无共享连线") || src.includes("座边界城市") || src.includes("清理断线")) throw new Error("大陆词汇表残留旧称（应为聚落/联运港/联运线/航线/断桥）");
   if (!src.includes('same_session')) throw new Error('同会话无效边未按断桥通道处理');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-user-link')) throw new Error('我的航线样式缺失');
   if (!css.includes('.continent-dangle-link')) throw new Error('断桥样式缺失');
   if (!css.includes('.continent-popover')) throw new Error('大陆弹层样式缺失');
@@ -66,7 +66,7 @@ check('graph-continent: Ctrl+Z 在输入框内让给原生撤销（2026-11-17，
 
 check('graph-continent: v9 跨层转场（拉远/推近同参数 + 交叉淡化 + 减少动态效果降级）', () => {
   const src = readContinentSrc();
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
 
   // ---- 常量：两方向共用同一组参数，是「严格镜像」的落点 ----
   if (!/const CONTINENT_WARP_MS = 420;/.test(src)) throw new Error('跨层转场时长常数缺失或被改');
@@ -103,7 +103,7 @@ check('graph-continent: v9 跨层转场（拉远/推近同参数 + 交叉淡化 
   if (!rmBlock) {
     throw new Error('减少动态效果降级未覆盖会话画布');
   }
-  const graphCss = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const graphCss = readCss('src/static/css/graph-override.css');
   const graphMotion = graphCss.match(/@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\n\}/);
   if (!graphMotion || !/\.graph-node-status\.status-running::before/.test(graphMotion[0])
       || !/\.graph-source-spinner/.test(graphMotion[0])
@@ -154,7 +154,7 @@ check('graph-continent: v9 跨层转场（拉远/推近同参数 + 交叉淡化 
 });
 
 check('graph-continent: T298 下钻转场复合缩放（端点/测量/指针三处换算对祖先 scale 免疫）', () => {
-  const rs = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const rs = readJs('src/static/js/graph-render.js');
   // 静态：三处换算不许再裸除 graphView.zoom——切会话排进的 rAF 落进
   // is-continent-retreat（scale .5→1）窗口时，裸 zoom 反解把端点按半距画死
   for (const fn of ['function _clientToGraphLocal', 'function _portAnchor', 'function _measureNodes']) {
@@ -281,7 +281,7 @@ check('graph-continent: T135/T142 开图加载态与顶栏折行（四路并行�
       openSrc.indexOf('_continentLoadCollapsed();') > openSrc.indexOf('Promise.all')) {
     throw new Error('折叠态应在并行等待之前同步读（本地 localStorage 不占等待）');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-loading-spin')) throw new Error('加载 spinner 样式缺失');
   if (!/animation:\s*continent-spin/.test(css)) throw new Error('spinner 动画缺失');
   if (!/\.continent-loading-spin\s*\{[^}]*animation:\s*none/.test(css)) {
@@ -339,7 +339,7 @@ check('graph-continent: T138/T140/T139 岛悬停与卡展开与图例符号（ex
   if (!/_continentRender\(_continentData\)/.test(src)) throw new Error('展开未走本地重渲（不该回源拉数据）');
   if (!src.includes('continent-legend-syms')) throw new Error('图例符号说明缺失');
   if (!src.includes('相邻的岛')) throw new Error('布局语义说明缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!/\.continent-cluster-more\s*\{[^}]*pointer-events:\s*auto/.test(css)) {
     throw new Error('展开钮接不到点击（head 整体是 pointer-events:none）');
   }
@@ -356,7 +356,7 @@ check('graph-continent: T286 散岛区「海域在哪」答案面（有散岛图
   if (!src.includes('_continentSearchFocusRegion')) throw new Error('直达钮未接镜头飞行函数（T137 同款）');
   if (!src.includes('尚无海域')) throw new Error('无海域并海规则说明缺失');
   if (!src.includes('未并成海域')) throw new Error('有海域时散岛脚注缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-legend-locate')) throw new Error('直达钮样式缺失');
   if (!css.includes('.continent-legend-note')) throw new Error('并海规则说明样式缺失');
   return true;
@@ -600,7 +600,7 @@ check('graph-continent: v7.2 航线（绕行不穿岛 / 直连可穿对照 / 沿
   // 样式解析：旧边（无 style）走默认；三档颜色/粗细/线型可辨
   // T166：色值在 graph-override.css「知识大陆航线色」令牌区，JS 只产出令牌引用
   // （静态沙箱无 CSS，_continentRouteColor 退回令牌名）；「值对不对」改读 CSS 源断言，强度不变。
-  const cssSrc = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const cssSrc = readCss('src/static/css/graph-override.css');
   const cssVarVal = (name) => (cssSrc.match(new RegExp('--' + name + ':\\s*([^;]+);')) || [])[1] || '';
   const def = stroke(null, { fromSession: 's1' }, null);
   if (!def.color || def.width !== 2 || def.dash) throw new Error('默认样式错：' + JSON.stringify(def));
@@ -638,7 +638,7 @@ check('graph-continent: v7.2 航线（绕行不穿岛 / 直连可穿对照 / 沿
   if (!src.includes(".continent-route-casing, .continent-route-end")) {
     throw new Error('悬停隔离未覆盖路基光晕/端点圆珠');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   ['.continent-route', '.continent-route-stub', '.continent-route.is-dim',
    '.continent-route-grid', '.continent-route-casing', '.continent-route-end'].forEach(sel => {
     if (!css.includes(sel)) throw new Error('航线样式缺失：' + sel);
@@ -749,7 +749,7 @@ check('graph-continent: v7.3 渐进披露与收纳（48 岛一屏装得下 / 岛
   const applySrc = src.split('function _continentApplyZoomDeps')[1] || '';
   if (!/setProperty\('--cloud-k'/.test(applySrc)) throw new Error('词流反缩放变量没写在 _continentApplyZoomDeps 里');
   if (!/_continentCloudK/.test(applySrc)) throw new Error('词流反缩放缺死区比对（每帧重排）');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   ['.continent-world.lod-world .continent-node', '.continent-world.lod-region .continent-node-formula',
    '.continent-world.lod-horizon .continent-node', '.continent-world.lod-world .continent-cloud',
    '.continent-world.lod-horizon .continent-cloud', '.continent-cluster.is-collapsed .continent-cloud',
@@ -783,7 +783,7 @@ check('graph-continent: 岛牌一行放得下（1 卡岛块宽下限 + 卡居中
     throw new Error('3 卡岛块宽不该被下限改动：' + three.clusterRects[0].w);
   }
   // CSS：岛名是行里唯一可收缩件且 min-width:0——再窄也是「xx…」，不会裁成残字
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   const at = css.indexOf('.continent-cluster-title {');
   const block = css.slice(at, css.indexOf('}', at));
   if (!/min-width:\s*0/.test(block) || !/flex:\s*0\s+1\s+auto/.test(block)) {
@@ -965,7 +965,7 @@ check('graph-continent: v5.1 边界城市（一概念三画布=1 城 3 辐条 / 
   if (!src.includes('_continentFoldedPopover')) throw new Error('折叠清单弹层缺失');
   if (!src.includes('continentWeakBtn')) throw new Error('顶栏折叠入口按钮缺失');
   if (!src.includes('data-link=')) throw new Error('落笔按钮缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-city')) throw new Error('城市样式缺失');
   if (!css.includes('.continent-spoke')) throw new Error('辐条样式缺失');
   if (!css.includes('.continent-pop-place')) throw new Error('重逢清单画布名样式缺失');
@@ -1149,7 +1149,7 @@ check('graph-continent: v7.1a 海域层（分组/单岛不划地盘/待确认/�
   if (!src.includes("op.type === 'region'")) throw new Error('撤销栈缺 region 分支');
   if (!src.includes('CONTINENT_REGIONS_API')) throw new Error('海域覆盖 KV 通道缺失');
   if (!src.includes('_continentPendingPopover')) throw new Error('待确认清单缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   ['.continent-region', '.continent-legend', '.continent-domain-badge', '.is-dim',
    '.continent-cluster.r-pending'].forEach(sel => {
     if (!css.includes(sel)) throw new Error('海域样式缺失：' + sel);
@@ -1285,7 +1285,7 @@ check('graph-continent: v8.13 海域换色（覆盖优先/改色不改键/脏值
   if (!src.includes('_continentSecondaryDot(cluster, data.seaList || data.domainList, regionInfo.colors)')) {
     throw new Error('次要领域色点没吃换色覆盖');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   ['.continent-legend-color', '.continent-color-cell', '.continent-color-range',
    '.continent-color-preview', '.continent-color-cell.is-taken'].forEach(sel => {
     if (!css.includes(sel)) throw new Error('换色样式缺失：' + sel);
@@ -1431,7 +1431,7 @@ check('graph-continent: v5.3 问 Φ（提示词契约 / 判读解析 / 判断块
   if (!src.includes('_continentAskPhi')) throw new Error('问 Φ 处理函数缺失');
   if (!src.includes('proxyChatWithModel')) throw new Error('未复用模型代理通道（/api/models/chat）');
   if (!src.includes("_continentPhiInflight")) throw new Error('在途请求未登记（弹层关闭需中止）');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-pop-phi')) throw new Error('Φ 判断块样式缺失');
   if (!css.includes('.continent-pop-phi-badge')) throw new Error('Φ 判断徽标样式缺失');
   return true;
@@ -1460,7 +1460,7 @@ check('graph-continent: v5.4 岛牌一句话 + 空态引导（纯拼接 / 机制
   if (!src.includes('continentGuide')) throw new Error('顶栏空态引导元素缺失');
   if (src.indexOf('暂无联运港') < 0) throw new Error('空态引导文案缺失');
   if (src.indexOf('_continentGuideText') < 0) throw new Error('引导文案状态缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-cluster-sub')) throw new Error('岛牌副行样式缺失');
   return true;
 });
@@ -1542,7 +1542,7 @@ check('graph-continent: v8 顶栏搜索（归一匹配 / 标题优先 / 上限 /
   if (src.indexOf('if (_continentSearchResults.length) _continentApplySearchHit') < 0) {
     throw new Error('重渲后搜索高亮未重放');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-search-pop[hidden]')) throw new Error('下拉 hidden 兜底缺失（display 压 hidden 坑）');
   if (!css.includes('.continent-node.is-search-hit')) throw new Error('命中高亮样式缺失');
   return true;
@@ -1586,7 +1586,7 @@ check('graph-continent: v8 族表编辑 + 纠正信号（规范化 / 术语解�
   if (!src.includes('/api/kv/continent_gate_weights')) throw new Error('纠正记录 KV 缺失');
   if (!src.includes('_continentRecordCorrection')) throw new Error('纠正落盘函数缺失');
   if (src.indexOf('归类纠正已记录') < 0) throw new Error('纠正次数图例可见缺失');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-family-row')) throw new Error('族表行样式缺失');
   if (!css.includes('.continent-family-chip')) throw new Error('词条芯片样式缺失');
   return true;
@@ -1917,7 +1917,7 @@ check('quiz-relearn：结果页正确率环形图按真实比例（旧版是与�
   const src = fs.readFileSync('src/static/js/quiz-render.js', 'utf8');
   if (!src.includes('各画布答题量占比')) throw new Error('饼图标题未纠正为答题量口径');
   if (!src.includes('已测 ${segment.value} 题')) throw new Error('饼图图例未标注已测题数');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!/conic-gradient/.test(css)) throw new Error('CSS 未用 conic-gradient 画扇形');
   if (!/quizRingSweep/.test(css)) throw new Error('缺扇形填充动画');
   if (!/\.quiz-score-ring\.is-mini/.test(css)) throw new Error('缺小号环样式');
@@ -1937,7 +1937,7 @@ check('quiz-relearn：引导浮卡的可见倒计时与生命周期（旧版 60 
   ]) {
     if (!uiSrc.includes(frag)) throw new Error('浮卡生命周期缺: ' + frag);
   }
-  const cssSrc = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const cssSrc = readCss('src/static/css/styles-panels.css');
   if (!cssSrc.includes('.quiz-return-pill-bar')) throw new Error('CSS 缺倒计时条');
   if (!cssSrc.includes('quizReturnPillIn')) throw new Error('CSS 缺入场动画');
   if (cssSrc.includes('background: var(--accent, #4f8cff);')) throw new Error('旧版纯蓝胶囊样式未移除');
@@ -1971,7 +1971,7 @@ check('graph-contextmenu：菜单视觉层（图标列 + 快捷键提示 + 静�
   const delHint = vm.runInContext("graphCtxKeyHint('delete')", sandbox);
   if (delHint !== 'Del' && delHint !== 'Del / Backspace') throw new Error('删除项快捷键提示应对齐真实键位：' + delHint);
   if (vm.runInContext('GRAPH_CTX_ICONS.delete', sandbox) !== 'trash') throw new Error('删除项应映射到 trash 图标');
-  const cssSrc = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const cssSrc = readCss('src/static/css/styles-panels.css');
   for (const frag of ['.graph-context-menu-icon', '.graph-context-menu-kbd', 'graphCtxMenuIn', 'backdrop-filter']) {
     if (!cssSrc.includes(frag)) throw new Error('菜单 CSS 缺: ' + frag);
   }
@@ -1988,7 +1988,7 @@ check('aurora-glass 载体扩编：侧边栏/顶栏/二级栏（载体不得自�
     if (!html.includes(sel)) throw new Error(name + '未挂玻璃载体类');
   }
   // 大面积变体：深浅两套 + 更浅的模糊（全高/全宽玻璃每帧重采样整片背景，且可读性优先）
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!/\.aurora-glass--panel \{/.test(css)) throw new Error('缺 --panel 大面积变体');
   if (!/\[data-theme="light"\] \.aurora-glass--panel/.test(css)) throw new Error('--panel 缺浅色一套');
   const panel = css.slice(css.indexOf('.aurora-glass--panel {'), css.indexOf('}', css.indexOf('.aurora-glass--panel {')));
@@ -1997,7 +1997,7 @@ check('aurora-glass 载体扩编：侧边栏/顶栏/二级栏（载体不得自�
   // 2026-11-21：撤「顶栏(override)」探针——graph-override 摘磨砂规则当日三拍后整条删除，
   // 磨砂回归 --panel 档提供（存档注释见 graph-override.css 顶栏段）
   const strip = (file, sel) => {
-    const text = fs.readFileSync(file, 'utf8');
+    const text = readCss(file);
     const i = text.indexOf(sel);
     if (i < 0) return null;
     return text.slice(i, text.indexOf('}', i));
@@ -2015,7 +2015,7 @@ check('aurora-glass 载体扩编：侧边栏/顶栏/二级栏（载体不得自�
   // 画布工具栏（2026-09-24 拍板）：裸图标浮层，不再套玻璃胶囊（与右上角胶囊同质化）——
   // 容器只留布局不带底色磨砂；按钮静息透明无框，hover/激活态才描边着色出小片。
   // 同日二拍：拆两簇——右下看图+助手+产出，左下改图与审查（--left 变体）
-  const gi = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const gi = readJs('src/static/js/graph-interact.js');
   if (!gi.includes("toolbar.className = 'graph-canvas-toolbar'")) {
     throw new Error('画布工具栏应改为裸图标浮层（不应再挂 aurora-glass 胶囊）');
   }
@@ -2025,7 +2025,7 @@ check('aurora-glass 载体扩编：侧边栏/顶栏/二级栏（载体不得自�
   if (gi.includes('graph-canvas-toolbar aurora')) {
     throw new Error('画布工具栏不得回挂玻璃胶囊');
   }
-  const gcss = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const gcss = readCss('src/static/css/graph-override.css');
   const bar = gcss.slice(gcss.indexOf('.graph-canvas-toolbar {'), gcss.indexOf('}', gcss.indexOf('.graph-canvas-toolbar {')));
   if (/background|backdrop-filter/.test(bar)) throw new Error('工具栏容器应只留布局（胶囊已摘，不得带底色/磨砂）');
   const btn = gcss.slice(gcss.indexOf('.graph-tool-btn {'), gcss.indexOf('}', gcss.indexOf('.graph-tool-btn {')));
@@ -2051,7 +2051,7 @@ check('aurora-glass 载体扩编：侧边栏/顶栏/二级栏（载体不得自�
 
 check('移动端工具栏：难度入口不随顶栏按钮位置漂移，图标入口可读', () => {
   const html = fs.readFileSync('src/static/index.html', 'utf8');
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!/class="header-btn" onclick="toggleLevelPanel\(event\)"[^>]*aria-controls="levelPanel"/.test(html)) {
     throw new Error('移动端二级工具栏缺少难度入口');
   }
@@ -2066,7 +2066,7 @@ check('移动端工具栏：难度入口不随顶栏按钮位置漂移，图标�
 });
 
 check('aurora-glass：极光磨砂玻璃语言（三处共用 + 深浅两套 + 降级）', () => {
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   for (const frag of [
     '.aurora-glass {',
     '--aurora-1', '--aurora-2', '--aurora-3', '--glass-tint', '--glass-veil',
@@ -2112,7 +2112,7 @@ check('aurora-glass：极光磨砂玻璃语言（三处共用 + 深浅两套 + �
   if (!html.includes('class="progress-status aurora-glass aurora-glass--compact"')) throw new Error('进度胶囊未挂极光玻璃');
   if (!html.includes('class="kp-tool-btn aurora-glass aurora-glass--compact"')) throw new Error('知识面板胶囊未挂极光玻璃');
   // 载体自带的底色不能盖住极光层（kp 胶囊踩过这个坑：background-image: inherit 会抹掉渐变）
-  const panels = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const panels = readCss('src/static/css/styles-panels.css');
   const kpRuleRaw = panels.slice(panels.indexOf('.kp-tool-btn.aurora-glass {'), panels.indexOf('.kp-tool-btn.aurora-glass.running'));
   const kpRule = kpRuleRaw.replace(/\/\*[\s\S]*?\*\//g, ''); // 注释里会提到这个坑，断言只看声明
   if (/background-image:\s*inherit/.test(kpRule)) throw new Error('kp 胶囊的 background-image: inherit 会抹掉极光层');
@@ -2131,7 +2131,7 @@ check('aurora-glass：极光磨砂玻璃语言（三处共用 + 深浅两套 + �
     ['引导浮卡', 'src/static/css/styles-panels.css', 'quizReturnPillIn'],
     ['右键菜单', 'src/static/css/styles-panels.css', 'graphCtxMenuIn'],
   ]) {
-    const src = fs.readFileSync(file, 'utf8');
+    const src = readCss(file);
     const i = src.indexOf(key + ' 0.');
     const block = src.slice(i, src.indexOf('}', i));
     if (!/auroraDrift/.test(block)) throw new Error(name + '的入场动画覆盖了极光漂移（需并列）');
@@ -2140,7 +2140,7 @@ check('aurora-glass：极光磨砂玻璃语言（三处共用 + 深浅两套 + �
 });
 
 check('aurora-glass：浅色极光纯暖调（第三轮：连青玉也删掉，禁任何蓝绿）', () => {
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   // 四档变体各一块浅色极光。切块末端必须落在**下一个变体的深色规则**之前：
   // 若用「下一个浅色选择器」当末端，中间夹着的那档深色声明会被一起吃进来——
   // 第 4 轮新增 --dialog 时基础块就这么把深色 rgba(14,116,233) 吃进来，误判成「浅色有蓝」。
@@ -2181,9 +2181,9 @@ check('aurora-glass：浅色极光纯暖调（第三轮：连青玉也删掉，�
 check('aurora-glass 载体全覆盖：全部面板/弹窗都挂玻璃（第 4 轮：模型配置等所有面板统一极光磨砂）', () => {
   const html = fs.readFileSync('src/static/index.html', 'utf8');
   const cssAll = {
-    'styles.css': fs.readFileSync('src/static/css/styles.css', 'utf8'),
-    'styles-panels.css': fs.readFileSync('src/static/css/styles-panels.css', 'utf8'),
-    'graph-override.css': fs.readFileSync('src/static/css/graph-override.css', 'utf8'),
+    'styles.css': readCss('src/static/css/styles.css'),
+    'styles-panels.css': readCss('src/static/css/styles-panels.css'),
+    'graph-override.css': readCss('src/static/css/graph-override.css'),
   };
   const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -2226,7 +2226,7 @@ check('aurora-glass 载体全覆盖：全部面板/弹窗都挂玻璃（第 4 �
     ['src/static/js/ui.js', "toast.className = 'aurora-glass aurora-glass--compact'", '全局 toast'],
     ['src/static/js/ui.js', "card.className = 'completion-card aurora-glass'", '完成通知卡'],
   ]) {
-    const src = fs.readFileSync(file, 'utf8');
+    const src = readCss(file);
     if (!src.includes(key)) throw new Error(name + ' 未挂玻璃载体类 @ ' + file);
   }
 
@@ -2312,7 +2312,7 @@ check('错误 toast 带复制钮：报错一键复制、非报错无钮、时长
   if (!src.includes('TOAST_MS_LONG : TOAST_MS')) throw new Error('报错 toast 未走长档时长');
   if (!src.includes("toast.className = 'aurora-glass aurora-glass--compact'")) throw new Error('全局 toast 丢了玻璃载体类');
   if (/cssText = '[^']*background/.test(src)) throw new Error('toast 内联样式不许写 background（会整块盖掉极光层）');
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   const at = css.indexOf('#phymathia_toast .toast-copy-btn');
   if (at < 0) throw new Error('CSS 缺复制钮规则');
   const rule = css.slice(at, css.indexOf('}', at));
@@ -2338,7 +2338,7 @@ check('报错 toast 不会赖着不走：暂停有兜底／淡出禁交互／重
   if (!src.includes("toast.style.pointerEvents = 'none'")) throw new Error('淡出后未关掉交互（透明条仍吃鼠标事件）');
   if (!src.includes('TOAST_DEDUPE_MS') || !src.includes('toast._lastText')) throw new Error('相同报错未去重（并发失败会反复重置倒计时）');
   if (!src.includes('function _toastDismiss')) throw new Error('缺手动关闭出口');
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!css.includes('#phymathia_toast .toast-close-btn')) throw new Error('CSS 缺关闭钮规则');
   return true;
 });
@@ -2403,7 +2403,7 @@ check('toast 淡出不被点亮帧反超：计时器先跑完仍保持隐藏（T
 });
 
 check('aurora-glass--dialog：表单类弹窗档（深浅两套 + 可读性优先的底色 + 降级）', () => {
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   if (!/\.aurora-glass--dialog \{/.test(css)) throw new Error('缺 --dialog 弹窗变体');
   if (!/\[data-theme="light"\] \.aurora-glass--dialog/.test(css)) throw new Error('--dialog 缺浅色一套');
   const dialog = css.slice(css.indexOf('.aurora-glass--dialog {'), css.indexOf('}', css.indexOf('.aurora-glass--dialog {')));
@@ -2429,7 +2429,7 @@ check('aurora-glass--dialog：表单类弹窗档（深浅两套 + 可读性优�
 });
 
 check('画布工具栏图标：浅色走暖棕墨（不再是近黑，且不低于 4.5:1 对比度）', () => {
-  const gcss = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const gcss = readCss('src/static/css/graph-override.css');
   const rootBlock = gcss.slice(gcss.indexOf(':root {', gcss.indexOf('@property --graph-edge-glow')), gcss.indexOf('}', gcss.indexOf(':root {', gcss.indexOf('@property --graph-edge-glow'))));
   const lightBlock = gcss.slice(gcss.indexOf('[data-theme="light"] {', gcss.indexOf('--node-glass-base')), gcss.indexOf('}', gcss.indexOf('[data-theme="light"] {', gcss.indexOf('--node-glass-base'))));
   if (!/--graph-tool-ink:\s*#[0-9a-f]{6}/i.test(rootBlock)) throw new Error('缺 --graph-tool-ink（深色一套），图标墨色无法随主题切换');
@@ -2490,7 +2490,7 @@ check('graph-continent: T304 缩放分速（快速路径只写 transform，档�
 });
 
 check('graph-continent: 482 图例限高内滚＋图例上的滚轮不被地图吃掉', () => {
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   const rule = css.match(/\.continent-legend\s*\{[^}]*\}/);
   if (!rule) throw new Error('图例主规则缺失');
   if (!/max-height:\s*calc\(100% - 28px\)/.test(rule[0])) {
@@ -2523,7 +2523,7 @@ check('graph-continent: L1 岛级弃权前端面（未归类徽标＋候选 tool
   if (!src.includes('data-unclass-sid')) throw new Error('弹层缺指派海域直达钮');
   if (!src.includes('pending.length + unclassified.length')) throw new Error('待确认计数没并入未归类岛');
   if (src.indexOf('未归类 ') < 0) throw new Error('图例脚注缺未归类提示');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.continent-domain-badge.is-neutral')) throw new Error('未归类徽标样式缺失');
   return true;
 });

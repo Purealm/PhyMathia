@@ -3,7 +3,7 @@
 // （测完在 finally 恢复，不依赖也不改变全局环境——notes-export 的 escapeHtml
 // 同款手法，utils 的 escapeHtml 走 DOM 在 loose 沙箱下产物会退化为代理）。
 // 本域不碰共享 localStorage 键；注册在薄壳尾部（accounts-trash 之后、finish 前）。
-import { check, drain, sandbox, fs } from './_runner.mjs';
+import { readCss, check, drain, sandbox, fs } from './_runner.mjs';
 
 export async function run() {
   // utils 的 escapeHtml 走 DOM（loose 沙箱下退化为代理），整域换装等价转义
@@ -642,7 +642,7 @@ export async function run() {
       if (!src.includes('TOKEN_REFRESH_DIM_DELAY')) throw new Error('降亮延迟阈值常量缺失');
       // 圆环顶对齐（用户反馈 7 天与 30/90 天「不同心」的根因）：图例行数随范围变，
       // 垂直居中会让圆环跟着图例高度上下挪位；必须 flex-start 锚在卡片顶。
-      const panels = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+      const panels = readCss('src/static/css/styles-panels.css');
       const pieRow = panels.match(/\.token-usage-pie-row \{[^}]*\}/);
       if (!pieRow || !pieRow[0].includes('align-items: flex-start')) {
         throw new Error('圆环行必须顶对齐（align-items: flex-start），居中会随图例高度挪位');

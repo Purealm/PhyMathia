@@ -7,7 +7,7 @@
 // 本文件有用例会 await 且替换全局 fetch 桩——串行域契约（见 AGENTS.md 硬规则 4），
 // 执行顺序由 ../frontend_smoke.mjs 调用序列决定，收口线 drain() 之前注册完毕。
 import { readFileSync } from 'node:fs';
-import { check, drain, sandbox, vm, fillNeutralGraphStubs } from './_runner.mjs';
+import { check, drain, sandbox, vm, fillNeutralGraphStubs, readJs } from './_runner.mjs';
 
 function seedNode(items, extra) {
   const node = Object.assign({
@@ -473,7 +473,7 @@ check('OCR 默认关：新节点开关不勾选，显式开启才勾选；toggle
 });
 
 check('OCR 默认关源码契约：addSourceFiles 严格判 ocrOn === true（加素材默认不发 OCR）', () => {
-  const src = readFileSync(new URL('../../src/static/js/graph-custom.js', import.meta.url), 'utf8');
+  const src = readJs('../../src/static/js/graph-custom.js');
   if (!src.includes('const wantOcr = node.ocrOn === true;')) {
     throw new Error('addSourceFiles 必须严格判 ocrOn === true（默认关）');
   }
@@ -621,7 +621,7 @@ check('附图取字节分流源码契约：页图走 pdf_pages 路由、原图�
   if (!wfSrc.includes('return dataUrls.length ? dataUrls : null;')) {
     throw new Error('一张都取不到必须回落 null（纯文本发送）');
   }
-  const customSrc = readFileSync(new URL('../../src/static/js/graph-custom.js', import.meta.url), 'utf8');
+  const customSrc = readJs('../../src/static/js/graph-custom.js');
   if (!customSrc.includes('/api/input/pdf_pages?fileId=')) throw new Error('页转图端点未接');
   if (!customSrc.includes('item.scanned = data.pdf.scanned === true;')) throw new Error('ingest 的扫描版标记未落条目');
 });

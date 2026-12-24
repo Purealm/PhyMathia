@@ -10,7 +10,7 @@
 //     _selectedOps/应用全部把 appliedOps 索引剔掉（防二次应用）
 // 纯同步域（无 await），不与异步用例混排（2026-10-17 实踩教训）。
 import fs from 'node:fs';
-import { check, code, sandbox, vm } from './_runner.mjs';
+import { readCss, check, code, sandbox, vm } from './_runner.mjs';
 
 const runCtx = code => vm.runInContext(code, sandbox, { filename: 'graph-scope-confirm.mjs' });
 
@@ -174,7 +174,7 @@ export function run() {
       if (!code.includes('window.' + name)) throw new Error('缺全局导出：' + name);
       if (typeof sandbox[name] !== 'function') throw new Error('沙箱内不可调：' + name);
     }
-    const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+    const css = readCss('src/static/css/graph-override.css');
     for (const cls of ['.graph-harness-confirm-card', '.graph-harness-confirm-text', '.graph-harness-segment', '.graph-harness-op-applied-tag']) {
       if (!css.includes(cls)) throw new Error('CSS 缺类：' + cls);
     }

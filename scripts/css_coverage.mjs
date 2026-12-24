@@ -23,6 +23,7 @@
 // 删除永远只删规则文本不动注释（源 CSS 注释是设计文档）；删后须重跑 build:js＋本工具
 // ＋frontend_smoke 复核。@font-face/@property/@import 与纯元素选择器一律保守保留。
 import fs from 'node:fs';
+import { listCssEntryFilesSync, readCssEntrySync } from './lib/css_entry.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -38,7 +39,7 @@ const CSS_FILES = ['styles.css', 'styles-panels.css', 'graph-override.css'].map(
 // ---------- CSS 解析 ----------
 function stripComments(s) { return s.replace(/\/\*[\s\S]*?\*\//g, ''); }
 
-function parseBlock(text, file, base, mediaPath, out) {
+function parseBlock(text, file, base, mediaPath, out, sourcePath) {
   let i = 0;
   const len = text.length;
   while (i < len) {
@@ -53,7 +54,7 @@ function parseBlock(text, file, base, mediaPath, out) {
     }
     if (j >= len) break;
     if (text[j] === ';') { // @import/@charset 等语句：整条保留
-      out.push({ file, kind: 'stmt', sel: stripComments(text.slice(selStart, j)).trim(), start: base + selStart, end: base + j + 1, media: mediaPath.join(' && ') });
+      out.push({ file, sourcePath, kind: 'stmt', sel: stripComments(text.slice(selStart, j)).trim(), start: base + selStart, end: base + j + 1, media: mediaPath.join(' && ') });
       i = j + 1; continue;
     }
     const selText = stripComments(text.slice(selStart, j)).trim();
@@ -69,10 +70,10 @@ function parseBlock(text, file, base, mediaPath, out) {
     if (selText.startsWith('@')) {
       const at = (/^@([a-zA-Z-]+)/.exec(selText) || [])[1]?.toLowerCase() || '';
       if (at === 'media' || at === 'supports' || at === 'layer' || at === 'document' || at === 'container') {
-        parseBlock(body, file, base + j + 1, mediaPath.concat(selText), out);
+        parseBlock(body, file, base + j + 1, mediaPath.concat(selText), out, sourcePath);
       } else {
         // keyframes / font-face / property / page / counter-style …原子单元
-        out.push({ file, kind: at || 'at-other', sel: selText, start: base + selStart, end: base + bodyEnd + 1, media: mediaPath.join(' && '), body });
+        out.push({ file, sourcePath, kind: at || 'at-other', sel: selText, start: base + selStart, end: base + bodyEnd + 1, media: mediaPath.join(' && '), body });
       }
     } else if (selText) {
       // 逗号分组按顶层逗号拆子选择器（括号内的逗号不算）
@@ -84,7 +85,7 @@ function parseBlock(text, file, base, mediaPath, out) {
         if (ch === ',' && depth === 0) { sels.push(cur.trim()); cur = ''; } else cur += ch;
       }
       if (cur.trim()) sels.push(cur.trim());
-      out.push({ file, kind: 'rule', sel: selText, sels, start: base + selStart, end: base + bodyEnd + 1, media: mediaPath.join(' && '), body });
+      out.push({ file, sourcePath, kind: 'rule', sel: selText, sels, start: base + selStart, end: base + bodyEnd + 1, media: mediaPath.join(' && '), body });
     }
     i = bodyEnd + 1;
   }
@@ -295,8 +296,10 @@ let browser;
 try {
   const rules = [];
   for (const f of CSS_FILES) {
-    const text = fs.readFileSync(f.path, 'utf8');
-    parseBlock(text, f.name, 0, [], rules);
+    for (const sourcePath of listCssEntryFilesSync(f.path)) {
+      const text = fs.readFileSync(sourcePath, 'utf8');
+      parseBlock(text, f.name, 0, [], rules, sourcePath);
+    }
   }
   const flat = []; // { ruleIdx, sel }
   rules.forEach((r, idx) => {
@@ -348,7 +351,7 @@ try {
   });
 
   // CSS 变量守卫（保守到「全 CSS 出现超过一次或源码可寻即保」——宁可多保不误删）：
-  const allCss = CSS_FILES.map(f => fs.readFileSync(f.path, 'utf8')).join('\n');
+  const allCss = CSS_FILES.map(f => readCssEntrySync(f.path)).join('\n');
   const deadIdxSet = new Set(verdict.filter(v => v.verdict === 'dead').map(v => v.idx));
   for (const idx of [...deadIdxSet]) {
     for (const m of (rules[idx].body || '').matchAll(/(--[\w-]+)\s*:/g)) {
@@ -416,10 +419,14 @@ try {
   if (APPLY) {
     if (!deadList.length) console.log('无可删规则，--apply 空转');
     else {
-      for (const f of CSS_FILES) {
-        let text = fs.readFileSync(f.path, 'utf8');
-        const deadInFile = deadList.filter(x => x.r.file === f.name).map(x => x.r).sort((a, b) => b.start - a.start);
-        if (!deadInFile.length) continue;
+      const bySource = new Map();
+      for (const { r } of deadList) {
+        if (!bySource.has(r.sourcePath)) bySource.set(r.sourcePath, []);
+        bySource.get(r.sourcePath).push(r);
+      }
+      for (const [sourcePath, deadInFile] of bySource) {
+        let text = fs.readFileSync(sourcePath, 'utf8');
+        deadInFile.sort((a, b) => b.start - a.start);
         for (const r of deadInFile) {
           let start = r.start;
           let end = r.end;
@@ -440,8 +447,8 @@ try {
           text = text.slice(0, start) + text.slice(end);
         }
         text = text.replace(/\n{3,}/g, '\n\n');
-        fs.writeFileSync(f.path, text, 'utf8');
-        console.log(`[apply] ${f.name}: 删 ${deadInFile.length} 条，余 ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB`);
+        fs.writeFileSync(sourcePath, text, 'utf8');
+        console.log(`[apply] ${path.relative(root, sourcePath)}: 删 ${deadInFile.length} 条，余 ${(Buffer.byteLength(text) / 1024).toFixed(1)} KB`);
       }
       console.log('已写回源 CSS——下一步必须：npm run build:js && node scripts/css_coverage.mjs（复核归零）&& node scripts/frontend_smoke.mjs');
     }

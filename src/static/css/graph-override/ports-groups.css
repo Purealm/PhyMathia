@@ -1,0 +1,1659 @@
+/* ---------- 10. ComfyUI 风格端口与可编辑连线 ---------- */
+.graph-node {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: stretch !important;
+  justify-content: flex-start !important;
+}
+
+.graph-node-main {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+}
+
+.graph-port-col {
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: center !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  padding: 10px 0 !important;
+  flex-shrink: 0 !important;
+  max-width: 116px !important;
+  z-index: 4 !important;
+}
+
+.graph-input-col {
+  align-items: flex-start !important;
+  margin-left: -10px !important;
+}
+
+/* 输出列左对齐：圆点在行内首位（DOM 即 dot→label→×），列内各行以圆点左边缘排齐，
+   文字长短参差——与输入列（align-items: flex-start）同一口径；旧值 flex-end 是
+   「文字右对齐、圆点被长短不一的标签顶得左一个右一个」 */
+.graph-output-col {
+  align-items: flex-start !important;
+  margin-right: -10px !important;
+}
+
+.graph-port {
+  display: flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  height: 20px !important;
+  cursor: crosshair !important;
+  user-select: none !important;
+  position: relative !important;
+}
+
+.graph-input-port {
+  flex-direction: row !important;
+  padding-left: 12px !important;
+}
+
+.graph-output-port {
+  flex-direction: row !important;
+  padding-right: 12px !important;
+}
+
+.graph-port-dot {
+  width: 14px !important;
+  height: 14px !important;
+  border-radius: 50% !important;
+  border: 2px solid var(--port-color, var(--accent)) !important;
+  background: #0b1020 !important;
+  box-shadow: 0 0 0 2px rgba(74, 158, 255, 0.12), 0 0 10px var(--graph-edge-glow) !important;
+  flex-shrink: 0 !important;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease !important;
+}
+
+.graph-output-port .graph-port-dot {
+  background: var(--port-color, var(--accent)) !important;
+}
+
+.graph-port-label {
+  font-size: var(--fs-2xs) !important;
+  font-weight: 700 !important;
+  color: var(--text-secondary) !important;
+  white-space: nowrap !important;
+  max-width: 88px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  line-height: 1 !important;
+}
+
+.graph-port:hover .graph-port-dot {
+  transform: scale(1.35) !important;
+  box-shadow: 0 0 0 4px rgba(74, 158, 255, 0.16), 0 0 14px var(--graph-edge-glow) !important;
+}
+
+.graph-port:hover .graph-port-label {
+  color: var(--text-primary) !important;
+}
+
+/* 端口「待命名」态（输出口 T266／输入口 2026-10-10 统一，两侧通用）：未连线的
+   匿名附加口（手动＋加出来的）标签置灰、细体斜字——连上对侧端口后即改用其
+   实名字＋类型徽标（graph-render.js _adoptedOutputPortMeta／_adoptedInputPortMeta）。
+   与已具名端口的实字区分「身份未定、由连线决定」。
+   用 opacity 而不是另设色值：保持 --text-secondary 的主题适配（暗/亮各一套） */
+.graph-port-label-blank {
+  opacity: 0.55 !important;
+  font-weight: 500 !important;
+  font-style: italic !important;
+}
+
+/* T263 端口类型徽标：具名输入口的 content type 小标（文本/公式/图示/网页），
+   色随所在端口的 --port-color（配方节点即配方色），纯展示不响应指针。
+   T266 起输出口也挂此徽标（待命名口继承所连输入口的类型），样式两侧通用 */
+.graph-port-type {
+  margin-left: 4px !important;
+  padding: 1px 4px !important;
+  border-radius: var(--r-xs) !important;
+  font-size: 9px !important;
+  line-height: 1.2 !important;
+  font-weight: 700 !important;
+  white-space: nowrap !important;
+  color: var(--text-secondary) !important;
+  background: color-mix(in srgb, var(--port-color, var(--accent)) 16%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--port-color, var(--accent)) 32%, transparent) !important;
+  pointer-events: none !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-node.minimized .graph-port-type {
+  display: none !important;
+}
+
+.graph-add-port-btn {
+  width: 22px !important;
+  height: 22px !important;
+  border: 1px dashed var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-size: var(--fs-lg) !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-add-port-btn:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+  background: var(--btn-active-bg) !important;
+}
+
+.graph-node.minimized .graph-port-label,
+.graph-node.minimized .graph-add-port-btn {
+  display: none !important;
+}
+
+.graph-edge {
+  pointer-events: stroke !important;
+  cursor: pointer !important;
+}
+
+.graph-edge path {
+  fill: none !important;
+  stroke: var(--graph-edge-color) !important;
+  stroke-width: 2.2 !important;
+}
+
+.graph-edge-custom {
+  stroke: var(--graph-edge-color) !important;
+}
+
+.graph-edge-label {
+  fill: var(--text-secondary) !important;
+  font-size: var(--fs-xs) !important;
+  font-weight: 600 !important;
+  paint-order: stroke !important;
+  stroke: var(--bg-panel) !important;
+  stroke-width: 3px !important;
+  pointer-events: none !important;
+}
+
+.graph-link-drag {
+  stroke-dasharray: 8 8 !important;
+  opacity: 0.75 !important;
+  pointer-events: none !important;
+}
+
+.graph-selection-box {
+  position: absolute !important;
+  left: 0;
+  top: 0;
+  z-index: 6 !important;
+  border: 1.5px dashed var(--accent) !important;
+  border-radius: var(--r-xs) !important;
+  background: color-mix(in srgb, var(--accent) 10%, transparent) !important;
+  pointer-events: none !important;
+}
+
+.graph-canvas.box-selecting {
+  cursor: crosshair !important;
+}
+
+.graph-canvas.linking .graph-node {
+  cursor: crosshair !important;
+}
+
+[data-theme="light"] .graph-port-dot {
+  background: #fffdf7 !important;
+  border-color: var(--port-color) !important;
+  box-shadow: 0 0 0 2px rgba(139, 105, 20, 0.12), 0 0 8px rgba(139, 105, 20, 0.18) !important;
+}
+
+[data-theme="light"] .graph-output-port .graph-port-dot {
+  background: var(--port-color) !important;
+}
+
+@media (max-width: 768px) {
+  .graph-port-label {
+    max-width: 58px !important;
+    font-size: var(--fs-2xs) !important;
+  }
+
+  .graph-port-col {
+    max-width: 82px !important;
+  }
+}
+
+/* ---------- 11. 拖出端口创建的提问节点 ---------- */
+.graph-node-draft {
+  width: 340px !important;
+  min-width: 340px !important;
+  max-width: 420px !important;
+  border-color: var(--accent) !important;
+  background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 14%, rgba(14, 22, 44, 0.98)), rgba(14, 22, 44, 0.98)) !important;
+  box-shadow: 0 0 34px color-mix(in srgb, var(--accent) 22%, transparent), 0 18px 48px rgba(0, 0, 0, 0.42) !important;
+}
+
+.graph-node-draft .graph-input-col {
+  position: absolute !important;
+  left: -8px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  align-items: center !important;
+  gap: 0 !important;
+  width: 16px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  z-index: 5 !important;
+}
+
+.graph-node-draft .graph-input-col .graph-port {
+  padding-left: 0 !important;
+}
+
+.graph-node-draft .graph-input-col .graph-port-label,
+.graph-node-draft .graph-input-col .graph-port-type,
+.graph-node-draft .graph-input-col .graph-port-remove,
+.graph-node-draft .graph-add-input-btn {
+  display: none !important;
+}
+
+.graph-draft-body {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  width: 100% !important;
+  margin-top: 8px !important;
+}
+
+.graph-draft-body.socratic {
+  padding: 4px 0 2px;
+}
+
+.graph-draft-question {
+  color: var(--text-primary) !important;
+  font-size: var(--fs-md) !important;
+  line-height: 1.6 !important;
+  overflow-wrap: anywhere !important;
+}
+
+.graph-draft-input {
+  width: 100% !important;
+  min-height: 64px !important;
+  max-height: 140px !important;
+  resize: vertical !important;
+  box-sizing: border-box !important;
+  padding: 8px 10px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--input-bg) !important;
+  color: var(--text-primary) !important;
+  font-size: var(--fs-md) !important;
+  line-height: 1.5 !important;
+  outline: none;
+  font-family: inherit !important;
+}
+
+.graph-draft-input:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--btn-active-border) !important;
+}
+
+/* 建议问题作灰色占位提示（placeholder 不是真实内容，点进去输入即消失）；opacity 顶死防浏览器自带再降透明 */
+.graph-draft-input::placeholder {
+  color: var(--text-secondary) !important;
+  opacity: 0.75 !important;
+}
+
+/* 追问自动选路（2026-11-03 改版）：回答方式胶囊三选一，跟发送键同一底栏 */
+.graph-draft-footer {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+}
+
+.graph-draft-route {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  min-width: 0 !important;
+  padding: 2px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-pill) !important;
+  background: var(--input-bg) !important;
+  flex: 0 1 auto !important;
+}
+
+.graph-draft-route-btn {
+  border: 1px solid transparent !important;
+  border-radius: var(--r-pill) !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  padding: 4px 9px !important;
+  font-family: inherit !important;
+  font-size: var(--fs-xs) !important;
+  font-weight: 600 !important;
+  line-height: 1.4 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-draft-route-btn:hover {
+  color: var(--text-primary) !important;
+}
+
+.graph-draft-route-btn.is-current {
+  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent) !important;
+  color: var(--accent) !important;
+  font-weight: 800 !important;
+}
+
+.graph-draft-route-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent) !important;
+  outline-offset: 1px !important;
+}
+
+.graph-draft-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  margin-top: 4px !important;
+}
+
+.graph-draft-btn {
+  border: 1px solid var(--btn-active-border) !important;
+  background: var(--btn-active-bg) !important;
+  color: var(--text-primary) !important;
+  border-radius: var(--r-md) !important;
+  padding: 7px 12px !important;
+  font-size: var(--fs-sm) !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-draft-btn:hover {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  background: var(--btn-active-hover-bg) !important;
+}
+
+.graph-socratic-actions {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px !important;
+  margin-top: 6px !important;
+}
+
+.graph-socratic-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 100% !important;
+  padding: 10px 12px !important;
+  border-radius: var(--r-md) !important;
+  font-size: var(--fs-sm) !important;
+  font-weight: 800 !important;
+  white-space: nowrap !important;
+  background: var(--socratic-bg) !important;
+  border-color: var(--socratic-border) !important;
+  color: var(--text-primary) !important;
+}
+
+.graph-socratic-btn:hover {
+  background: var(--hover-bg2) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}
+
+.graph-draft-send {
+  margin-left: auto !important;
+  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent) !important;
+  color: var(--accent) !important;
+}
+
+.graph-draft-close {
+  margin-left: auto !important;
+  width: 26px !important;
+  height: 26px !important;
+  border: 1px solid transparent !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-size: 15px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-draft-close:hover {
+  color: #ff6b6b !important;
+  border-color: rgba(255, 107, 107, 0.5) !important;
+  background: rgba(255, 107, 107, 0.1) !important;
+}
+
+[data-theme="light"] .graph-node-draft {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border)) !important;
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.98), rgba(247, 250, 255, 0.98)) !important;
+  box-shadow: 0 0 28px color-mix(in srgb, var(--accent) 16%, transparent), 0 14px 36px rgba(70, 74, 92, 0.16) !important;
+}
+
+/* ---------- 12. ComfyUI 属性色与端口删除 ---------- */
+.graph-node-attribute {
+  display: inline-flex !important;
+  align-items: center !important;
+  padding: 2px 8px !important;
+  border: 1px solid currentColor !important;
+  border-radius: var(--r-sm) !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  font-size: var(--fs-2xs) !important;
+  font-weight: 800 !important;
+  line-height: 1.4 !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-port-remove {
+  width: 16px !important;
+  height: 16px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 50% !important;
+  background: rgba(20, 28, 52, 0.9) !important;
+  color: var(--text-secondary) !important;
+  font-size: var(--fs-sm) !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+  opacity: 0 !important;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease !important;
+  flex-shrink: 0 !important;
+}
+
+/* 删除键 hover 显形：基础规则是 opacity:0!important，显形必须同样带 !important
+   ——styles-panels 输入侧那条不带的 0.75 压不过它。只写输出侧会漏掉输入口删除键
+   （2026-10-11 T274：桌面端输入端口删不掉） */
+.graph-output-port:hover .graph-port-remove,
+.graph-input-port:hover .graph-port-remove {
+  opacity: 1 !important;
+}
+
+.graph-port-remove:hover {
+  color: var(--danger-fg);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.graph-canvas.invalid-link .graph-link-drag {
+  stroke: #ff5f5f !important;
+  filter: drop-shadow(0 0 8px rgba(255, 95, 95, 0.65)) !important;
+}
+
+.graph-canvas.invalid-link .graph-port {
+  cursor: not-allowed !important;
+}
+
+@media (hover: none) {
+  .graph-port-remove {
+    opacity: 0.85 !important;
+  }
+}
+
+/* ---------- 13. 没看懂：原地重讲面板 ---------- */
+.graph-regen-btn {
+  border: 1px solid var(--btn-active-border) !important;
+  background: var(--btn-active-bg) !important;
+  color: var(--text-primary) !important;
+  border-radius: var(--r-md) !important;
+  padding: 6px 12px !important;
+  font-size: var(--fs-sm) !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-regen-btn:hover {
+  border-color: #f59e0b !important;
+  color: #f59e0b !important;
+  background: rgba(245, 158, 11, 0.14) !important;
+}
+
+.graph-regenerate-panel {
+  width: 100% !important;
+  margin-top: 10px !important;
+  padding: 10px !important;
+  border: 1px solid rgba(245, 158, 11, 0.32) !important;
+  border-radius: var(--r-md) !important;
+  background: rgba(245, 158, 11, 0.08) !important;
+  box-sizing: border-box !important;
+}
+
+.graph-regenerate-input {
+  width: 100% !important;
+  min-height: 64px !important;
+  max-height: 140px !important;
+  resize: vertical !important;
+  box-sizing: border-box !important;
+  padding: 8px 10px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--input-bg) !important;
+  color: var(--text-primary) !important;
+  font-size: var(--fs-md) !important;
+  line-height: 1.5 !important;
+  outline: none;
+  font-family: inherit !important;
+}
+
+.graph-regenerate-input:focus {
+  border-color: #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.16) !important;
+}
+
+.graph-regenerate-actions {
+  display: flex !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+  margin-top: 8px !important;
+}
+
+/* 取消键紧挨发送键（用户 2026-10-15 拍板）：.graph-draft-send 自带 margin-left:auto
+   会把取消顶到行最左；面板内收掉这口气，两颗键成对靠右。追问取材面板（.graph-draft-actions）
+   的「发送提问」仍靠 auto 独占右侧，不受影响 */
+.graph-regenerate-actions .graph-draft-send {
+  margin-left: 0 !important;
+}
+
+/* 带要求重生成面板开着的宿主节点抬到兄弟之上：画布节点按 DOM 顺序叠放，下游节点
+   会整卡压住面板按钮排（2026-10-15 真机实证，T336 遮挡同族）。20 压过兄弟节点
+   （无 z-index）又低于工具条/侧栏（--z-toolbar: 30 起） */
+.graph-node.graph-regen-open {
+  z-index: 20 !important;
+}
+
+.graph-regenerate-error {
+  margin-top: 8px !important;
+  color: var(--danger-fg);
+  font-size: var(--fs-sm) !important;
+  line-height: 1.5 !important;
+}
+
+/* T303 重生成预警：面板内「下游可能失效」提示行——琥珀随主题 --warn 令牌 */
+.graph-regenerate-warn {
+  margin-top: 8px !important;
+  color: var(--warn);
+  font-size: var(--fs-sm) !important;
+  line-height: 1.5 !important;
+}
+
+.graph-regenerate-panel.busy {
+  opacity: 0.7 !important;
+  pointer-events: none !important;
+}
+
+/* ---------- 14. 多选与框选反馈 ---------- */
+.graph-node.selected,
+[data-theme="dark"] .graph-node.selected,
+[data-theme="light"] .graph-node.selected {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 42%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 0 52px 12px color-mix(in srgb, var(--node-attr) 38%, transparent),
+    0 18px 60px rgba(0, 0, 0, 0.45) !important;
+}
+
+.graph-node.selected .graph-node-attribute {
+  color: var(--node-attr) !important;
+  border-color: color-mix(in srgb, var(--node-attr) 85%, transparent) !important;
+  background: color-mix(in srgb, var(--node-attr) 18%, transparent) !important;
+}
+
+/* 节点属性色（与 graph.js GRAPH_NODE_ATTRIBUTES 一致，驱动选中高亮与属性标签） */
+.graph-attr-question { --node-attr: var(--node-question); }
+.graph-attr-followup { --node-attr: var(--node-followup); }
+.graph-attr-answer { --node-attr: var(--node-answer); }
+/* 直接回答（2026-10-24）：与问题分析同为绿族但亮一档（--node-direct），相邻可辨 */
+.graph-attr-direct { --node-attr: var(--node-direct); }
+.graph-attr-physics { --node-attr: var(--node-physics); }
+.graph-attr-math { --node-attr: var(--node-math); }
+.graph-attr-graph { --node-attr: var(--node-graph); }
+.graph-attr-viz { --node-attr: var(--node-viz); }
+.graph-attr-socratic { --node-attr: var(--node-socratic); }
+.graph-attr-learn { --node-attr: var(--node-learn); }
+.graph-attr-manual { --node-attr: var(--ink-human); }
+.graph-attr-human_note { --node-attr: var(--ink-note); }
+.graph-attr-ai_eval { --node-attr: var(--node-physics); }
+.graph-attr-hub { --node-attr: var(--node-hub); }
+.graph-attr-junction { --node-attr: var(--node-junction); }
+.graph-attr-summary { --node-attr: var(--node-summary); }
+.graph-attr-note { --node-attr: var(--ink-human); }
+.graph-attr-source { --node-attr: var(--node-source); }
+.graph-attr-relation { --node-attr: var(--node-socratic); }
+.graph-attr-any { --node-attr: var(--node-any); }
+
+.graph-node.dragging {
+  z-index: 40 !important;
+}
+
+/* ---------- 14.5 层带（2026-11-19）----------
+   层的视觉只有「一列极淡的提亮」：无边框、无标题条、无圆角、无文字。
+   两条轴向的羽化各管一边——横向靠 background 渐变淡出，纵向靠 mask 淡出，
+   四边都没有能指认的边界（用户口径：视觉上不可见边框）。 */
+.graph-layers {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 0;
+  pointer-events: none;
+  /* 吸附提示色跟主题强调色（2026-11-22 用户拍板，收编进 2026-10-10 画布交互色口径）：
+     淡化板一律 var(--accent) 对 var(--text-primary) 调——深色档自动淡白、浅色档自动淡墨，
+     一套公式深浅两档都对（同本文件工具栏底色的口径），五套家族各跟各的 accent。 */
+  --band-wash: color-mix(in srgb, var(--accent) 55%, var(--text-primary));
+  /* 浅色档专用：白玻璃提亮纱（带一点 accent 防死灰）——浅色从「加深」反转成「提亮」，
+     与深色档的淡白提亮感知对称（2026-11-22 二轮：用户报 34% 深橄榄「颜色太深不好看」）。 */
+  --band-wash-light: color-mix(in srgb, var(--accent) 7%, #fff);
+}
+
+.graph-layer-band {
+  position: absolute;
+  pointer-events: none;
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash) 10%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash) 10%, transparent) 58%,
+    transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 80%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 20%, #000 80%, transparent 100%);
+  /* 平时完全隐藏（2026-11-19 用户拍板）：层只作为拖动时的吸附提示，
+     静态画面上不留任何分组光晕，避免和手动分组框抢视觉。 */
+  opacity: 0;
+  transition: background 0.18s ease, opacity 0.12s ease;
+}
+
+.graph-layer-band:nth-child(even) {
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash) 14%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash) 14%, transparent) 58%,
+    transparent 100%);
+}
+
+/* 浅色静止底色也走白纱（2026-11-22 三轮补）：底色平时虽不可见，但列带挂着
+   transition，拖动换列/松手淡出淡入的 0.18s 会把底色显出一帧——首轮浅色底
+   沿用深橄榄公式，过渡途中闪过深色，正是用户报的「移动最后一帧还有深色」。 */
+[data-theme="light"] .graph-layer-band {
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash-light) 10%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash-light) 10%, transparent) 58%,
+    transparent 100%);
+}
+
+[data-theme="light"] .graph-layer-band:nth-child(even) {
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash-light) 14%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash-light) 14%, transparent) 58%,
+    transparent 100%);
+}
+
+/* 拖动中目标层：只在吸附成立时显形（不提亮别的层，也不画任何描边）。
+   横向渐变的可见部分是列缘肩部（约 1/3 强度，全强度段多被卡片挡住）。
+   深色 20% 淡白提亮；浅色走 --band-wash-light 白玻璃纱（提亮方向与深色对称，
+   首轮 34% 深橄榄被用户否「太深」），70% 靠蓝通道抬升读出「磨砂高光」。 */
+.graph-layer-band.is-target {
+  opacity: 1;
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash) 20%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash) 20%, transparent) 58%,
+    transparent 100%);
+}
+
+[data-theme="light"] .graph-layer-band.is-target {
+  background: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--band-wash-light) 70%, transparent) 42%,
+    color-mix(in srgb, var(--band-wash-light) 70%, transparent) 58%,
+    transparent 100%);
+}
+
+/* 拖动中的插列提示（2026-11-20）：缝里松手＝在这里插一列。
+   竖线挂在 graphInner 上而不是 .graph-layers 里，才能盖过被拖卡片本身。
+   色系 2026-11-22 起（用户拍板）跟主题强调色：accent 实线＋accent 辉光，不再用祖母绿硬编码。 */
+.graph-col-insert {
+  display: none;
+  position: absolute;
+  width: 3px;
+  z-index: 6;
+  pointer-events: none;
+  background: linear-gradient(180deg,
+    transparent 0%, color-mix(in srgb, var(--accent) 92%, transparent) 8%,
+    color-mix(in srgb, var(--accent) 92%, transparent) 92%, transparent 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* 两端外侧的幽灵列框：提示松手会新建一列 */
+.graph-col-ghost {
+  display: none;
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  border: 1px dashed color-mix(in srgb, var(--accent) 75%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: var(--r-lg);
+}
+
+/* 浅色档：辉光在暖纸面上发脏（2026-11-22 实拍），收细改成「荧光笔划线」——
+   弱辉光＋线两侧一条 accent 柔光带（::before 挂本元素，随 3px 线同位缩放），
+   横向用渐变羽化、纵向用 mask 对齐实线的两端淡出。
+   二轮：实线芯从 accent 92%（深金）调浅成 accent 62% 对白（暖金中调），
+   用户报首轮「颜色太深」。 */
+[data-theme="light"] .graph-col-insert {
+  background: linear-gradient(180deg,
+    transparent 0%, color-mix(in srgb, color-mix(in srgb, var(--accent) 62%, #fff) 92%, transparent) 8%,
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 62%, #fff) 92%, transparent) 92%, transparent 100%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+[data-theme="light"] .graph-col-insert::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -5px;
+  right: -5px;
+  background: linear-gradient(90deg,
+    transparent 0%, color-mix(in srgb, var(--accent) 26%, transparent) 30%,
+    color-mix(in srgb, var(--accent) 26%, transparent) 70%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 8%, #000 92%, transparent 100%);
+}
+
+/* 浅色幽灵框：绿色浑罩在米色纸上像污渍（2026-11-22 实拍）——
+   换成带一点 accent 的纸面白玻璃「空槽」；虚线框二轮同步调浅
+   （accent 55% 对白、提高不透明度补清晰度），用户报首轮 80% 深金「太深」。 */
+[data-theme="light"] .graph-col-ghost {
+  border-color: color-mix(in srgb, color-mix(in srgb, var(--accent) 55%, #fff) 85%, transparent);
+  background: color-mix(in srgb, color-mix(in srgb, var(--accent) 7%, #fff) 60%, transparent);
+}
+
+/* ---------- 15. ComfyUI 风格分组 ---------- */
+.graph-node {
+  z-index: 1;
+}
+
+.graph-group {
+  position: absolute;
+  z-index: 0;
+  min-width: 220px;
+  min-height: 140px;
+  border: 2px solid var(--group-color);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--group-color) 16%, transparent);
+  box-shadow:
+    inset 0 0 34px color-mix(in srgb, var(--group-color) 8%, transparent),
+    0 8px 30px rgba(0, 0, 0, 0.18);
+  cursor: move;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.graph-group.dragging {
+  opacity: 0.92;
+  box-shadow:
+    inset 0 0 44px color-mix(in srgb, var(--group-color) 10%, transparent),
+    0 18px 46px rgba(0, 0, 0, 0.3);
+}
+
+.graph-group.selected {
+  border-color: var(--group-color);
+  box-shadow:
+    inset 0 0 34px color-mix(in srgb, var(--group-color) 8%, transparent),
+    0 0 0 4px color-mix(in srgb, var(--group-color) 42%, transparent),
+    0 12px 38px rgba(0, 0, 0, 0.3);
+}
+
+.graph-group-header {
+  position: absolute;
+  top: -21px;
+  left: 18px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  max-width: calc(100% - 36px);
+  padding: 6px 12px;
+  border-radius: var(--r-lg);
+  background: var(--group-color);
+  color: var(--white);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--group-color) 36%, transparent);
+  pointer-events: auto;
+  cursor: default;
+}
+
+.graph-group-name-input {
+  width: 192px;
+  min-width: 105px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--white);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 0;
+}
+
+.graph-group-color-input {
+  width: 33px;
+  height: 33px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: var(--r-md);
+  background: transparent;
+  cursor: pointer;
+}
+
+.graph-group-add-btn,
+.graph-group-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 33px;
+  height: 33px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--white);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.graph-group-add-btn:hover,
+.graph-group-delete-btn:hover {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+.graph-group-resize-handle {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(255, 255, 255, 0.82);
+  border-radius: 50%;
+  background: var(--group-color);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  cursor: nwse-resize;
+  pointer-events: auto;
+}
+
+.graph-canvas,
+.graph-canvas *,
+.graph-node-main,
+.graph-node-label,
+.graph-node-sub,
+.graph-node-full-content,
+.graph-blank-content,
+.graph-draft-body,
+.graph-regenerate-panel {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.graph-canvas input,
+.graph-canvas textarea,
+.graph-node-main input,
+.graph-node-main textarea,
+.graph-node-full-content input,
+.graph-node-full-content textarea,
+.graph-blank-content input,
+.graph-blank-content textarea,
+.graph-draft-body input,
+.graph-draft-body textarea,
+.graph-regenerate-panel input,
+.graph-regenerate-panel textarea {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.graph-canvas.graph-select-mode {
+  cursor: default;
+}
+
+.graph-canvas.graph-select-mode .graph-node,
+.graph-canvas.graph-select-mode .graph-node * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+.graph-canvas.graph-select-mode .graph-node {
+  cursor: text;
+}
+
+.graph-canvas.graph-select-mode .graph-node-full-content,
+.graph-canvas.graph-select-mode .graph-blank-content {
+  touch-action: pan-y;
+}
+
+.graph-tool-btn.graph-select-btn {
+  width: 38px !important;
+  min-width: 38px !important;
+  padding: 0 !important;
+  font-family: inherit !important;
+  font-size: 18px !important;
+  font-weight: 400 !important;
+  line-height: 1;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, box-shadow 0.15s !important;
+}
+
+.graph-tool-btn.graph-select-btn.active,
+.graph-tool-btn.graph-harness-btn.active {
+  color: var(--on-accent) !important;
+  border-color: var(--accent) !important;
+  background: var(--accent) !important;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent),
+    0 0 22px color-mix(in srgb, var(--accent) 72%, transparent),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.24) !important;
+}
+
+[data-theme="light"] .graph-tool-btn.graph-select-btn.active,
+[data-theme="light"] .graph-tool-btn.graph-harness-btn.active {
+  color: var(--on-accent) !important;
+  border-color: var(--accent) !important;
+  background: var(--accent) !important;
+  box-shadow:
+    0 0 0 4px rgba(0, 0, 0, 0.1),
+    0 0 26px color-mix(in srgb, var(--accent) 82%, transparent),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.28) !important;
+}
+
+/* AI 生成（blank）：纯色底 → 玻璃分层（底色 + 属性色斜向渐变 + 左上角光斑 + 生成中的虚线边）。
+   虚线保留「待生成/可再生成」的语义，只是换成属性色低对比描边，不再是一块死色板。 */
+.graph-node-blank {
+  min-width: 360px !important;
+  background:
+    radial-gradient(118% 132% at 10% -4%, color-mix(in srgb, var(--node-attr, #4a9eff) 22%, transparent), transparent 60%),
+    linear-gradient(152deg, color-mix(in srgb, var(--node-attr, #4a9eff) 13%, transparent), transparent 56%),
+    var(--node-glass-base) !important;
+  border: 1px dashed color-mix(in srgb, var(--node-attr, #4a9eff) 52%, transparent) !important;
+  box-shadow:
+    0 14px 44px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 0 26px color-mix(in srgb, var(--node-attr, #4a9eff) 15%, transparent) !important;
+}
+
+.graph-node-blank:hover {
+  border-color: color-mix(in srgb, var(--node-attr, #4a9eff) 78%, transparent) !important;
+  box-shadow:
+    0 20px 56px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 0 30px color-mix(in srgb, var(--node-attr, #4a9eff) 26%, transparent) !important;
+}
+
+[data-theme="light"] .graph-node-blank {
+  background:
+    radial-gradient(118% 132% at 10% -4%, color-mix(in srgb, var(--node-attr, #8b6914) 20%, transparent), transparent 62%),
+    linear-gradient(152deg, color-mix(in srgb, var(--node-attr, #8b6914) 10%, transparent), transparent 58%),
+    var(--node-glass-base) !important;
+  box-shadow:
+    0 14px 40px rgba(120, 100, 70, 0.20),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 0 22px color-mix(in srgb, var(--node-attr, #8b6914) 14%, transparent) !important;
+}
+
+.graph-blank-content {
+  width: 100%;
+  margin-top: 10px;
+  max-height: 520px;
+  overflow-y: auto;
+  color: var(--text-primary);
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1));
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.graph-blank-requirement {
+  width: 100%;
+  margin-top: 10px;
+}
+
+.graph-blank-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1));
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+
+.graph-blank-input:focus {
+  border-color: var(--accent);
+}
+
+/* 空白卡动作区（2026-10-24 T402）：基类 .graph-node-actions 的 margin-top:auto 是为
+   模块卡「贴底」设计的；空白卡底下还跟着要求框，动作区要紧跟要求框，不留大空档。 */
+.graph-node-blank .graph-node-actions {
+  margin-top: 10px !important;
+  padding-top: 0 !important;
+}
+
+/* 动作区里的全屏钮（2026-10-24 T402）：.graph-node-actions button 的 6px 12px 内边距是给
+   文字钮的；全屏钮是 26px 定宽图标钮，24px 横向内边距会把内容盒压成 0、SVG 宽度塌成 0
+   （真机截图实测：两个空白小方块）。这里把内边距清零、尺寸对齐图标钮。 */
+.graph-node-actions .graph-node-fs-toggle {
+  padding: 0 !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+
+.graph-custom-question-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1));
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.graph-custom-node-content {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1));
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.graph-custom-node-content:focus {
+  border-color: var(--accent);
+}
+
+.graph-custom-node-render {
+  width: 100%;
+  color: var(--text-primary);
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1));
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.graph-custom-node-empty {
+  width: 100%;
+  padding: 18px 10px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  box-sizing: border-box;
+}
+
+.graph-node-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+
+.graph-node-status.status-running {
+  color: var(--accent);
+}
+
+.graph-node-status.status-running::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-top-color: var(--accent);
+  animation: graphSpin 0.7s linear infinite;
+}
+
+.graph-node-status.status-waiting {
+  color: var(--warn-fg);
+}
+
+.graph-node-status.status-done {
+  color: var(--success-fg);
+}
+
+.graph-node-status.status-error {
+  color: var(--danger-fg);
+}
+
+/* 任务列表带来的新状态（用户 2026-09-27 拍板 #10）：上游被停掉或失败了，这颗节点的
+   内容永远凑不齐。与 status-error 区分开——那是"它自己失败了"，这是"轮不到它了"。 */
+.graph-node-status.status-blocked {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.35);
+  cursor: help;
+}
+
+@keyframes graphSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.graph-node.graph-node-located {
+  box-shadow: 0 0 0 3px var(--accent), 0 0 24px rgba(74, 158, 255, 0.55) !important;
+  transition: box-shadow 0.2s ease;
+}
+
+.graph-custom-question-input:focus {
+  border-color: var(--accent);
+}
+
+.graph-input-port .graph-port-remove {
+  opacity: 0.75;
+  margin-left: 4px;
+}
+
+.graph-add-node-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--overlay-bg);
+  backdrop-filter: blur(7px);
+}
+
+/* 双击画布空白处打开的「添加节点」面板：走 aurora-glass。
+   注意：这里不能写 background 简写（会重置 background-image 把极光层盖掉），只调圆角/描边/阴影。
+   磨砂也不自己写 backdrop-filter——同特异性下会盖掉 .aurora-glass--dialog 的那一档，
+   而 20px 本就比全站口径的 16/18px 更重（模糊越重背景越糊、反而显得更实，见 .aurora-glass 注释）。 */
+.graph-add-node-dialog {
+  width: min(580px, 94vw);
+  max-height: 82vh;
+  overflow-y: auto;
+  padding: 20px 22px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: var(--r-xl);
+  box-shadow:
+    0 26px 74px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="light"] .graph-add-node-dialog {
+  box-shadow:
+    0 26px 64px rgba(120, 100, 70, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.graph-add-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.graph-add-node-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.graph-add-node-close {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.graph-add-node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.graph-add-node-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+}
+
+.graph-add-node-item:hover {
+  background: var(--hover-bg);
+  border-color: var(--node-color, var(--accent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--node-color, var(--accent)) 20%, transparent);
+}
+
+.graph-add-node-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--node-color, var(--accent));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--node-color, var(--accent)) 55%, transparent);
+}
+
+/* ---------- 16. 节点搜索 ---------- */
+.graph-search-panel {
+  position: absolute !important;
+  right: 16px !important;
+  bottom: 64px !important;
+  z-index: 55 !important;
+  width: min(420px, calc(100vw - 32px)) !important;
+  max-height: min(520px, calc(100vh - 170px)) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  box-sizing: border-box !important;
+  padding: 14px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-lg) !important;
+  /* 底色/磨砂交给 .aurora-glass（本文件的 !important 会把极光层整块盖掉，故这里必须同样收回） */
+  color: var(--text-primary) !important;
+}
+
+.graph-search-panel[hidden] {
+  display: none !important;
+}
+
+.graph-search-header {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex: 0 0 auto !important;
+}
+
+.graph-search-header input {
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  height: 38px !important;
+  box-sizing: border-box !important;
+  padding: 0 12px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--input-bg) !important;
+  color: var(--text-primary) !important;
+  font-size: var(--fs-lg) !important;
+  font-family: inherit !important;
+  outline: none;
+}
+
+.graph-search-header input:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px var(--btn-active-border) !important;
+}
+
+.graph-search-close {
+  width: 34px !important;
+  height: 38px !important;
+  flex: 0 0 auto !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  font-size: 18px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+}
+
+.graph-search-close:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+.graph-search-scope {
+  display: flex !important;
+  gap: 6px !important;
+  flex: 0 0 auto !important;
+}
+
+.graph-search-scope-btn {
+  flex: 1 1 0 !important;
+  height: 32px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  font-size: var(--fs-sm) !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-search-scope-btn.active {
+  background: var(--btn-active-bg) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+}
+
+.graph-search-results {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  scrollbar-width: thin !important;
+}
+
+.graph-search-empty {
+  padding: 16px 8px !important;
+  color: var(--text-secondary) !important;
+  font-size: var(--fs-sm) !important;
+  text-align: center !important;
+}
+
+.graph-search-result {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 10px 12px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-primary) !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  font-family: inherit !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-search-result:hover,
+.graph-search-result:focus {
+  border-color: var(--accent) !important;
+  background: var(--btn-active-bg) !important;
+  color: var(--accent) !important;
+}
+
+.graph-search-result-main {
+  display: flex !important;
+  align-items: baseline !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+}
+
+.graph-search-result-label {
+  font-size: var(--fs-md) !important;
+  font-weight: 800 !important;
+  overflow-wrap: anywhere !important;
+}
+
+.graph-search-result-sub,
+.graph-search-result-session {
+  font-size: var(--fs-xs) !important;
+  color: var(--text-secondary) !important;
+  overflow-wrap: anywhere !important;
+}
+
+.graph-search-result-session {
+  margin-left: auto !important;
+}
+
+.graph-search-result-snippet {
+  font-size: var(--fs-sm) !important;
+  line-height: 1.55 !important;
+  color: var(--text-secondary) !important;
+  overflow-wrap: anywhere !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+  overflow: hidden !important;
+}
+
+.graph-search-result mark {
+  background: rgba(250, 204, 21, 0.32) !important;
+  color: inherit !important;
+  border-radius: var(--r-xs) !important;
+  padding: 0 1px !important;
+}
+
+.graph-tool-btn.graph-search-btn.active {
+  color: var(--on-accent) !important;
+  border-color: var(--accent) !important;
+  background: var(--accent) !important;
+}
+
+@media (max-width: 768px) {
+  .graph-search-panel {
+    right: 10px !important;
+    bottom: 76px !important;
+    width: calc(100vw - 20px) !important;
+    max-height: calc(100vh - 180px) !important;
+  }
+
+  .graph-search-header input {
+    font-size: 16px !important;
+  }
+}
+
+.graph-source-body,
+.graph-relation-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.graph-source-body.graph-source-drag {
+  outline: 2px dashed rgba(6, 182, 212, 0.7);
+  outline-offset: 3px;
+  border-radius: var(--r-md);
+}
+
+.graph-source-file-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed currentColor;
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.graph-source-file-btn input {
+  display: none;
+}
+
+.graph-source-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-sm);
+}
+
+.graph-source-controls input[type="number"] {
+  width: 58px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-container);
+  color: var(--text-primary);
+  padding: 4px 6px;
+}
+
+.graph-source-filename {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  word-break: break-all;
+}
+
+.graph-source-count {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.graph-relation-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---------- 中转节点（junction，2026-10-11）：走线锚点小卡 ----------
+   固定一进一出（graph.js 加口门对 junction 两侧全关）、无内容无状态行。卡面只有
+   一枚属性色圆点，尺寸刻意收窄——它是线路上的一"扣"，不是内容节点。颜色单一
+   事实源 --node-attr（GRAPH_NODE_ATTRIBUTES.junction → --node-junction），
+   深浅主题共用。端口文字撤掉只留圆点，悬停 title 仍有「任意来源」说明。 */
+.graph-node.graph-node-junction.graph-node-compact {
+  min-width: 116px !important;
+  max-width: 116px !important;
+  min-height: 40px !important;
+  padding: 0 6px !important;
+  border-radius: var(--r-lg) !important;
+  border-left-width: 4px !important;
+}
+
+.graph-node-junction .graph-node-main {
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+.graph-node-junction .graph-junction-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 2px 0;
+}
+
+.graph-node-junction .graph-junction-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--node-attr);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--node-attr) 55%, transparent);
+  flex: none;
+}
+
+.graph-node-junction .graph-port-label {
+  display: none;
+}
+
+.graph-node-junction .graph-port {
+  padding: 0 2px;
+}
+
+.graph-node-relation.graph-node-compact {
+  min-width: 240px !important;
+  max-width: 320px !important;
+  padding: 10px 14px !important;
+  border-radius: var(--r-lg) !important;
+}
+
+.graph-node-relation.graph-node-compact .graph-node-main {
+  gap: 6px;
+}
+
+.graph-node-relation.graph-node-compact .graph-relation-body {
+  gap: 6px;
+  padding: 0;
+}
+
+.graph-node-relation.graph-node-compact textarea {
+  min-height: 48px;
+  max-height: 90px;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.graph-node-relation.graph-node-compact .graph-relation-actions {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.graph-node-relation.graph-node-compact .graph-node-status {
+  font-size: var(--fs-xs);
+  opacity: 0.75;
+}
+
+.graph-node-relation.graph-node-compact .graph-input-col {
+  max-width: 84px !important;
+  gap: 5px !important;
+}
+
+.graph-icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-md);
+  overflow: visible;
+  color: var(--text-secondary) !important;
+  background: var(--btn-bg) !important;
+  border: 1px solid var(--border) !important;
+}
+
+.graph-icon-btn svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.graph-icon-btn:hover {
+  color: #ff6b6b !important;
+  border-color: rgba(255, 107, 107, 0.5) !important;
+  background: rgba(255, 107, 107, 0.1) !important;
+}
+

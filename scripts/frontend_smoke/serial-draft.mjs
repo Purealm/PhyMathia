@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 7965–8040 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, restoreWindowStub, isLoose } from './_runner.mjs';
+import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, restoreWindowStub, isLoose, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== 串行边界追加：追问草稿卡重渲保字（T152，2026-10-05）=====
@@ -27,7 +27,7 @@ check('追问草稿卡渲染（T152→占位提示）：draftInput 作值、建�
     if (!typed.includes('placeholder="端口预填问题"')) throw new Error('建议问题应作 placeholder 灰色提示');
     if (!typed.includes('data-act="draft-box"') || !typed.includes('data-node-id="draft-smk"')) throw new Error('textarea 未挂 data-act 输入回写（516 后走委托总线）');
     // 回车发送：总线 keydown 表把 draft-box 登记到 draftInputKeydown（渲染面不再有内联 onkeydown）
-    if (!fs.readFileSync('src/static/js/graph-render.js', 'utf8').includes(
+    if (!readJs('src/static/js/graph-render.js').includes(
       "'draft-box': function (el, e) { if (draftInputKeydown(e, el.dataset.nodeId) === false) e.preventDefault(); }")) {
       throw new Error('总线 keydown 表丢了 draft-box→draftInputKeydown（回车发送断链）');
     }
@@ -45,7 +45,7 @@ check('追问草稿卡渲染（T152→占位提示）：draftInput 作值、建�
 });
 
 check('追问草稿空发回落：框空着点发送＝采用建议问题（占位提示口径）', () => {
-  const src = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const src = readJs('src/static/js/graph-interact.js');
   if (!src.includes("_draftSuggestionText(node).trim()")) throw new Error('submitDraftQuestion 空值时应回落建议问题（_draftSuggestionText）');
   if (!/const text = \(input\?\.value \|\| ''\)\.trim\(\)\s*\n\s*\|\|/.test(src)) throw new Error('回落应拼在空值判断同一处，先取框内实文再回落');
   return true;
@@ -280,7 +280,7 @@ check('追问草稿卡重渲回带（T152）：本会话草稿与边带回、别
 });
 
 check('追问草稿卡重渲保字（T152）：采集在清空前、带回在重建后（顺序错就白做）', () => {
-  const src = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const src = readJs('src/static/js/graph-interact.js');
   if (!/const draftCarry = _collectDraftCarry\(\);[\s\S]{0,160}graphView\.nodes = \[\];/.test(src)) {
     throw new Error('草稿采集不在全量清空之前，重建会先丢节点');
   }

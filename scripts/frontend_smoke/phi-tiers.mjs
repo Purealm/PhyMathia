@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 2980–3067 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export function run() {
 // ===== Φ 第一档七件套（T86–T92，2026-09-30 事故级修复）静态回归 =====
@@ -66,7 +66,7 @@ check('harness：体验级八件套 T99–T106（停止续接/内容diff/时间�
     .map(f => fs.readFileSync('src/static/js/' + f, 'utf8')).join('\n');
   const asrc = fs.readFileSync('src/static/js/harness-apply.js', 'utf8');
   const psrc = fs.readFileSync('src/static/js/harness-preview.js', 'utf8');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   // T99：停止后的半截回答入历史（interrupted 标记）＋「从中断处继续」出口
   if (!rsrc.includes('interrupted: true')) throw new Error('停止后半截回答未入历史（T99 回退）');
   if (!rsrc.includes('continueHarnessInterrupted')) throw new Error('缺「从中断处继续」续接函数');

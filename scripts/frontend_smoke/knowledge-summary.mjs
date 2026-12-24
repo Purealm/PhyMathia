@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 1887–2337 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== 知识点摘要（P2：summarySource/anchorSummary 契约）静态/沙箱回归 =====
@@ -192,7 +192,7 @@ check('knowledge: P3 中断注册表接线（再次点击/Esc 两路径 + 循环
   for (const frag of ['function optimizeKnowledgeSummaries', 'function optimizeFormulaMeanings', 'function kpOptimizeBtnClicked', 'window.kpOptimizeBtnClicked']) {
     if (!src.includes(frag)) throw new Error('knowledge.js 缺批量入口/派发器: ' + frag);
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   return css.includes('.kp-tool-btn');
 });
 
@@ -327,11 +327,11 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
   // T39/T259：画布滚动位置清零收进 _applyGraphTransform 公共入口（原先只在 fitGraph
   // 一条路清；工作流收尾焦点/Φ 预览等其他写 pan/zoom 的路径残留偏移会把世界坐标→屏幕
   // 映射整体带偏，实测偏 321–846px）。fitGraph 收尾必经该入口，不再单独清。
-  const srcRenderT39 = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const srcRenderT39 = readJs('src/static/js/graph-render.js');
   if (!/function _applyGraphTransform\(\) \{[\s\S]{0,700}graphCanvas\.scrollTop = 0;[\s\S]{0,80}graphCanvas\.scrollLeft = 0;/.test(srcRenderT39)) {
     throw new Error('T39/T259 _applyGraphTransform 公共入口未清零 scrollTop/scrollLeft');
   }
-  const srcInteract = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const srcInteract = readJs('src/static/js/graph-interact.js');
   if (/function fitGraph\(\) \{[\s\S]{0,400}graphCanvas\.scrollTop = 0/.test(srcInteract)) {
     throw new Error('T259 fitGraph 里的清零应删（公共入口已统一清，双写留漂移口）');
   }
@@ -373,7 +373,7 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
   }
 
   // T58：可视化重生成忙态标志（防并发重入）
-  const srcRender = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const srcRender = readJs('src/static/js/graph-render.js');
   for (const frag of ['vizBusy', 'regenBusy']) {
     if (!srcRender.includes(frag)) throw new Error('T58 graph-render.js 缺忙态标志: ' + frag);
   }
@@ -391,7 +391,7 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
   if (!srcContinent.includes('function _kact')) throw new Error('T143 graph-continent.js 缺 function _kact');
   const kactCount = (srcContinent.match(/\b_kact\(/g) || []).length;
   if (kactCount < 15) throw new Error('T143 graph-continent.js _kact( 调用数不足 15: ' + kactCount);
-  const cssPanels = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const cssPanels = readCss('src/static/css/styles-panels.css');
   if (!cssPanels.includes('.continent-open [tabindex="0"]:focus-visible')) {
     throw new Error('T143 styles-panels.css 缺 .continent-open [tabindex="0"]:focus-visible');
   }
@@ -480,7 +480,7 @@ check('knowledge: 批量优化内联进度条（n/N 恢复显示/逐条 toast �
   for (const frag of ['id="kpOptimizeProgress"', 'id="kpOptimizeProgressText"', 'id="kpOptimizeProgressFill"']) {
     if (!html.includes(frag)) throw new Error('index.html 缺进度挂点: ' + frag);
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   for (const frag of ['.kp-optimize-progress', '.kp-optimize-progress-track', '.kp-optimize-progress-fill']) {
     if (!css.includes(frag)) throw new Error('styles-panels.css 缺进度样式: ' + frag);
   }

@@ -2,7 +2,7 @@
 // 范围：105 点/8240ms/2.5s 自转三个常量、四段 morph 时间轴、Φ 点阵与映射、
 // 球体投影与明暗规则（只有 n%3===0 有亮度）、切向摆动项、DOM 构造（105 个 circle）
 // 与 .active 接线。全部同步：DOM 断言自带 createElementNS 记录桩，用毕还原。
-import { check, sandbox, fs, bundleChunk } from './_runner.mjs';
+import { readCss, check, sandbox, fs, bundleChunk } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 const near = (a, b, eps) => Math.abs(a - b) <= (eps || 1e-6);
@@ -242,7 +242,7 @@ export function run() {
     if (!/class="status-glyph"[^>]*id="statusGlyph"/.test(html)) {
       throw new Error('#statusGlyph 的类名不对（CSS 靠 .status-glyph 挂显隐）');
     }
-    const css = readSrc('src/static/css/styles.css');
+    const css = readCss('src/static/css/styles.css');
     for (const rule of [
       '.progress-status .status-glyph {',
       '.progress-status.active .status-glyph { display: flex; }',

@@ -2,7 +2,7 @@
 // 列宽 = 本列最宽节点 + 左右呼吸边 40；列缝 32；节点一律落列心；空列不建列；
 // 层号可负数/超深度/半层（两端建列、中间插列）；变宽右移、变窄或最宽换人回移。
 // 行为用例全同步钉桩，接线用例静态断言；冒烟收尾必须全字段还原全局。
-import { check, drain, sandbox, vm, fs } from './_runner.mjs';
+import { readCss, check, drain, sandbox, vm, fs, readJs } from './_runner.mjs';
 
 export async function run() {
 const BASE = [
@@ -924,14 +924,14 @@ check('.pmu 快照: 带出 layerOf/freeNodes', () => {
 });
 
 check('接线: 拖动/改尺寸/测量全接列重算；归属提交与持久化接线就位', () => {
-  const interact = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interact = readJs('src/static/js/graph-interact.js');
   const layout = fs.readFileSync('src/static/js/graph-render-layout.js', 'utf8');
-  const render = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const render = readJs('src/static/js/graph-render.js');
   const session = fs.readFileSync('src/static/js/session.js', 'utf8');
   const utopia = fs.readFileSync('src/static/js/utopia.js', 'utf8');
   const onboarding = fs.readFileSync('src/static/js/ui-onboarding.js', 'utf8');
   const history = fs.readFileSync('src/static/js/graph-history-diff.js', 'utf8');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!layout.includes('function _graphColumns(opts)')) throw new Error('列清单函数缺失');
   if (!layout.includes('const GRAPH_COL_PAD = 40;') || !layout.includes('const GRAPH_COL_GAP = 32;')) throw new Error('呼吸边/列缝常量缺失');
   if (!layout.includes('const GRAPH_COL_NEW_COL = 120;') || !layout.includes('const GRAPH_COL_MAX = 40;')) throw new Error('建列阈值/上限常量缺失');
@@ -1572,8 +1572,8 @@ check('接线·画布重建: 有存档位的先落座，新节点给老节点让
 
 check('接线: 实体落座六处全接上（整理/拖拽三分支/改尺寸/长高/重建）＋存盘节流', () => {
   const layout = fs.readFileSync('src/static/js/graph-render-layout.js', 'utf8');
-  const interact = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
-  const render = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const interact = readJs('src/static/js/graph-interact.js');
+  const render = readJs('src/static/js/graph-render.js');
   if (!layout.includes('function _resolveGraphNodeOverlaps(opts)')) throw new Error('实体落座函数缺失');
   if (!layout.includes('const GRAPH_NODE_CLEARANCE = 16;')) throw new Error('净距常量缺失');
   if (layout.includes('_resolveLayoutRectOverlaps')) throw new Error('旧矩形碰撞又回来了（别按「各让一半」推开，那会把整理好的列拆散）');

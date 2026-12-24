@@ -66,7 +66,7 @@ export function run() {
     const map = bundleMap();
     if (!map.sourcesContent || !map.sourcesContent[0]) throw new Error('map 缺 sourcesContent（离线解码依赖它）');
     if (!/source: config\.js =====/.test(map.sourcesContent[0])) throw new Error('拼接源缺文件边界 banner（解码无法归到源文件）');
-    for (const [lit, file] of [['_VIZ_MOUNT_ROOT_MARGIN', 'render.js'], ['_reportClientError', 'utils.js'], ['WALLPAPER_SETS', 'config.js']]) {
+    for (const [lit, file] of [['_VIZ_MOUNT_ROOT_MARGIN', 'render-viz.js'], ['_reportClientError', 'utils.js'], ['WALLPAPER_SETS', 'config.js']]) {
       const idx = bundle.indexOf(lit);
       if (idx < 0) throw new Error('产物里找不到 ' + lit + '（顶层名不该被改名）');
       const before = bundle.slice(0, idx);

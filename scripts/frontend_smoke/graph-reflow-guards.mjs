@@ -4,7 +4,7 @@
 // 非零才写；复合缩放帧级缓存（zoom 作键＋rAF 整帧失效，大陆转场 CSS transition
 // 逐帧插值靠跨帧重测保 T298 语义）。回归两面：缓存行为（同帧复用/键变即测/rAF 失效）、
 // scroll 守卫（非零写、零不写、transform 照落）。
-import { check, drain, sandbox, vm, fs } from './_runner.mjs';
+import { check, drain, sandbox, vm, fs, readJs } from './_runner.mjs';
 
 export async function run() {
 check('T380: _graphCompositeScale 帧缓存——同帧复用一次布局读、zoom 键变立即重测、rAF 到点整帧失效', () => {
@@ -92,7 +92,7 @@ check('T380: _applyGraphTransform scroll 守卫——非零才写、已零零写
 });
 
 check('T380: 源码契约——守卫与帧缓存在位、无条件 scroll 写法未回潮', () => {
-  const src = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const src = readJs('src/static/js/graph-render.js');
   if (!src.includes('if (graphCanvas.scrollTop) graphCanvas.scrollTop = 0;')) {
     throw new Error('scrollTop 非零才写守卫缺失');
   }

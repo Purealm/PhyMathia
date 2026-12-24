@@ -12,7 +12,7 @@
 // 在第一个 await 让出微任务期间，同文件后续同步用例的 _seed() 会重置共享图状态
 //（2026-10-17 实踩：撤销链用例的 stateContent 读到被重置的「旧总结」假红）。
 import fs from 'node:fs';
-import { check, drain, sandbox, vm, storageData, restoreWindowStub } from './_runner.mjs';
+import { check, drain, sandbox, vm, storageData, restoreWindowStub, readJs } from './_runner.mjs';
 
 function _emptyState() {
   return { collapsed: {}, hidden: {}, positions: {}, pinned: {}, sizes: {}, pan: { x: 80, y: 80 }, zoom: 0.9,
@@ -114,7 +114,7 @@ export async function run() {
     });
 
     check('T355 静态契约：重生成预警必须点名人工定稿下游', () => {
-      const src = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+      const src = readJs('src/static/js/graph-interact.js');
       if (!src.includes('function _countDownstreamHumanDone')) throw new Error('没有人工定稿下游计数');
       if (!src.includes('人工定稿内容不会被覆盖')) throw new Error('重生成面板预警没带人工定稿说明');
       if (!src.includes('重新生成不会覆盖它们')) throw new Error('confirm 预警没带人工定稿说明');

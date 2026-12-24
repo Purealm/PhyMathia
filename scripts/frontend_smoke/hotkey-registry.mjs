@@ -3,7 +3,7 @@
 // 不抢浏览器保留键、命令面板、Space 平移接入、查看页让行、Esc 一次只关一层。
 // 全部同步用例、不 await；末条用例临时写 phymathia_hotkey_overrides 并在结束前清空。
 // 2026-11-15 增补：用户改键覆盖层的生效／撞键拦截／恢复默认回滚。
-import { check, sandbox, fs, storageData } from './_runner.mjs';
+import { check, sandbox, fs, storageData, readJs } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 
@@ -142,7 +142,7 @@ export function run() {
     if (vm.indexOf('if (e.ctrlKey || e.metaKey || e.altKey) return;') < 0) {
       throw new Error('查看页没把带修饰键的组合让给浏览器');
     }
-    const gi = readSrc('src/static/js/graph-interact.js');
+    const gi = readJs('src/static/js/graph-interact.js');
     if (!gi.includes('phyOpenHotkeyHelp();closeGraphToolbarMore()')) throw new Error('⋯ 菜单缺快捷键速查入口');
     const ui = readSrc('src/static/js/ui.js');
     if (!/closeNodeFullscreen\(\);\s*\n\s*return;/.test(ui)) throw new Error('节点全屏层 Esc 后没 return');

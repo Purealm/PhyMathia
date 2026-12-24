@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 8336–8971 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export async function run() {
 // ===== 本地多账号（P2 2026-10-07）：键前缀纯函数 / 垫片 / fetch 包装 / 面板渲染 =====
@@ -253,10 +253,10 @@ check('只读查阅：静态契约（悬浮条/进入退出/逐模块写点闸�
     ['src/static/js/ui-backup.js', "phyReadonlyBlock('导入备份')"],
   ];
   for (const [f, g] of gates) {
-    if (!fs.readFileSync(f, 'utf8').includes(g)) throw new Error(f + ' 缺写点闸门：' + g);
+    if (!readJs(f).includes(g)) throw new Error(f + ' 缺写点闸门：' + g);
   }
   if (!fs.readFileSync('src/static/js/ui.js', 'utf8').includes('if (!phyIsReadonly()) startOnboarding()')) throw new Error('查阅态应跳过首次引导');
-  if (!fs.readFileSync('src/static/css/styles.css', 'utf8').includes('.browse-bar')) throw new Error('缺悬浮条样式');
+  if (!readCss('src/static/css/styles.css').includes('.browse-bar')) throw new Error('缺悬浮条样式');
   // 卸载冲刷走 sendBeacon（不经 fetch 包装，fetch 闸门与服务端兜底都拦不到）——
   // 必须在 handler 里自带只读跳过，且信封自带 account_id（否则按缺省落 default）
   const sessrc = fs.readFileSync('src/static/js/session.js', 'utf8');
@@ -555,7 +555,7 @@ check('回收站：静态契约（磁贴/弹窗骨架/保留天数控件默认7/
   // T451：保留天数控件是自绘下拉，默认值落在 data-pm-value（原 select 的 selected）
   if (!idx.includes('id="trashRetentionPicker" data-pm-value="7"')) throw new Error('保留天数控件默认必须 7 天');
   if (!fs.readFileSync('scripts/build_frontend.mjs', 'utf8').includes("'trash.js',")) throw new Error('trash.js 未注册进构建清单');
-  if (!fs.readFileSync('src/static/css/styles.css', 'utf8').includes('.trash-toolbar')) throw new Error('缺回收站工具行样式');
+  if (!readCss('src/static/css/styles.css').includes('.trash-toolbar')) throw new Error('缺回收站工具行样式');
   if (!fs.readFileSync('src/static/js/config.js', 'utf8').includes("STORAGE_KEY_TRASH_RETENTION = 'phymathia_trash_retention'")) throw new Error('config.js 缺保留天数缓存键');
   const trashSrc = fs.readFileSync('src/static/js/trash.js', 'utf8');
   if (!trashSrc.includes('_trashReadonlyGuard()')) throw new Error('回收站写操作缺查阅守卫');
@@ -667,7 +667,7 @@ check('T451 自绘控件：两处原生 select 已退役且接线正确（静态
   if (!backupSrc.includes('const mode = _importModeGet();')) throw new Error('importData 未读分段胶囊状态');
   if (backupSrc.includes("getElementById('importModeSelect')")) throw new Error('importData 仍在读退役的 select');
   // 样式：共用件落 styles.css，且不许再有「按原生 select 调」的回收站规则
-  const cssSrc = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const cssSrc = readCss('src/static/css/styles.css');
   for (const frag of ['.pm-select-menu', '.pm-select-item.active', '.pm-seg-btn.active', '.data-import-mode-hint']) {
     if (!cssSrc.includes(frag)) throw new Error('styles.css 缺共用控件样式：' + frag);
   }
@@ -705,7 +705,7 @@ check('回收站：已删账号小节（行渲染/stone 消毒/查阅态只展�
   const trashSrc = fs.readFileSync('src/static/js/trash.js', 'utf8');
   if (!trashSrc.includes("'/api/trash/accounts/' + encodeURIComponent(stone) + '/restore'")) throw new Error('恢复端点必须 encodeURIComponent');
   if (!trashSrc.includes('trash-section-title')) throw new Error('缺已删账号小节标题渲染');
-  if (!fs.readFileSync('src/static/css/styles.css', 'utf8').includes('.trash-section-title')) throw new Error('缺小节标题样式');
+  if (!readCss('src/static/css/styles.css').includes('.trash-section-title')) throw new Error('缺小节标题样式');
   // 自删账号的卸载冲刷跳过（真机抓出：reload 的 sendBeacon 信封还带已删账号 id，
   // 会把账号在空目录上复活）——前端主动掐断 + 服务端 ensure 墓碑闸门双保险
   if (!acc.includes('__phyAccountJustDeleted = true')) throw new Error('删当前账号必须先立卸载冲刷跳过标志');

@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 7598–7706 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== 演示前第一批：T45/T49/T52/T60/T70（2026-10-01）=====
@@ -22,8 +22,8 @@ export function run() {
   const contSrc = readContinentSrc();
   const modelsSrc = fs.readFileSync('src/static/js/models.js', 'utf8');
   const idxHtml = fs.readFileSync('src/static/index.html', 'utf8');
-  const stylesCss = fs.readFileSync('src/static/css/styles.css', 'utf8');
-  const panelsCss = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const stylesCss = readCss('src/static/css/styles.css');
+  const panelsCss = readCss('src/static/css/styles-panels.css');
 
   qcheck('T45：resize 不再静默关浮动面板，面板按触发按钮重定位', () => {
     if (uiSrc.includes('Close floating panels on resize to avoid mispositioning')) throw new Error('旧的「resize 一律关面板」还在');
@@ -85,8 +85,8 @@ export function run() {
       addFailed(); console.error('❌', name, '->', (e && e.message) || e);
     }
   };
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
+  const giSrc = readJs('src/static/js/graph-interact.js');
   const gwSrc = fs.readFileSync('src/static/js/graph-events.js', 'utf8');
 
   qcheck('T69：KaTeX 可视性分档（屏外不铺公式进视口补铺）＋折叠跳内容子树', () => {

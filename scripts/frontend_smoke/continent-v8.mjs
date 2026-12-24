@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 5663–6626 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export function run() {
 // ===== v8.1 有机抖动层：几何断言同步跑，不 await、不碰共享会话键 =====
@@ -204,7 +204,7 @@ check('graph-continent: v8.1 有机抖动层（确定性 / 不重叠 / 岛在板
     if (!renderSrc.includes(frag)) throw new Error('渲染层未接抖动：' + frag);
   });
   // 质感层：噪点 + 渐变 + 投影 + 转角变量，深浅两套都要有
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   ['.continent-grain', 'linear-gradient(180deg', 'rotate(var(--jr',
    '[data-theme="light"] .continent-cluster', '[data-theme="light"] .continent-node',
    '[data-theme="light"] .continent-region', '.continent-tool.is-on'].forEach(sel => {
@@ -656,7 +656,7 @@ check('graph-continent: v8.4 海岸线（确定性 / 网格态归零 / 令牌化
       || /_continentCoast\(rect\.sessionId, 'island'\)/.test(src) !== true) {
     throw new Error('海岸线没按 regionKey / sessionId 分别接进海域板与岛牌');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   const need = ['var(--r-coast, var(--r-xl))', 'var(--r-coast, var(--r-lg))'];
   for (const sel of ['.continent-cluster {', '.continent-region {']) {
     const i = css.indexOf(sel);
@@ -735,7 +735,7 @@ check('graph-continent: v8.9 岛色微差（确定性 / 网格态不设变量 / 
   if (bad.length) throw new Error(bad.slice(0, 6).join('\n    ') + '（共 ' + bad.length + ' 处）');
 
   // 静态契约：微差 calc 深浅两主题都在；岛色经 CSS 变量继承流进 SVG 地皮。
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   for (const frag of ['calc(var(--region-h, 225) + var(--tn-h, 0))', 'calc(var(--region-h, 30) + var(--tn-h, 0))']) {
     if (!css.includes(frag)) throw new Error('岛色微差没进两套主题：' + frag);
   }
@@ -831,7 +831,7 @@ check('graph-continent: v8.10 真海岸线（确定性 / 网格态 null / 幅度
   if (!/_continentCoastPath\(rect, 'island', otherIslands\)/.test(src)) throw new Error('岛牌没接岸线（或没传邻岛限位）');
   if (!/!rect\.stamp && _continentCoastPath\(rect, 'region', islandsOfRegion\)/.test(src)) throw new Error('海域岸线没跳过印章态（或没传岛限位）');
   if ((src.match(/_continentGroundSvg\(/g) || []).length < 3) throw new Error('SVG 地皮构建器没接上（定义+两处调用）');
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   for (const frag of ['.continent-cluster.is-coast', '.continent-region.is-coast',
     '.continent-region.is-gray.is-coast', '.continent-ground', 'drop-shadow',
     '--coast-band: hsla(var(--fill-h)', '--coast-line: hsla(var(--fill-h)',
@@ -854,7 +854,7 @@ check('graph-continent: v8.10 真海岸线（确定性 / 网格态 null / 幅度
 // 除基类、is-coast 收口、故意的状态规则（hover/搜索命中/印章/收起/聚焦）外，任何选中
 // 底盘的规则都不许再直接写矩形外观属性 —— 加了就当场红，不必等真机目检。
 check('graph-continent: v8.12 大陆底盘矩形外观只许「基类 + is-coast 收口」写（档位/主题只喂变量）', () => {
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = readCss('src/static/css/styles-panels.css').replace(/\/\*[\s\S]*?\*\//g, '');
   // 底盘类：后面不许跟词字符或连字符（否则 .continent-cluster-head 这类子元素会误入）
   const PLATE = /\.continent-(?:region|cluster)(?![\w-])/;
   const RECT = /(?:^|;)\s*(background|background-color|background-image|border|border-color|border-top-color|border-right-color|border-bottom-color|border-left-color|box-shadow|border-radius)\s*:/;
@@ -952,7 +952,7 @@ check('graph-continent: v8.11 远景短名（纯函数封顶 / 空名兜底 / �
   if (src.indexOf('CONTINENT_HORIZON_NAME_CHAR_W') < 0 || src.indexOf('horizonCap') < 0) {
     throw new Error('远景名宽预算没接进渲染');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   for (const frag of ['.continent-cluster-title-short { display: none; }',
     '.continent-world.lod-horizon .continent-cluster-title-full { display: none; }',
     '.continent-world.lod-horizon .continent-cluster-title-short { display: block; }',

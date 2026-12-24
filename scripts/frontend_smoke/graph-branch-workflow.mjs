@@ -14,7 +14,7 @@
 // _seed() 重置了图，恢复后读到空夹具假红）。async 用例现有三条：T361/T362 合串、
 // 追问自动选路五段合串（2026-11-03）、T432/T433 判断窗口两回归（2026-11-05）。
 import fs from 'node:fs';
-import { check, drain, sandbox, vm, storageData, restoreWindowStub } from './_runner.mjs';
+import { check, drain, sandbox, vm, storageData, restoreWindowStub, readJs } from './_runner.mjs';
 
 function _emptyState() {
   return { collapsed: {}, hidden: {}, positions: {}, pinned: {}, sizes: {}, pan: { x: 80, y: 80 }, zoom: 0.9,
@@ -440,7 +440,7 @@ export async function run() {
       // 516（2026-11-21）：渲染面不得再有内联事件 JS 串（此前导入 id 直插 onclick 可执行）
       if (/on(click|input|change)=/.test(htmlFull)) throw new Error('空白卡渲染面残留内联事件（516：应 data-act + 委托总线）');
       if (!htmlFull.includes('graph-node-fs-toggle')) throw new Error('空白卡有内容却缺全屏按钮');
-      const giSrc = _read('graph-interact.js');
+      const giSrc = readJs('graph-interact.js');
       if (!giSrc.includes('留空＝按卡上要求重新生成')) throw new Error('空白卡反馈面板占位没写「留空＝按卡上要求重跑」');
       const entrySrc = _read('graph-workflow-entry.js');
       const runBody = _body(entrySrc, 'runAllWorkflowNodes');
@@ -503,7 +503,7 @@ export async function run() {
       if (!exit || exit.indexOf('startSocraticWorkflow') < 0) throw new Error('提示/讲解没走工作流链路');
       const submit = _body(branch, 'submitBranchModal');
       if (!submit || submit.indexOf('startQuestionWorkflow') < 0) throw new Error('分支弹窗没走工作流链路');
-      const quick = _body(_read('render.js'), '_submitBranchQuickButton');
+      const quick = _body(readJs('render.js'), '_submitBranchQuickButton');
       if (!quick || quick.indexOf('startQuestionWorkflow') < 0) throw new Error('方向钮没走工作流链路');
       const gen = _body(_read('graph-workflow-generate.js'), '_generateCustomNode');
       // 484：派生追问随结算块搬进共享结算 _finishCustomNodeGeneration，跟着挪断言
@@ -511,7 +511,7 @@ export async function run() {
       if (!gen || gen.indexOf('socraticMeta') < 0 || !settleFn || settleFn.indexOf('_materializeSocraticFollowup') < 0) {
         throw new Error('苏格拉底反馈节点的生成口径没接上（socraticMeta / 派生追问，484 起派生在共享结算里）');
       }
-      const renderNode = _body(_read('graph-render.js'), '_renderCustomNodeContentHtml');
+      const renderNode = _body(readJs('graph-render.js'), '_renderCustomNodeContentHtml');
       if (!renderNode || renderNode.indexOf('_graphStripSuggestedFollowups') < 0) {
         throw new Error('苏格拉底反馈卡没剥建议追问（会与派生节点重复渲染）');
       }
@@ -519,16 +519,16 @@ export async function run() {
     });
 
     check('T335 退役钉死：「没看懂」入口/confused 分支/配方槽位全拆（源码级，2026-10-17）', () => {
-      const renderSrc = _read('render.js');
+      const renderSrc = readJs('render.js');
       if (renderSrc.includes('dontUnderstandModule') || renderSrc.includes('dontUnderstandViz')) {
         throw new Error('render.js 还留着「没看懂」入口函数');
       }
       if (renderSrc.includes('viz-dontget')) throw new Error('viz 工具栏还挂着「没看懂」按钮');
       const mp = _body(renderSrc, '_modulePrompt');
       if (mp && /['"]confused['"]/.test(mp)) throw new Error('_modulePrompt 还留着 confused 提示词槽');
-      const act = _body(_read('graph-interact.js'), 'graphModuleAction');
+      const act = _body(readJs('graph-interact.js'), 'graphModuleAction');
       if (act && /['"]confused['"]/.test(act)) throw new Error('graphModuleAction 还收 confused action');
-      const gr = _read('graph-render.js');
+      const gr = readJs('graph-render.js');
       if (/label === '没看懂'/.test(gr)) throw new Error('端口 branchType 三元还有「没看懂」臂');
       const prefill = _body(gr, '_draftPrefill');
       if (prefill && /['"]confused['"]/.test(prefill)) {

@@ -9,7 +9,7 @@
 // 实测 3.8s 拆 10 次；窗外挂/摘走滞回带 >2.2 挂 / <2.0 摘；手势结束定时器回灌复原）。
 // 行为两面：滞回带两界＋手势窗强制挂（tick 门槛/过期回落）；静态契约：三常量＋events 侧
 // deadline 刷新与复原定时器接线。
-import { check, drain, sandbox, vm, fs } from './_runner.mjs';
+import { readCss, check, drain, sandbox, vm, fs, readJs } from './_runner.mjs';
 
 export async function run() {
 check('509: _syncGraphHeavyClasses——60 挂 heavy-nodes、59 不挂、与 heavy-zoom 互不干扰、删节点回落', () => {
@@ -171,7 +171,7 @@ check('509: _applyGraphTransform 接线——state.zoom 与节点数共同驱动
 });
 
 check('509: 静态契约——阈值常量/两处接线/降级块三条特效/candy 悬停阴影源序/查看器载入在位', () => {
-  const src = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const src = readJs('src/static/js/graph-render.js');
   if (!/const GRAPH_HEAVY_NODES_THRESHOLD = 60;/.test(src)) throw new Error('阈值常量缺失或被改值');
   if (!/const GRAPH_HEAVY_ZOOM_RELEASE = 2\.0;/.test(src)) throw new Error('滞回释放线常量缺失或被改值');
   if (!/const GRAPH_ZOOM_GESTURE_IDLE_MS = 180;/.test(src)) throw new Error('手势静默窗常量缺失或被改值');
@@ -191,7 +191,7 @@ check('509: 静态契约——阈值常量/两处接线/降级块三条特效/ca
   if (!events.includes('_syncGraphHeavyClasses(_graphState().zoom);')) {
     throw new Error('复原定时器未回灌 _syncGraphHeavyClasses（手势结束特效不复原）');
   }
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   const i = css.indexOf('.graph-canvas.graph-heavy-nodes .graph-node {');
   if (i < 0) throw new Error('降级块缺失');
   const block = css.slice(i, css.indexOf('}', i));

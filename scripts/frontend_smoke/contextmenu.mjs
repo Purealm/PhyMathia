@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 1025–1598 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== 右键菜单（graph-contextmenu.js，P1）静态/沙箱回归 =====
@@ -456,7 +456,7 @@ check('graph-contextmenu: 联系线菜单接线静态断言（data-edge-key 定�
   if (!code.includes('_graphContextItemsForLink')) throw new Error('打包产物缺 _graphContextItemsForLink');
   // M1 双击检测按按键细化：graph-custom.js 的 document 捕获 pointerdown 入口必须先按
   // button 过滤，才轮到手柄拖拽与 450ms 双击检测（右键按压不计入，快速右双击不再误开弹窗）
-  const gc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const gc = readJs('src/static/js/graph-custom.js');
   const pd = gc.indexOf("document.addEventListener('pointerdown'");
   if (pd < 0) throw new Error('graph-custom.js document 捕获 pointerdown 未找到');
   const head = gc.slice(pd, pd + 800);
@@ -553,7 +553,7 @@ check('graph-contextmenu: M2 语义补强接线（新增项 / 高亮 / 导出锚
     throw new Error('锚点模式未清除 CSS 的 right/bottom 定位');
   }
   // 高亮样式落位 + 打包产物符号
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.graph-node.graph-ctx-target')) throw new Error('styles-panels.css 缺 .graph-ctx-target');
   for (const sym of ['_graphCtxMultiSelection', '_graphContextItemsForMultiNodes', '_graphCtxHistoryUsable', '_graphCtxMarkTarget', '_graphCtxUnmarkTarget',
                      'graphCopySelectedNodes', 'graphPasteNodeClipboard', '_graphClipCount', '_graphClipLoad', '_graphClipSave']) {

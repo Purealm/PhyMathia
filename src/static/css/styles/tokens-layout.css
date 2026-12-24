@@ -1,0 +1,1710 @@
+    /* ====== @property 注册：让 CSS 变量可被动画化 ====== */
+    @property --bg-dark { syntax: '<color>'; inherits: true; initial-value: rgba(10, 14, 30, 0.82); }
+    @property --bg-panel { syntax: '<color>'; inherits: true; initial-value: #0f142d; }
+    @property --border { syntax: '<color>'; inherits: true; initial-value: rgba(100, 130, 200, 0.25); }
+    @property --text-primary { syntax: '<color>'; inherits: true; initial-value: #f0f4f8; }
+    @property --text-secondary { syntax: '<color>'; inherits: true; initial-value: #a0b0d0; }
+    @property --accent { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --accent-hover { syntax: '<color>'; inherits: true; initial-value: #6cb3ff; }
+    @property --user-avatar-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.2); }
+    @property --progress-bar-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.1); }
+    @property --btn-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.15); }
+    @property --btn-hover-border { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.3); }
+    @property --btn-active-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.12); }
+    @property --btn-active-border { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.3); }
+    @property --btn-active-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.25); }
+    @property --theme-btn-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.15); }
+    @property --theme-btn-hover-border { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.3); }
+    @property --theme-btn-hover-color { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --overlay-bg { syntax: '<color>'; inherits: true; initial-value: rgba(5, 8, 25, 0.55); }
+    @property --input-bg { syntax: '<color>'; inherits: true; initial-value: rgba(10, 15, 35, 0.78); }
+    @property --btn-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.08); }
+    @property --btn-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.15); }
+    @property --hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.08); }
+    @property --hover-bg2 { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.12); }
+    @property --socratic-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --socratic-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.15); }
+    @property --mermaid-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --mermaid-node-fill { syntax: '<color>'; inherits: true; initial-value: #0c2d3e; }
+    @property --mermaid-node-stroke { syntax: '<color>'; inherits: true; initial-value: #0891b2; }
+    @property --mermaid-node-text { syntax: '<color>'; inherits: true; initial-value: #a5f3fc; }
+    @property --mermaid-line-color { syntax: '<color>'; inherits: true; initial-value: #22d3ee; }
+    @property --mermaid-edge-text { syntax: '<color>'; inherits: true; initial-value: #a5f3fc; }
+    @property --sidebar-hover { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --tip-color { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.3); }
+    /* 滚动条滑块色：inherits: false 是性能关键。`* { --scroll-thumb: ... }` + `*:hover`
+       会碰到页面上每个元素，继承型自定义属性每次改动都要让整棵子树重算样式——
+       画布节点一多就是实打实的掉帧。声明为不继承后，改动只落在元素自己身上；
+       滚动条是元素自己的伪元素，读到的也正是它自己那份值（悬停的就是可滚容器本身）。 */
+    @property --scroll-thumb { syntax: '<color>'; inherits: false; initial-value: transparent; }
+    /* 知识面板等扩展变量 */
+    @property --kp-header-color { syntax: '<color>'; inherits: true; initial-value: #e8edf5; }
+    @property --kp-close-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --kp-close-color { syntax: '<color>'; inherits: true; initial-value: #94a3b8; }
+    @property --kp-close-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.12); }
+    @property --kp-close-hover-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --kp-stat-card-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.04); }
+    @property --kp-stat-card-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --kp-stat-num-color { syntax: '<color>'; inherits: true; initial-value: #e8edf5; }
+    @property --kp-stat-label-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --kp-filter-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --kp-filter-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --kp-filter-active-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.15); }
+    @property --kp-filter-active-color { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --kp-search-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --kp-search-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --kp-search-placeholder { syntax: '<color>'; inherits: true; initial-value: #4a5568; }
+    @property --kp-search-focus-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.1); }
+    @property --kp-scrollbar-thumb { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.1); }
+    @property --kp-date-label-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --kp-date-label-gradient-from { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --kp-date-label-gradient-to { syntax: '<color>'; inherits: true; initial-value: #8b5cf6; }
+    @property --kp-card-bg { syntax: '<color>'; inherits: true; initial-value: rgba(20,24,40,0.6); }
+    @property --kp-card-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.05); }
+    @property --kp-card-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(30,36,58,0.8); }
+    @property --kp-card-hover-border { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.3); }
+    @property --kp-card-title-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --kp-card-meta-color { syntax: '<color>'; inherits: true; initial-value: #5a6a85; }
+    @property --kp-card-summary-color { syntax: '<color>'; inherits: true; initial-value: #94a3b8; }
+    @property --kp-tag-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.05); }
+    @property --kp-tag-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --kp-detail-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --kp-formula-bg { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0.2); }
+    @property --kp-formula-color { syntax: '<color>'; inherits: true; initial-value: #c8d6e5; }
+    @property --kp-btn-danger-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --kp-btn-danger-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.08); }
+    @property --kp-btn-danger-hover-color { syntax: '<color>'; inherits: true; initial-value: #ff6b6b; }
+    @property --kp-btn-danger-hover-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,107,107,0.3); }
+    @property --kp-empty-color { syntax: '<color>'; inherits: true; initial-value: #4a5568; }
+    @property --kp-extracting-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --kp-extracting-color { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --modal-bg { syntax: '<color>'; inherits: true; initial-value: rgba(15,18,30,0.95); }
+    @property --modal-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.08); }
+    @property --modal-title-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --modal-label-color { syntax: '<color>'; inherits: true; initial-value: #7a8ba8; }
+    @property --modal-field-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --modal-field-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --bm-btn-cancel-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.06); }
+    @property --bm-btn-cancel-color { syntax: '<color>'; inherits: true; initial-value: #94a3b8; }
+    @property --bm-btn-cancel-hover-color { syntax: '<color>'; inherits: true; initial-value: #e2e8f0; }
+    @property --bm-btn-cancel-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.12); }
+    @property --bm-btn-save-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --bm-btn-save-color { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --bm-btn-save-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.25); }
+    @property --bm-btn-replace-bg { syntax: '<color>'; inherits: true; initial-value: rgba(245,158,11,0.3); }
+    @property --bm-btn-replace-color { syntax: '<color>'; inherits: true; initial-value: #fff; }
+    @property --bm-btn-replace-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(245,158,11,0.5); }
+    @property --kp-panel-bg { syntax: '<color>'; inherits: true; initial-value: rgba(10,12,22,0.85); }
+    @property --kp-panel-border { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --kp-panel-shadow { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0); }
+    @property --onboarding-backdrop { syntax: '<color>'; inherits: true; initial-value: rgba(5, 8, 25, 0.82); }
+    @property --onboarding-spotlight { syntax: '<color>'; inherits: true; initial-value: rgba(5, 8, 25, 0.82); }
+    @property --session-rename-bg { syntax: '<color>'; inherits: true; initial-value: #1a1d2e; }
+    @property --session-rename-color { syntax: '<color>'; inherits: true; initial-value: #e0e0e0; }
+    @property --icon-picker-bg { syntax: '<color>'; inherits: true; initial-value: #1e2138; }
+    @property --icon-picker-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.15); }
+    @property --icon-picker-shadow { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0.5); }
+    @property --select-option-bg { syntax: '<color>'; inherits: true; initial-value: #1a1f3a; }
+    @property --select-option-color { syntax: '<color>'; inherits: true; initial-value: #f0f4f8; }
+    @property --katex-color { syntax: '<color>'; inherits: true; initial-value: #f0f4f8; }
+    @property --viz-card-bg { syntax: '<color>'; inherits: true; initial-value: #0f142d; }
+    @property --viz-card-border { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0.1); }
+    @property --viz-card-shadow { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0); }
+    @property --viz-card-hover-border { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --viz-toolbar-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --viz-toolbar-border { syntax: '<color>'; inherits: true; initial-value: rgba(100,130,200,0.25); }
+    @property --viz-btn-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --viz-btn-border { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.3); }
+    @property --viz-btn-color { syntax: '<color>'; inherits: true; initial-value: #a0b0d0; }
+    @property --viz-overlay-bg { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0.85); }
+    @property --viz-bar-bg { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0.4); }
+    @property --viz-bar-border { syntax: '<color>'; inherits: true; initial-value: rgba(0,0,0,0); }
+    @property --viz-title-color { syntax: '<color>'; inherits: true; initial-value: #fff; }
+    @property --viz-close-bg { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.12); }
+    @property --viz-close-border { syntax: '<color>'; inherits: true; initial-value: rgba(255,255,255,0.2); }
+    @property --viz-close-color { syntax: '<color>'; inherits: true; initial-value: #fff; }
+    @property --kp-btn-primary-color { syntax: '<color>'; inherits: true; initial-value: #fff; }
+    @property --kp-btn-primary-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.12); }
+    @property --kp-btn-primary-hover-bg { syntax: '<color>'; inherits: true; initial-value: rgba(74,158,255,0.25); }
+    @property --kp-panel-decoration-from { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+    @property --kp-panel-decoration-to { syntax: '<color>'; inherits: true; initial-value: #8b5cf6; }
+    @property --kp-card-light-border { syntax: '<color>'; inherits: true; initial-value: rgba(99,102,241,0.08); }
+    /* 图编辑 harness（AI 网络助手）主题变量 */
+    @property --harness-msg-bg { syntax: '<color>'; inherits: true; initial-value: rgba(15, 23, 42, 0.65); }
+    @property --harness-msg-user-bg { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, 0.10); }
+    @property --harness-msg-user-border { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, 0.35); }
+    @property --harness-op-bg { syntax: '<color>'; inherits: true; initial-value: rgba(15, 23, 42, 0.45); }
+    @property --harness-summary-bg { syntax: '<color>'; inherits: true; initial-value: rgba(148, 163, 184, 0.08); }
+    @property --harness-overlay-bg { syntax: '<color>'; inherits: true; initial-value: rgba(2, 8, 23, 0.58); }
+    @property --harness-preview-node-bg { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, 0.08); }
+    @property --harness-preview-node-border { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, 0.72); }
+    @property --harness-preview-eval-bg { syntax: '<color>'; inherits: true; initial-value: rgba(251, 191, 36, 0.07); }
+    @property --harness-preview-eval-border { syntax: '<color>'; inherits: true; initial-value: rgba(251, 191, 36, 0.72); }
+    @property --harness-preview-edge { syntax: '<color>'; inherits: true; initial-value: rgba(56, 189, 248, 0.75); }
+    @property --surface-container { syntax: '<color>'; inherits: true; initial-value: rgba(255, 255, 255, 0.06); }
+    /* 注：--kp-card-dot-*-shadow, --kp-card-hover-shadow, --kp-search-focus-shadow, --modal-shadow, --kp-card-shadow, --onboarding-shadow 是完整 box-shadow 字符串，无法注册为 <color> 做过渡，切换时瞬间变化 */
+
+    /* ====== 变量级过渡：只在 :root 上做动画，子元素自动跟随 ====== */
+    :root {
+      --bg-dark: rgba(10, 14, 30, 0.82);
+      --bg-panel: #0f142d;
+      --border: rgba(100, 130, 200, 0.25);
+      --text-primary: #f0f4f8;
+      --text-secondary: #a0b0d0;
+      --accent: #4a9eff;
+      --accent-hover: #6cb3ff;
+      /* ====== 双域区块主题色（物理琥珀/数学蓝/图谱青蓝/延伸紫） ====== */
+      --domain-physics: #f59e0b;
+      --domain-math: #3b82f6;
+      --domain-graph: #0891b2;
+      --user-avatar-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+      --progress-bar-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+      --progress-bar-fill: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff), var(--accent));
+      --btn-hover-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --btn-hover-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --btn-active-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --btn-active-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --btn-active-hover-bg: color-mix(in srgb, var(--accent) 25%, transparent);
+      --theme-btn-hover-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --theme-btn-hover-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --theme-btn-hover-color: var(--accent);
+      --overlay-bg: rgba(5, 8, 25, 0.55);
+      --input-bg: var(--field-bg-strong);   /* 独立输入框（画布搜索/新建画布）走同一支 */
+      --btn-bg: rgba(255,255,255,0.08);
+      --btn-border: rgba(255,255,255,0.15);
+      --hover-bg: rgba(255,255,255,0.08);
+      --hover-bg2: rgba(255,255,255,0.12);
+      --socratic-bg: rgba(255,255,255,0.06);
+      --socratic-border: rgba(255,255,255,0.15);
+      --mermaid-bg: rgba(255,255,255,0.06);
+      --mermaid-node-fill: color-mix(in srgb, var(--accent) 22%, #0a1220);
+      --mermaid-node-stroke: var(--accent);
+      --mermaid-node-text: color-mix(in srgb, var(--accent) 30%, #fff);
+      --mermaid-line-color: var(--accent);
+      --mermaid-edge-text: color-mix(in srgb, var(--accent) 30%, #fff);
+      /* ====== Mermaid 图主题变量（T166：config.js getMermaidConfig 读这些令牌，JS 零 hex）======
+         深色一套 / 浅色一套（见 [data-theme="light"] 覆盖），命名按 Mermaid themeVariables 的用途。 */
+      --mm-bg: #0c2d3e;        /* primaryColor / mainBkg / edgeLabelBackground */
+      --mm-ink: #a5f3fc;       /* primaryTextColor / titleColor */
+      --mm-border: #0891b2;    /* primaryBorderColor / nodeBorder / clusterBorder */
+      --mm-line: #22d3ee;      /* lineColor */
+      --mm-secondary: #0f3649;
+      --mm-tertiary: #0a2533;  /* tertiaryColor / clusterBkg */
+      /* ====== 壁纸飘浮符号配色（T166：config.js WALLPAPER_SETS 只引用令牌名）======
+         「<套>-<主题档>」两维：night-dark＝星夜套在深色主题下的符号（-ink 是符号色、-glow 光晕）。
+         值固定，与套绑定；切主题只是换成另一组引用。 */
+      --sym-night-dark-ink: rgba(140,180,255,1);
+      --sym-night-dark-glow: rgba(100,150,255,0.3);
+      --sym-night-light-ink: rgba(160,120,70,1);
+      --sym-night-light-glow: rgba(180,140,80,0.2);
+      --sym-paper-dark-ink: rgba(175,192,214,1);
+      --sym-paper-dark-glow: rgba(120,148,188,0.22);
+      --sym-paper-light-ink: rgba(96,86,66,1);
+      --sym-paper-light-glow: rgba(122,106,76,0.16);
+      --sym-mountain-dark-ink: rgba(162,196,200,1);
+      --sym-mountain-dark-glow: rgba(96,142,152,0.25);
+      --sym-mountain-light-ink: rgba(78,98,95,1);
+      --sym-mountain-light-glow: rgba(102,128,120,0.18);
+      --sym-neon-dark-ink: rgba(176,138,250,1);
+      --sym-neon-dark-glow: rgba(153,69,234,0.3);
+      --sym-neon-light-ink: rgba(124,90,160,1);
+      --sym-neon-light-glow: rgba(153,69,234,0.16);
+      --sym-candy-dark-ink: rgba(249,168,212,1);
+      --sym-candy-dark-glow: rgba(244,114,182,0.26);
+      --sym-candy-light-ink: rgba(148,116,128,1);
+      --sym-candy-light-glow: rgba(192,92,134,0.16);
+      /* ====== 内置示例图讲解 iframe 配色（T166）======
+         示例 viz 是 srcdoc 独立文档、不加载本 CSS，ui.js 生成时读这些令牌拼进模板
+         （iframe 里不能用 var()）；固定值、不随主题。 */
+      --demo-viz-text: #e8eefc;
+      --demo-viz-dim: #b9c7dd;
+      --demo-viz-label: #dbe6f6;
+      --demo-viz-line: #38bdf8;
+      --demo-viz-note: #7dd3a7;
+      --demo-viz-axis: rgba(148,163,184,.5);
+      /* ====== Utopia 单文件导出页配色（T166）======
+         导出包内联全部 CSS（含本 :root），包内 var() 直接可用；
+         前两个是「壁纸照片没抓到时的渐变兜底底色」，后两组是导出页专属纱/按钮阴影。 */
+      --utopia-grad-mid: #0d1426;
+      --utopia-grad-end: #0a1020;
+      --utopia-grad-light-from: #eef3fb;
+      --utopia-grad-light-mid: #e6edf8;
+      --utopia-grad-light-to: #eef2fa;
+      --utopia-veil-night: rgba(245,240,232,.2);
+      --utopia-btn-shadow: 0 4px 18px rgba(0,0,0,.28);
+      --sidebar-hover: rgba(255,255,255,0.06);
+      --tip-color: rgba(255,255,255,0.3);
+
+      /* ====== 扩展变量：知识面板等组件 ====== */
+      --kp-header-color: #e8edf5;
+      --kp-close-bg: rgba(255,255,255,0.06);
+      --kp-close-color: #94a3b8;
+      --kp-close-hover-bg: rgba(255,255,255,0.12);
+      --kp-close-hover-color: #e2e8f0;
+      --kp-stat-card-bg: rgba(255,255,255,0.04);
+      --kp-stat-card-border: rgba(255,255,255,0.06);
+      --kp-stat-num-color: #e8edf5;
+      --kp-stat-label-color: #7a8ba8;
+      --kp-filter-bg: rgba(255,255,255,0.06);
+      --kp-filter-color: #7a8ba8;
+      --kp-filter-active-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --kp-filter-active-color: var(--accent);
+      --kp-search-bg: rgba(255,255,255,0.06);
+      --kp-search-color: #e2e8f0;
+      --kp-search-placeholder: #4a5568;
+      --kp-search-focus-bg: rgba(255,255,255,0.1);
+      --kp-scrollbar-thumb: rgba(255,255,255,0.1);
+      --kp-date-label-color: #7a8ba8;
+      --kp-date-label-gradient-from: var(--accent);
+      --kp-date-label-gradient-to: color-mix(in srgb, var(--accent) 45%, #fff);
+      --kp-card-bg: rgba(20,24,40,0.6);
+      --kp-card-border: rgba(255,255,255,0.05);
+      --kp-card-hover-bg: rgba(30,36,58,0.8);
+      --kp-card-hover-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --kp-card-title-color: #e2e8f0;
+      --kp-card-meta-color: #5a6a85;
+      --kp-card-summary-color: #94a3b8;
+      --kp-tag-bg: rgba(255,255,255,0.05);
+      --kp-tag-color: #7a8ba8;
+      --kp-detail-border: rgba(255,255,255,0.06);
+      --kp-formula-bg: rgba(0,0,0,0.2);
+      --kp-formula-color: #c8d6e5;
+      --kp-btn-danger-color: #7a8ba8;
+      --kp-btn-danger-border: rgba(255,255,255,0.08);
+      --kp-btn-danger-hover-color: #ff6b6b;
+      --kp-btn-danger-hover-border: rgba(255,107,107,0.3);
+      --kp-empty-color: #4a5568;
+      --kp-extracting-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --kp-extracting-color: var(--accent);
+      --modal-bg: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+      --modal-border: rgba(255,255,255,0.08);
+      --modal-title-color: #e2e8f0;
+      --modal-label-color: #7a8ba8;
+      --modal-field-bg: rgba(255,255,255,0.06);
+      --modal-field-color: #e2e8f0;
+      --bm-btn-cancel-bg: rgba(255,255,255,0.06);
+      --bm-btn-cancel-color: #94a3b8;
+      --bm-btn-cancel-hover-color: #e2e8f0;
+      --bm-btn-cancel-hover-bg: rgba(255,255,255,0.12);
+      --bm-btn-save-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --bm-btn-save-color: var(--accent);
+      --bm-btn-save-hover-bg: color-mix(in srgb, var(--accent) 25%, transparent);
+      --bm-btn-replace-bg: rgba(245,158,11,0.3);
+      --bm-btn-replace-color: #fff;
+      --bm-btn-replace-hover-bg: rgba(245,158,11,0.5);
+      --kp-panel-bg: rgba(10,12,22,0.85);
+      --kp-panel-border: color-mix(in srgb, var(--accent) 12%, transparent);
+      --kp-panel-shadow: rgba(0,0,0,0);
+      /* 引导遮罩两层：backdrop 是常驻底纱（欢迎页也盖），spotlight 是聚光灯切口的
+         外部遮罩（.onboarding-spotlight 的 9999px box-shadow 画的，只有聚光灯步才在）。
+         两层叠加＝「切口外更暗、切口里最亮」，目标才真的被点亮；旧值 0.1/0 等于没遮，
+         卡片和壁纸亮度拉不开（2026-10-24 视觉重做） */
+      --onboarding-backdrop: rgba(5, 8, 25, 0.28);
+      --onboarding-spotlight: rgba(3, 7, 18, 0.5);
+      --session-rename-bg: var(--bg-panel);
+      --session-rename-color: #e0e0e0;
+      --icon-picker-bg: var(--bg-panel);
+      --icon-picker-border: rgba(255,255,255,0.15);
+      --icon-picker-shadow: rgba(0,0,0,0.5);
+      --select-option-bg: var(--bg-panel);
+      --select-option-color: #f0f4f8;
+      --katex-color: #f0f4f8;
+      --viz-card-bg: var(--bg-panel);
+      --viz-card-border: rgba(0,0,0,0.1);
+      --viz-card-shadow: rgba(0,0,0,0);
+      --viz-card-hover-border: var(--accent);
+      --viz-toolbar-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --viz-toolbar-border: rgba(100,130,200,0.25);
+      --viz-btn-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --viz-btn-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --viz-btn-color: #a0b0d0;
+      --viz-overlay-bg: rgba(0,0,0,0.85);
+      --viz-bar-bg: rgba(0,0,0,0.4);
+      --viz-bar-border: rgba(0,0,0,0);
+      --viz-title-color: #fff;
+      --viz-close-bg: rgba(255,255,255,0.12);
+      --viz-close-border: rgba(255,255,255,0.2);
+      --viz-close-color: #fff;
+      --kp-card-dot-physics-shadow: 0 0 8px rgba(74,158,255,0.4);
+      --kp-card-dot-math-shadow: 0 0 8px rgba(0,229,160,0.4);
+      --kp-card-dot-other-shadow: 0 0 8px rgba(139,92,246,0.4);
+      --kp-btn-primary-bg: var(--btn-active-bg);
+      --kp-btn-primary-color: #fff;
+      --kp-btn-primary-hover-bg: var(--btn-active-hover-bg);
+      --kp-card-hover-shadow: 0 4px 20px rgba(0,0,0,0.3);
+      --kp-search-focus-shadow: 0 0 0 2px var(--btn-active-border);
+      --modal-shadow: 0 8px 32px rgba(0,0,0,0);
+      --kp-card-shadow: none;
+      --kp-panel-decoration-from: var(--accent);
+      --kp-panel-decoration-to: color-mix(in srgb, var(--accent) 45%, #fff);
+      --kp-card-light-border: color-mix(in srgb, var(--accent) 8%, transparent);
+      --onboarding-shadow: 0 12px 48px rgba(0,0,0,0.4);
+      /* ====== 图编辑 harness（AI 网络助手）主题变量（深色） ====== */
+      /* ====== 通用面板/表面变量（修复历史缺失令牌） ====== */
+      --bg-secondary: var(--bg-dark);
+      --panel-bg: var(--bg-panel);
+      --surface-container: var(--surface-1);   /* 与 --surface-1 同源，别各写各的 */
+      --sidebar-bg: #1a1d2e;
+      --border-color: var(--border);
+      --kp-accent: var(--accent);
+      --port-color: var(--accent);
+      --node-color: var(--accent);
+      --group-color: #38bdf8;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      /* 字族两档（2026-11-12 主题分层）：--font-ui 是正文字族（永远系统黑体，
+         可读性优先）；--font-display 只给标题类，默认＝UI 字族故零差异，只有显式
+         覆盖它的风格家族才变（素纸＝宋体）。 */
+      --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --font-serif: "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", SimSun, "STSong", serif;
+      --font-display: var(--font-ui);
+      --harness-msg-bg: rgba(15, 23, 42, 0.65);
+      --harness-msg-user-bg: rgba(56, 189, 248, 0.10);
+      --harness-msg-user-border: rgba(56, 189, 248, 0.35);
+      --harness-op-bg: rgba(15, 23, 42, 0.45);
+      --harness-summary-bg: rgba(148, 163, 184, 0.08);
+      --harness-overlay-bg: rgba(2, 8, 23, 0.58);
+      --harness-preview-node-bg: rgba(56, 189, 248, 0.08);
+      --harness-preview-node-border: rgba(56, 189, 248, 0.72);
+      --harness-preview-eval-bg: rgba(251, 191, 36, 0.07);
+      --harness-preview-eval-border: rgba(251, 191, 36, 0.72);
+      --harness-preview-edge: rgba(56, 189, 248, 0.75);
+      --harness-pet-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --harness-preview-edge-shadow: rgba(56, 189, 248, 0.35);
+
+      /* ====== 设计尺子（2026-09-17）：圆角 / 字号 / 间距 / 动效 / 层级 / 语义色 ======
+         新控件先取这里的令牌，不要再写裸值；口径与用法见 docs/dev/design-tokens.md。
+         旧组件按阶段逐步迁移，迁移期间两套并存是正常的。 */
+      --r-xs: 4px;      /* 极小件：代码片、滚动条、微标签、菜单指示条 */
+      --r-sm: 6px;      /* 小控件（高 ≤28px）：图标按钮、页签、小图标键 */
+      --r-md: 8px;      /* 常规控件（高 28–40px）：按钮、输入框、下拉、选项 */
+      --r-lg: 12px;     /* 容器：卡片、面板、弹窗、浮层、菜单 */
+      --r-xl: 16px;     /* 大浮层：画布工具栏、引导卡、示例讲解 */
+      --r-2xl: 24px;    /* 通体大圆角：接缝拉直后独占收口的底角（任务面板停靠态） */
+      --r-pill: 999px;  /* 胶囊：进度条、筛选项、状态徽章 */
+
+      --fs-2xs: 10px;   /* 角标、极小注脚 */
+      --fs-xs: 11px;    /* 次要说明、元信息 */
+      --fs-sm: 12px;    /* 次级正文、按钮小档 */
+      --fs-md: 13px;    /* 正文与控件默认档 */
+      --fs-lg: 14px;    /* 强调正文、按钮大档 */
+      --fs-xl: 16px;    /* 小标题 */
+      --fs-2xl: 20px;   /* 面板标题 */
+
+      --sp-1: 4px;
+      --sp-2: 6px;
+      --sp-3: 8px;
+      --sp-4: 10px;
+      --sp-5: 12px;
+      --sp-6: 16px;
+      --sp-7: 20px;
+
+      --dur-fast: 120ms;   /* 反馈类：hover、按下 */
+      --dur-base: 150ms;   /* 默认：按钮、描边、背景 */
+      --dur-slow: 200ms;   /* 入场/退场、较大区域变化 */
+      --ease-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+      --z-canvas: 1;       /* 画布内容与连线 */
+      --z-toolbar: 30;     /* 画布工具栏、进度胶囊 */
+      --z-panel: 80;       /* 侧栏/知识面板等大面积 chrome */
+      --z-overlay: 300;    /* 遮罩 */
+      --z-modal: 450;      /* 弹窗 */
+      --z-popover: 500;    /* 浮层菜单、提示条 */
+      --z-toast: 1000;     /* 全局提示 */
+
+      /* 高位带（T63 起收编，T166 补齐旧裸值）：必须压过知识面板/右键菜单/引导遮罩一族的浮层。
+         数值即档位，别插值也别再写裸 z-index——新浮层挂到语义最近的现有档上。 */
+      --z-above-toast: 1100;      /* 书签模态遮罩（压 --z-toast 一头） */
+      --z-menu: 3000;             /* 探索网右键菜单 */
+      --z-pet-window: 9700;       /* Φ 桌宠聊天窗口 */
+      --z-pet: 9800;              /* Φ 桌宠本体（压窗口一头） */
+      --z-panel-top: 9998;        /* 高位面板：模型面板/任务面板（压桌宠一头） */
+      --z-toast-top: 9999;        /* 压高位面板一头：模型提示/图标选择器/知识面板撤销条 */
+      --z-guide: 10000;           /* 首次引导遮罩 */
+      --z-float: 10001;           /* 高位浮动面板：画布历史/图体检/模型对话框 */
+      --z-float-top: 10002;       /* 压 --z-float 一头：体检面板、完成通知卡、苏格拉底输入 */
+      --z-guide-top: 10050;       /* 压引导一头：示例引导遮罩/检测返回胶囊 */
+      --z-graph-modal: 12000;     /* 节点配方/关系网络全屏模态遮罩 */
+      --z-graph-modal-top: 12100; /* 模态之上的取色层（必须高于 --z-graph-modal） */
+      --z-max: 99999;             /* 可视化全屏遮罩：本仓最高层 */
+
+      /* 中性色：纯白（T166 收编 77 处散落 #fff/#ffffff；@property 的 initial-value
+         不能用 var()，那几处保留字面量） */
+      --white: #fff;
+
+      /* 强调色「上面」的文字色（2026-11-15 山影月白 accent 引入）：凡「--accent 当底
+         + 文字压在上面」的规则一律用这个，别写死 var(--white)——山影的 accent 是月白
+         #cfdde0，白字压上去等于没有字。默认即白，只有把 accent 做成浅色的家族才改它。 */
+      --on-accent: #fff;
+
+      /* 语义状态色：危险/成功/警告各只有一族，别再新造红绿黄。
+         -fg 用于文字/描边，-bg 用于弱底，-border 用于描边组合 */
+      --danger: #f43f5e;
+      --danger-fg: #ff6b6b;
+      --danger-bg: rgba(244, 63, 94, 0.12);
+      --danger-bg-strong: rgba(244, 63, 94, 0.22);
+      --danger-border: rgba(244, 63, 94, 0.32);
+      --success: #10b981;
+      --success-fg: #34d399;
+      --success-bg: rgba(16, 185, 129, 0.12);
+      --success-border: rgba(16, 185, 129, 0.32);
+      --warn: #f59e0b;
+      --warn-fg: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(245, 158, 11, 0.32);
+
+      /* 统计图表色（T166）：quiz 会话统计折线与多段环图的补色，JS 只引用令牌名。
+         前六段复用 --node-* 色板（见 graph-override.css），这里只补色板外的两支。 */
+      --chart-axis: #7a8ba8;
+      --chart-seg-cyan: #22d3ee;
+      --chart-seg-warm: #fb923c;
+
+      /* 面层级：容器底走 --surface-*，表单字段底走 --field-* */
+      --surface-1: rgba(255, 255, 255, 0.06);
+      --surface-2: rgba(255, 255, 255, 0.08);
+      --field-bg: rgba(10, 15, 35, 0.46);
+      --field-bg-strong: rgba(10, 15, 35, 0.78);
+    }
+    /* ====== 主题切换渐变已整体删除（2026-10-01 用户拍板：渐变＝卡顿源） ======
+       原本 :root 上为 139 个 @property 注册变量挂 0.35s 过渡、背景双层 0.6s 交叉淡入、
+       画布节点/连线另有变量过渡（graph-override.css）、viz iframe 桥注入 * 通配 0.4s 过渡
+       （render.js）——翻转主题时逐帧全文档插值重算是切换卡顿的根源，现已全部删除，
+       颜色即切即稳。文件顶部的 @property 注册保留（惰性注册，零运行时成本，兼作
+       var 兜底初值），别照着它把过渡加回来。 */
+    [data-theme="light"] {
+      --bg-dark: rgba(245, 240, 232, 0.90);
+      --bg-panel: #faf6ee;
+      --border: rgba(160, 145, 120, 0.25);
+      --text-primary: #2a2418;
+      --text-secondary: #5a5040;
+      --accent: #8b6914;
+      --accent-hover: #a07828;
+      /* ====== 双域区块主题色（浅色更明亮，保证对比度） ====== */
+      --domain-physics: #fbbf24;
+      --domain-math: #60a5fa;
+      --domain-graph: #22d3ee;
+      --user-avatar-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --progress-bar-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --progress-bar-fill: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #fff), var(--accent));
+      --btn-hover-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --btn-hover-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --btn-active-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+      --btn-active-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --btn-active-hover-bg: color-mix(in srgb, var(--accent) 25%, transparent);
+      --theme-btn-hover-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+      --theme-btn-hover-border: color-mix(in srgb, var(--accent) 30%, transparent);
+      --theme-btn-hover-color: var(--accent);
+      --overlay-bg: rgba(245, 240, 232, 0.45);
+      --input-bg: rgba(255, 252, 248, 0.78);
+      --btn-bg: rgba(0,0,0,0.05);
+      --btn-border: rgba(0,0,0,0.12);
+      --hover-bg: rgba(0,0,0,0.05);
+      --hover-bg2: rgba(0,0,0,0.08);
+      --socratic-bg: rgba(0,0,0,0.04);
+      --socratic-border: rgba(0,0,0,0.10);
+      --mermaid-bg: rgba(0,0,0,0.04);
+      --mermaid-node-fill: color-mix(in srgb, var(--accent) 8%, #fff);
+      --mermaid-node-stroke: var(--accent);
+      --mermaid-node-text: color-mix(in srgb, var(--accent) 55%, #0f172a);
+      --mermaid-line-color: var(--accent);
+      --mermaid-edge-text: color-mix(in srgb, var(--accent) 55%, #0f172a);
+      /* Mermaid 图主题变量浅色套（T166，与 :root 深色套对应） */
+      --mm-bg: #f0fdfa;
+      --mm-ink: #134e4a;
+      --mm-border: #0891b2;
+      --mm-line: #0891b2;
+      --mm-secondary: #f0fdfa;
+      --mm-tertiary: #ecfdf5;
+      --sidebar-hover: rgba(0,0,0,0.05);
+      --tip-color: rgba(0,0,0,0.35);
+      /* 扩展变量：浅色主题 */
+      --kp-header-color: #1e293b;
+      --kp-close-bg: rgba(0,0,0,0.05);
+      --kp-close-color: #64748b;
+      --kp-close-hover-bg: rgba(0,0,0,0.1);
+      --kp-close-hover-color: #334155;
+      --kp-stat-card-bg: rgba(255,255,255,0.6);
+      --kp-stat-card-border: rgba(99,102,241,0.08);
+      --kp-stat-num-color: #1e293b;
+      --kp-stat-label-color: #94a3b8;
+      --kp-filter-bg: color-mix(in srgb, var(--accent) 8%, transparent);
+      --kp-filter-color: var(--accent);
+      --kp-filter-active-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+      --kp-filter-active-color: var(--accent);
+      --kp-search-bg: rgba(0,0,0,0.04);
+      --kp-search-color: #1e293b;
+      --kp-search-placeholder: #94a3b8;
+      --kp-search-focus-bg: #fff;
+      --kp-scrollbar-thumb: rgba(0,0,0,0.1);
+      --kp-date-label-color: #64748b;
+      --kp-date-label-gradient-from: var(--accent);
+      --kp-date-label-gradient-to: color-mix(in srgb, var(--accent) 45%, #fff);
+      --kp-card-bg: rgba(255,255,255,0.6);
+      --kp-card-border: color-mix(in srgb, var(--accent) 8%, transparent);
+      --kp-card-hover-bg: rgba(255,255,255,0.8);
+      --kp-card-hover-border: color-mix(in srgb, var(--accent) 15%, transparent);
+      --kp-card-title-color: #1e293b;
+      --kp-card-meta-color: #94a3b8;
+      --kp-card-summary-color: #64748b;
+      --kp-tag-bg: color-mix(in srgb, var(--accent) 8%, transparent);
+      --kp-tag-color: var(--accent);
+      --kp-detail-border: rgba(0,0,0,0.06);
+      --kp-formula-bg: color-mix(in srgb, var(--accent) 6%, transparent);
+      --kp-formula-color: #334155;
+      --kp-btn-danger-color: #94a3b8;
+      --kp-btn-danger-border: rgba(0,0,0,0.08);
+      --kp-btn-danger-hover-color: #ef4444;
+      --kp-btn-danger-hover-border: rgba(239,68,68,0.3);
+      --kp-empty-color: #94a3b8;
+      --kp-extracting-bg: color-mix(in srgb, var(--accent) 8%, transparent);
+      --kp-extracting-color: var(--accent);
+      --modal-bg: rgba(255,255,255,0.95);
+      --modal-border: rgba(0,0,0,0.08);
+      --modal-title-color: #1e293b;
+      --modal-label-color: #64748b;
+      --modal-field-bg: rgba(0,0,0,0.04);
+      --modal-field-color: #1e293b;
+      --bm-btn-cancel-bg: rgba(0,0,0,0.05);
+      --bm-btn-cancel-color: #64748b;
+      --bm-btn-cancel-hover-color: #334155;
+      --bm-btn-cancel-hover-bg: rgba(0,0,0,0.1);
+      --bm-btn-save-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+      --bm-btn-save-color: var(--accent);
+      --bm-btn-save-hover-bg: color-mix(in srgb, var(--accent) 35%, transparent);
+      --bm-btn-replace-bg: rgba(245,158,11,0.15);
+      --bm-btn-replace-color: #d97706;
+      --bm-btn-replace-hover-bg: rgba(245,158,11,0.3);
+      --kp-panel-bg: rgba(255,255,255,0.82);
+      --kp-panel-border: color-mix(in srgb, var(--accent) 10%, transparent);
+      --kp-panel-shadow: rgba(0,0,0,0.06);
+      /* 浅色用暖墨遮罩（不是白色提亮）：白纱压在白米色壁纸上看不出边界 */
+      --onboarding-backdrop: rgba(38, 32, 22, 0.2);
+      --onboarding-spotlight: rgba(38, 32, 22, 0.34);
+      --session-rename-bg: #fff;
+      --session-rename-color: #1a1d2e;
+      --icon-picker-bg: #ffffff;
+      --icon-picker-border: #d0d0d0;
+      --icon-picker-shadow: rgba(0,0,0,0.15);
+      --select-option-bg: #fff;
+      --select-option-color: #2a2418;
+      --katex-color: #2a2418;
+      --viz-card-bg: #fff;
+      --viz-card-border: rgba(0,0,0,0.1);
+      --viz-card-shadow: rgba(0,0,0,0.06);
+      --viz-card-hover-border: var(--accent);
+      --viz-toolbar-bg: color-mix(in srgb, var(--accent) 6%, transparent);
+      --viz-toolbar-border: rgba(0,0,0,0.06);
+      --viz-btn-bg: color-mix(in srgb, var(--accent) 8%, transparent);
+      --viz-btn-border: color-mix(in srgb, var(--accent) 15%, transparent);
+      --viz-btn-color: #64748b;
+      --viz-overlay-bg: rgba(255,255,255,0.95);
+      --viz-bar-bg: #f1f5f9;
+      --viz-bar-border: rgba(0,0,0,0.08);
+      --viz-title-color: #1e293b;
+      --viz-close-bg: #fff;
+      --viz-close-border: #e2e8f0;
+      --viz-close-color: #334155;
+      --kp-card-dot-physics-shadow: 0 0 6px rgba(160,120,40,0.3);
+      --kp-card-dot-math-shadow: 0 0 6px rgba(0,229,160,0.3);
+      --kp-card-dot-other-shadow: 0 0 6px rgba(139,92,246,0.3);
+      --kp-btn-primary-bg: var(--btn-active-bg);
+      --kp-btn-primary-color: var(--accent);
+      --kp-btn-primary-hover-bg: var(--btn-active-hover-bg);
+      --kp-card-hover-shadow: 0 4px 16px rgba(0,0,0,0.08);
+      --kp-search-focus-shadow: 0 0 0 2px var(--btn-active-border);
+      --modal-shadow: 0 8px 32px rgba(0,0,0,0.1);
+      --kp-card-shadow: 0 1px 4px rgba(0,0,0,0.04);
+      --kp-panel-decoration-from: var(--accent);
+      --kp-panel-decoration-to: color-mix(in srgb, var(--accent) 45%, #fff);
+      --kp-card-light-border: color-mix(in srgb, var(--accent) 6%, transparent);
+      --onboarding-shadow: 0 12px 48px rgba(0,0,0,0.12);
+      /* ====== 图编辑 harness（AI 网络助手）主题变量（浅色） ====== */
+      /* ====== 通用面板/表面变量（浅色） ====== */
+      --bg-secondary: var(--bg-dark);
+      --panel-bg: var(--bg-panel);
+      --surface-container: var(--surface-1);
+      --sidebar-bg: #ffffff;
+      --border-color: var(--border);
+      --kp-accent: var(--accent);
+      --port-color: var(--accent);
+      --node-color: var(--accent);
+      --group-color: #38bdf8;
+      --harness-msg-bg: #f8fafc;
+      --harness-msg-user-bg: #f7ecd6;
+      --harness-msg-user-border: #d9b45c;
+      --harness-op-bg: #f8fafc;
+      --harness-summary-bg: #f1f5f9;
+      --harness-overlay-bg: rgba(15, 23, 42, 0.18);
+      --harness-preview-node-bg: rgba(224, 242, 254, 0.72);
+      --harness-preview-node-border: rgba(2, 132, 199, 0.75);
+      --harness-preview-eval-bg: rgba(255, 247, 237, 0.75);
+      --harness-preview-eval-border: rgba(217, 119, 6, 0.75);
+      --harness-preview-edge: rgba(2, 132, 199, 0.75);
+      --harness-pet-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+      --harness-preview-edge-shadow: rgba(2, 132, 199, 0.25);
+
+      /* 设计尺子·浅色档：状态色在暖米底上要压深才够对比；面层级改走暖调，不再用中性灰 */
+      --danger: #dc2626;
+      --danger-fg: #b91c1c;
+      --danger-bg: rgba(220, 38, 38, 0.10);
+      --danger-bg-strong: rgba(220, 38, 38, 0.18);
+      --danger-border: rgba(220, 38, 38, 0.30);
+      --success: #059669;
+      --success-fg: #047857;
+      --success-bg: rgba(5, 150, 105, 0.10);
+      --success-border: rgba(5, 150, 105, 0.30);
+      --warn: #b45309;
+      --warn-fg: #92400e;
+      --warn-bg: rgba(180, 83, 9, 0.10);
+      --warn-border: rgba(180, 83, 9, 0.30);
+      /* 浅色面层级沿用半透黑：叠在暖米底上是「把暖色压深」，不是中性灰，不会发脏。
+         实测对比过暖棕 tint，观感更浊，故不加色偏。 */
+      --surface-1: rgba(0, 0, 0, 0.05);
+      --surface-2: rgba(0, 0, 0, 0.08);
+      --field-bg: rgba(255, 252, 248, 0.55);
+      --field-bg-strong: rgba(255, 252, 248, 0.78);
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    /* ====== 全局滚动条：细条 + 悬停才显形 ======
+       口径来源：`.graph-canvas textarea` 那套「默认透明、悬停浮现细条」——
+       节点里的长文已经在用，是本项目认定的隐形滚动条样式，这里提成全局基线，
+       免得每加一个可滚容器（.graph-network-modal 之类）就漏出一条 Chrome 原生白条。
+       放在 reset 之后、文件靠前处：后面各模块的 `X::-webkit-scrollbar` 同为 (0,1,0)，
+       靠源序在其后，仍能各自覆盖（侧栏 4px 蓝调、Φ 对话区 8px 常显等）。
+       显形走 `--scroll-thumb` 变量而不是 `*:hover::-webkit-scrollbar-thumb{...}`：
+       后者特异性 (0,2,0)，会把上面那些「本来就常显」的细条降级成悬停才出。
+       要让某块常显，两种写法都行——它自己的 `background` 直接覆盖本条（源序在后），
+       或给自己挂 `--scroll-thumb: var(--border)`。不用 !important：
+       要压过它们的场合，模块自己会写 !important。 */
+    * {
+      --scroll-thumb: transparent;
+      scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+    *:hover,
+    *:focus-within {
+      --scroll-thumb: var(--border);
+      scrollbar-color: var(--border) transparent;
+    }
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    *::-webkit-scrollbar-track,
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: var(--scroll-thumb);
+      border-radius: var(--r-xs);
+    }
+
+    html, body { height: 100%; overflow: hidden; font-family: var(--font-ui); }
+    /* 标题随风格家族换字族（2026-11-12）：AI 回答里的 h1–h4 此前全走浏览器默认样式，
+       既无字族也无节奏——这条把它们接上 --font-display，默认 inherit 时零变化。
+       面板/品牌类标题是 div，另在下方面板标题组里挂同一令牌。 */
+    h1, h2, h3, h4 { font-family: var(--font-display); letter-spacing: .01em; }
+    /* 面板/品牌类标题是 div，不受 h1–h4 覆盖，单列一组挂同一令牌 */
+    .brand-title, .bg-panel-title, .theme-style-title, .task-panel-title,
+    .model-section-title, .session-group-title, .trash-section-title,
+    .um-section-title, .completion-card-title { font-family: var(--font-display); }
+
+    /* ====== 全屏背景壁纸 ====== */
+    .bg-layer {
+      position: fixed;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      z-index: -2;
+    }
+    #bgLayer2 {
+      opacity: 0;
+    }
+    .bg-overlay {
+      position: fixed;
+      inset: 0;
+      /* 壁纸遮罩分档（用户拍板 2026-10-04）：深色全保留（--overlay-bg 深藏青 .55，
+         大陆节点投影/面板混色共用同一变量，别动取值）；浅色默认裸壁纸（下条归零），
+         唯一例外是星夜×浅色的 20% 奶白纱（再下条，按 data-wallpaper 套 id 命中）。 */
+      background: var(--overlay-bg);
+      z-index: -1;
+      pointer-events: none;
+    }
+    [data-theme="light"] .bg-overlay {
+      background: none;
+    }
+    [data-theme="light"][data-wallpaper="night"] .bg-overlay {
+      background: rgba(245, 240, 232, 0.2);
+    }
+
+    /* ====== 鼠标特效 ====== */
+    /* 鼠标特效 */
+    /* ② 星轨粒子 Canvas */
+    .particle-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ====== 侧边栏 (多会话管理) ====== */
+    .sidebar-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.5);
+      z-index: 200;
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+    .sidebar-overlay.show {
+      display: block;
+      opacity: 1;
+    }
+
+    /* 底色/磨砂交给 .aurora-glass--panel（本规则若再写 background 简写会重置 background-image
+       把极光层整块盖掉——同特指性且本规则在后） */
+    .sidebar {
+      position: fixed;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 280px;
+      border-right: 1px solid var(--border);
+      z-index: 201;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(-100%);
+      /* 静止态彻底不绘制（2026-11-25，backlog 514）：关着的抽屉只是被 transform 推出视口，
+         元素仍在合成树里占一张整高表面，显存一紧就丢层重合成。visibility 参与过渡但延迟到
+         滑出结束再落，入场即时可见（同 2026-11-20 两块引导遮罩的写法）。 */
+      visibility: hidden;
+      transition: transform 0.3s ease, visibility 0s linear 0.3s;
+    }
+    .sidebar.open {
+      transform: translateX(0);
+      visibility: visible;
+      transition: transform 0.3s ease, visibility 0s linear 0s;
+    }
+
+    .sidebar-header {
+      padding: 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .sidebar-header h3 {
+      color: var(--text-primary);
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .sidebar-close {
+      background: none;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 20px;
+      cursor: pointer;
+      padding: 4px;
+      line-height: 1;
+    }
+    .sidebar-close:hover { color: var(--text-primary); }
+
+    .sidebar-header-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-2);
+    }
+    /* 多选钮（2026-09-30 改版）：原先是「多选/完成」汉字小胶囊，现在只留线性描边图标。
+       选择器名被 frontend_smoke 的多选静态契约引用，改名会报「侧栏没有多选开关」。 */
+    .sidebar-multiselect-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--r-sm);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+    }
+    .sidebar-multiselect-btn svg { width: 16px; height: 16px; display: block; }
+    .sidebar-multiselect-btn:hover {
+      background: var(--sidebar-hover);
+      color: var(--accent);
+    }
+    .sidebar-multiselect-btn.on {
+      background: var(--btn-active-bg);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* 搜索行（2026-09-30 改版）：放大镜 + 标题过滤 + 清除钮，右侧挂着新建画布的图标钮。
+       原来的「新建画布」满宽大字横条与「清空所有画布」横条都从这一段撤走了。 */
+    .sidebar-search {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-2);
+      margin: 10px 12px 8px;
+      padding: 0 6px 0 10px;
+      height: 34px;
+      box-sizing: border-box;
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      border-radius: var(--r-md);
+      flex-shrink: 0;
+      transition: border-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+    }
+    .sidebar-search:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--btn-active-hover-bg);
+    }
+    .sidebar-search-icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      display: block;
+      color: var(--text-secondary);
+      opacity: 0.7;
+    }
+    #sessionSearch {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-md);
+      line-height: 1.4;
+    }
+    #sessionSearch::placeholder {
+      color: var(--text-secondary);
+      opacity: 0.55;
+    }
+    .session-search-clear {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      padding: 0;
+      background: transparent;
+      border: none;
+      border-radius: 50%;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    /* display:flex 会盖掉 hidden 属性——跟 .session-bulk-bar[hidden] 同一个坑，必须写兜底 */
+    .session-search-clear[hidden] { display: none; }
+    .session-search-clear:hover {
+      background: var(--sidebar-hover);
+      color: var(--text-primary);
+    }
+    .session-search-clear svg { width: 13px; height: 13px; display: block; }
+
+    /* 新建画布：从满宽横条收成搜索行右端的一个图标钮 */
+    .sidebar-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      flex-shrink: 0;
+      padding: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--r-sm);
+      color: var(--accent);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+    }
+    .sidebar-icon-btn:hover {
+      background: var(--btn-active-hover-bg);
+      border-color: var(--accent);
+    }
+    .sidebar-icon-btn svg { width: 16px; height: 16px; display: block; }
+
+    /* 清空所有画布：危险且不可撤销，从横条降级成底部小字红字——要点得到，不该抢视觉重心 */
+    .sidebar-clear-all {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      width: 100%;
+      margin-top: 8px;
+      padding: 4px;
+      background: transparent;
+      border: none;
+      border-radius: var(--r-sm);
+      color: var(--danger-fg);
+      font-size: var(--fs-xs);
+      opacity: 0.62;
+      cursor: pointer;
+      transition: opacity var(--dur-base) var(--ease-out), background var(--dur-base) var(--ease-out);
+    }
+    .sidebar-clear-all:hover {
+      opacity: 1;
+      background: var(--danger-bg);
+    }
+    .sidebar-clear-all svg { width: 13px; height: 13px; flex-shrink: 0; display: block; }
+
+    /* 底部工具磁贴：3 列图标块，替代原先 6 条满宽横条（原先挤成一堵按钮墙） */
+    .sidebar-tiles {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .sidebar-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 9px 2px 8px;
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      border-radius: var(--r-md);
+      color: var(--accent);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+    }
+    .sidebar-tile:hover {
+      background: var(--btn-hover-bg);
+      border-color: var(--accent);
+    }
+    .sidebar-tile svg { width: 18px; height: 18px; flex-shrink: 0; display: block; }
+    .sidebar-tile-label {
+      font-size: var(--fs-2xs);
+      line-height: 1.2;
+      white-space: nowrap;
+      color: var(--text-secondary);
+    }
+    .sidebar-tile:hover .sidebar-tile-label { color: var(--text-primary); }
+    /* 账号磁贴（P2 2026-10-07）副行：当前账号昵称常驻可见——「我在谁的账号里」
+       是多账号最该一眼看到的信息；高度代价用更紧的行高与更小字号压住。 */
+    .sidebar-tile-sub {
+      font-size: var(--fs-2xs);
+      line-height: 1.1;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-secondary);
+      opacity: 0.75;
+    }
+    .sidebar-tile:hover .sidebar-tile-sub { opacity: 1; }
+
+    .sidebar-sessions {
+      flex: 1;
+      overflow-y: auto;
+      padding: var(--sp-1) var(--sp-3);
+      /* 常显细条：全局基线默认「悬停才显形」，会话列表是常驻导航、几乎一直有内容，
+         这里显式挂 --scroll-thumb 让它脱离悬停条件（Firefox 侧同步给 scrollbar-color）。 */
+      --scroll-thumb: rgba(100, 130, 200, 0.3);
+      scrollbar-color: rgba(100, 130, 200, 0.3) transparent;
+    }
+    .sidebar-sessions::-webkit-scrollbar { width: 4px; }
+    .sidebar-sessions::-webkit-scrollbar-thumb { background: rgba(100,130,200,0.3); border-radius: var(--r-xs); }
+
+    /* 日期分组头（2026-09-30 改版）：今天/昨天/近 7 天/本月/更早 ＋ 该档数量 */
+    .session-group { margin-bottom: 6px; }
+    .session-group-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 12px 12px 2px;
+    }
+    .session-group:first-child .session-group-head { padding-top: 6px; }
+    .session-group-title {
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-secondary);
+    }
+    .session-group-count {
+      font-size: var(--fs-2xs);
+      color: var(--text-secondary);
+      opacity: 0.55;
+    }
+
+    /* 搜索命中的高亮片段：不吃底色，只把字提亮加粗——底色块在极光玻璃上很脏 */
+    .session-hit {
+      background: transparent;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    /* 搜索框 ↑↓ 走位到的行（.session-item:hover 之外的键盘焦点态） */
+    .session-item.kb-cursor {
+      background: var(--sidebar-hover);
+      box-shadow: inset 0 0 0 1px var(--btn-active-border);
+    }
+
+    .session-empty {
+      padding: 18px 16px;
+      text-align: center;
+      font-size: var(--fs-sm);
+      color: var(--text-secondary);
+      opacity: 0.6;
+    }
+    .session-empty-clear {
+      display: block;
+      margin: 8px auto 0;
+      padding: 3px 10px;
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      color: var(--accent);
+      font-size: var(--fs-xs);
+      cursor: pointer;
+    }
+    .session-empty-clear:hover {
+      background: var(--btn-hover-bg);
+      border-color: var(--accent);
+    }
+
+    .session-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 12px;
+      border-radius: var(--r-md);
+      cursor: pointer;
+      transition: background-color 0.15s, color 0.15s, box-shadow 0.15s, opacity 0.15s;
+      margin-bottom: 2px;
+      position: relative;
+    }
+    .session-item:hover { background: var(--sidebar-hover); }
+    .session-item.active { background: var(--btn-active-bg); }
+    .session-item .session-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: var(--r-md);
+      font-size: 16px;
+      line-height: 1;
+      color: var(--accent);
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'Segoe UI Symbol', serif;
+      box-sizing: border-box;
+      flex-shrink: 0;
+    }
+    .session-item .session-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .session-item .session-title {
+      font-size: 15px;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* 空画布（2026-10-13 空会话治理）：整行淡化＋标题尾随一枚虚线空方框；
+       悬停/当前行/多选已勾选恢复实感——正在看或正要动手的行淡化会让人以为没选中 */
+    .session-item.is-empty { opacity: 0.55; }
+    .session-item.is-empty:hover,
+    .session-item.is-empty.active,
+    .session-item.is-empty.picked { opacity: 1; }
+    .session-item .session-empty-mark {
+      display: inline-flex;
+      align-items: center;
+      vertical-align: -2px;
+      margin-left: 6px;
+      color: var(--text-secondary);
+      opacity: 0.8;
+      flex-shrink: 0;
+    }
+    .session-item .session-empty-mark svg { width: 13px; height: 13px; }
+    .session-item .session-time {
+      font-size: var(--fs-2xs);
+      color: var(--text-secondary);
+      opacity: 0.6;
+      margin-top: 2px;
+    }
+    .session-item .session-delete {
+      opacity: 0;
+      background: none;
+      border: none;
+      color: var(--danger-fg);
+      font-size: var(--fs-md);
+      cursor: pointer;
+      padding: var(--sp-1) var(--sp-2);
+      border-radius: var(--r-xs);
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+      flex-shrink: 0;
+    }
+    .session-item:hover .session-delete,
+    .session-item:hover .session-rename-btn { opacity: 1; }
+    .session-item .session-delete:hover { background: var(--danger-bg); }
+    .session-item .session-rename-btn {
+      opacity: 0;
+      background: none;
+      border: none;
+      color: var(--text-secondary);
+      font-size: var(--fs-md);
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: var(--r-md);
+      transition: opacity 0.15s;
+      flex-shrink: 0;
+    }
+    .session-item .session-rename-btn:hover { background: var(--btn-hover-bg); color: var(--accent); }
+
+    /* 对话图标交互 */
+    .session-item .session-icon { cursor: pointer; transition: transform 0.15s, background 0.15s, border-color 0.15s, color 0.15s; }
+    .session-item .session-icon:hover { transform: scale(1.2); }
+    /* 多选态下图标不再可点（换图标只在单选态提供） */
+    .session-item .session-icon.session-icon-static { cursor: default; }
+    .session-item .session-icon.session-icon-static:hover { transform: none; }
+
+    /* ====== 画布多选 ====== */
+    .session-item.multi-select-item .session-check {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--btn-active-border);
+      background: transparent;
+      color: var(--accent);
+      flex-shrink: 0;
+      box-sizing: border-box;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .session-item.multi-select-item .session-check svg { width: 12px; height: 12px; }
+    .session-item.multi-select-item.picked { background: var(--btn-active-bg); }
+    .session-item.multi-select-item.picked .session-check {
+      background: var(--btn-active-hover-bg);
+      border-color: var(--accent);
+    }
+    /* 当前画布在多选态里仍要看得出来：靠左边一道竖线，不与勾选态的底色抢 */
+    .session-item.multi-select-item.current::before {
+      content: '';
+      position: absolute;
+      left: 2px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 2px;
+      height: 60%;
+      border-radius: var(--r-xs);
+      background: var(--accent);
+    }
+
+    .session-bulk-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--sp-2);
+      margin: var(--sp-2) var(--sp-3) var(--sp-3);
+      padding: var(--sp-2) var(--sp-3);
+      border: 1px solid var(--btn-active-border);
+      border-radius: var(--r-md);
+      background: var(--btn-active-bg);
+      flex-shrink: 0;
+    }
+    .session-bulk-bar[hidden] { display: none; }
+    .session-bulk-count {
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      white-space: nowrap;
+    }
+    .session-bulk-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--sp-1);
+    }
+    .session-bulk-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      color: var(--text-primary);
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      cursor: pointer;
+      padding: 3px 8px;
+      line-height: 1.4;
+      white-space: nowrap;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .session-bulk-btn:hover { background: var(--btn-hover-bg); }
+    .session-bulk-btn:disabled { opacity: 0.45; cursor: default; }
+    .session-bulk-btn:disabled:hover { background: transparent; }
+    .session-bulk-btn-danger {
+      border-color: var(--danger-border);
+      color: var(--danger-fg);
+    }
+    .session-bulk-btn-danger:hover { background: var(--danger-bg); border-color: var(--danger-fg); }
+    .session-bulk-btn-danger:disabled:hover { background: transparent; border-color: var(--danger-border); }
+
+    /* 重命名输入框 */
+    .session-rename-input {
+      width: 100%;
+      border: 1px solid var(--accent);
+      border-radius: var(--r-xs);
+      padding: 2px 6px;
+      font-size: var(--fs-md);
+      background: var(--sidebar-bg);
+      color: var(--text-primary);
+      outline: none;
+      box-sizing: border-box;
+    }
+    .session-rename-input {
+      background: var(--session-rename-bg);
+      color: var(--session-rename-color);
+    }
+
+    /* 图标选择面板 */
+    /* 底色/磨砂/阴影交给 .aurora-glass（本规则再写 background 简写会盖掉极光层） */
+    .icon-picker-panel {
+      z-index: var(--z-toast-top);
+      display: block;
+      padding: 6px;
+      border: 1px solid var(--icon-picker-border);
+      border-radius: var(--r-md);
+    }
+    .icon-picker-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+    }
+    .icon-picker-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .icon-picker-item {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      border-radius: var(--r-sm);
+      cursor: pointer;
+      font-size: 18px;
+      color: var(--accent);
+      background: var(--btn-active-bg);
+      border: 1px solid var(--btn-active-border);
+      font-family: 'Cambria Math', 'STIX Two Math', 'Latin Modern Math', 'Segoe UI Symbol', serif;
+      box-sizing: border-box;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .icon-picker-item:hover { background: var(--btn-hover-bg); border-color: var(--accent); }
+    .icon-picker-reset { width: auto; height: 24px; padding: 0 6px; font-size: var(--fs-lg); opacity: 0.6; background: transparent; border-color: transparent; color: var(--text-secondary); }
+    .icon-picker-reset:hover { opacity: 1; }
+    .icon-picker-nav {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--icon-picker-border);
+      background: transparent;
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-size: var(--fs-lg);
+      line-height: 1;
+    }
+    .icon-picker-nav:hover:not(:disabled) { background: var(--btn-hover-bg); }
+    .icon-picker-nav:disabled { opacity: 0.35; cursor: default; }
+    .icon-picker-page { font-size: var(--fs-xs); color: var(--text-secondary); white-space: nowrap; }
+
+    /* ====== SVG 图标尺寸与按钮对齐 ====== */
+    .session-icon svg,
+    .icon-picker-item svg {
+      display: block;
+    }
+    .session-icon svg { width: 18px; height: 18px; }
+    .icon-picker-item svg { width: 20px; height: 20px; }
+    .icon-picker-reset svg { width: 14px; height: 14px; }
+    .session-rename-btn svg,
+    .session-delete svg,
+    .model-item-btn svg {
+      width: 14px;
+      height: 14px;
+      display: block;
+    }
+    .header-btn svg,
+    .sidebar-help-btn svg,
+    .model-add-btn svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+      flex-shrink: 0;
+    }
+    .header-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .kp-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .kp-tab svg { width: 15px; height: 15px; display: block; }
+    .model-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .model-tag svg { width: 12px; height: 12px; display: block; }
+    .model-item-key svg { width: 12px; height: 12px; display: inline-block; vertical-align: -1px; }
+    .viz-btn svg { width: 14px; height: 14px; display: block; }
+    .kp-empty-icon svg { width: 40px; height: 40px; display: block; margin: 0 auto; }
+    .model-add-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .model-item-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .level-option svg,
+    .level-emoji svg {
+      width: 16px;
+      height: 16px;
+      display: block;
+    }
+    .level-emoji {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+    }
+
+    /* ====== 主应用容器 ====== */
+    .app-container {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 0 16px;
+      transition: transform 0.3s ease;
+    }
+
+    /* ====== 顶部导航栏 ====== */
+    .chat-header {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 14px 0;
+      border-bottom: 1px solid var(--border);
+      margin: 0 -16px;
+      position: relative;
+      z-index: 10;
+      padding-left: 16px;
+      padding-right: 16px;
+      flex-shrink: 0;
+      position: relative;
+    }
+    .chat-header .menu-btn {
+      position: absolute;
+      left: 16px;
+      background: none;
+      border: none;
+      color: var(--text-secondary);
+      cursor: pointer;
+      padding: 4px;
+      border-radius: var(--r-md);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 0.2s, color 0.2s;
+    }
+    .chat-header .menu-btn:hover { background: var(--hover-bg); color: var(--text-primary); }
+    .chat-header .logo {
+      width: 36px;
+      height: 36px;
+      border-radius: var(--r-md);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .chat-header .logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .chat-header .brand { display: flex; flex-direction: column; }
+    .chat-header .brand-title {
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: 0.5px;
+    }
+    .chat-header .brand-title-row { display: flex; align-items: center; gap: 6px; }
+    .chat-header .brand-version { font-size: var(--fs-2xs); font-weight: 600; color: var(--text-secondary); background: var(--btn-bg); border: 1px solid var(--btn-border); border-radius: var(--r-md); padding: 0 6px; line-height: 1.5; }
+    .chat-header .brand-subtitle {
+      font-size: var(--fs-xs);
+      color: var(--text-secondary);
+      margin-top: 1px;
+    }
+    .chat-header .header-actions {
+      position: absolute;
+      right: 16px;
+      display: flex;
+      gap: 2px;
+      align-items: center;
+      padding: 3px;
+      border-radius: var(--r-lg);
+      /* 底色/描边交给 .aurora-glass（T447，2026-11-13 用户问「两处胶囊观感不同」后统一）：
+         这里**不能写 background**——简写会把极光色斑的 background-image 一并清空
+         （同 .progress-status 3437 行注释的坑）。材质与「待命」胶囊同挂
+         aurora-glass aurora-glass--compact（index.html），磨砂/立体感由玻璃层出。 */
+    }
+    .header-btn {
+      background: var(--btn-bg);
+      border: 1px solid var(--btn-border);
+      color: var(--text-secondary);
+      font-size: var(--fs-sm);
+      padding: var(--sp-1) var(--sp-4);
+      border-radius: var(--r-md);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .header-btn:hover {
+      background: var(--btn-hover-bg);
+      border-color: var(--btn-hover-border);
+      color: var(--accent);
+    }
+    .header-btn.level-btn {
+      background: var(--btn-active-bg);
+      border-color: var(--btn-active-border);
+      color: var(--accent);
+    }
+    .header-btn.level-btn:hover {
+      background: var(--btn-active-hover-bg);
+      border-color: var(--accent);
+    }
+    .header-btn.theme-btn {
+      background: var(--btn-bg);
+      border-color: var(--btn-border);
+      color: var(--text-secondary);
+      font-size: var(--fs-lg);
+      padding: var(--sp-1) var(--sp-3);
+    }
+    .header-btn.theme-btn:hover {
+      background: var(--theme-btn-hover-bg);
+      border-color: var(--theme-btn-hover-border);
+      color: var(--theme-btn-hover-color);
+    }
+    .header-btn.stop-gen-btn {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--on-accent);
+    }
+    .header-btn.stop-gen-btn:disabled {
+      background: var(--btn-bg);
+      border-color: var(--btn-border);
+      color: var(--text-secondary);
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .header-btn.stop-gen-btn:not(:disabled):hover {
+      background: var(--accent-hover);
+      border-color: var(--accent);
+      color: var(--on-accent);
+    }
+
+    /* 竖屏模式二级工具栏 - 默认隐藏 */
+    .header-secondary-bar {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 6px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .header-secondary-bar .header-btn {
+      font-size: var(--fs-xs);
+      padding: var(--sp-1) var(--sp-3);
+      border-radius: var(--r-md);
+    }
+
+    /* 难度选择面板：底色/磨砂交给 .aurora-glass（本规则再写 background 简写会重置 background-image
+       把极光层整块盖掉，且本规则在后、特指性同为 0-1-0 → 极光直接消失） */
+    .level-panel {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      padding: 8px;
+      z-index: 100;
+      min-width: 140px;
+      opacity: 1;
+    }
+    .level-panel.show { display: block; }
+    /* 背景壁纸挑选面板（2026-10-02）：复用 .level-panel 定位/玻璃材质，缩略图随当前模式出横版预览 */
+    .bg-panel { min-width: 250px; }
+    .bg-panel-title {
+      font-size: var(--fs-sm);
+      color: var(--text-secondary);
+      padding: 2px 6px 0;
+      letter-spacing: 0.5px;
+    }
+    .bg-panel-list { display: flex; flex-direction: column; gap: 2px; padding: 6px 4px 0; }
+    .bg-option {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: var(--sp-3);
+      border: 1px solid transparent;
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-md);
+      font-family: inherit;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+    }
+    .bg-option:hover { background: var(--hover-bg); }
+    .bg-option.active { border-color: var(--accent); background: var(--btn-active-bg); }
+    .bg-option-thumb {
+      width: 64px;
+      height: 36px;
+      flex: none;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background-size: cover;
+      background-position: center;
+    }
+    .bg-option-name { flex: 1; }
+    .bg-option-check { color: var(--accent); flex: none; }
+    /* 主题挑选面板（2026-10-02 第二轮）：上半区壁纸主题卡（复用 .bg-option）＋下半区
+       风格家族五选一（.level-option 行，当前主题默认族带星标）。与 bg-panel 同宽。 */
+    .theme-panel { min-width: 250px; }
+    .theme-style-title { margin-top: 6px; }
+    .theme-style-list .level-option { white-space: nowrap; }
+    .theme-default-star {
+      margin-left: auto;
+      color: var(--accent);
+      font-size: var(--fs-sm);
+      flex: none;
+    }
+    /* 深浅独立开关行（2026-10-02 第三轮）：默认两模式共用同一主题，勾选后各挑各的。
+       原生 checkbox 只换 accent-color＝强调色随家族走，不自绘开关（零新形状债务）。 */
+    .theme-split-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 6px 0;
+      padding: 7px 8px 5px;
+      border-top: 1px solid var(--border);
+      font-size: var(--fs-sm);
+      color: var(--text-primary);
+      cursor: pointer;
+      user-select: none;
+    }
+    .theme-split-row input {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    /* 顶栏收纳小菜单（知识/更多，2026-10-02）：桌面主栏 13→9 的收纳位，行样式全复用
+       .level-option；手机二级栏不受影响（本轮不动手机端）。 */
+    .menu-panel { min-width: 190px; }
+    .level-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: var(--sp-3) var(--sp-5);
+      border-radius: var(--r-sm);
+      cursor: pointer;
+      color: var(--text-primary);
+      font-size: var(--fs-md);
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out), filter var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+    }
+    .level-option:hover { background: var(--hover-bg); }
+    .level-option.active { background: var(--btn-active-bg); color: var(--accent); }
+    .level-option .level-emoji { font-size: 16px; }
+    /* 讲解方式面板两轴分组（T613）：门槛走 .level-option 行、风格走 chip 行、
+       自定义偏好一行输入框。面板宽由内容擑开，这里只定分组与控件的观感。 */
+    .level-group-title {
+      padding: var(--sp-2) var(--sp-5) var(--sp-1);
+      font-size: var(--fs-xs);
+      color: var(--text-secondary);
+    }
+    .style-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sp-2);
+      padding: var(--sp-1) var(--sp-5) var(--sp-3);
+    }
+    .style-chip {
+      padding: var(--sp-1) var(--sp-3);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+    }
+    .style-chip:hover { background: var(--hover-bg); }
+    .style-chip.active { background: var(--btn-active-bg); border-color: var(--accent); color: var(--accent); }
+    .style-custom { padding: 0 var(--sp-4) var(--sp-2); }
+    .style-custom input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: var(--sp-2) var(--sp-3);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      outline: none;
+    }
+    .style-custom input:focus { border-color: var(--accent); }
+    /* 知识菜单「知识检测」二级子菜单（2026-10-03）：悬停父项向左展开——菜单贴屏右缘，向右会溢出视口。
+       子面板是父行的 DOM 子节点，指针从父行移进去不算离开父行，无需留缝隙桥接；
+       触屏没有 hover，点父行 toggle .open 兜底；两处关菜单路径（closeKnowledgeMenu／外点关闭）
+       由 ui.js 同步收起 .open 防残留。 */
+    .menu-submenu-host { position: relative; }
+    .menu-submenu-host .menu-submenu-arrow { margin-left: auto; display: inline-flex; align-items: center; color: var(--text-secondary); }
+    .menu-submenu {
+      display: none;
+      position: absolute;
+      top: calc(var(--sp-3) * -1);
+      right: 100%;
+      min-width: 132px;
+      padding: var(--sp-2);
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      z-index: var(--z-toolbar);
+    }
+    .menu-submenu-host:hover .menu-submenu, .menu-submenu.open { display: block; }
+

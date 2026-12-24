@@ -1,9 +1,13 @@
 // Φ 可视化助手（2026-12-12 第 1–2 期；2026-12-13 第 2.5–2.6 期＋第 3 期）：
 // 意图规则、上下文拼装、元素标签、改图写回与静态契约。
 // 纯函数＋少量内存态用例，全程同步、不碰共享会话键；元素缓存用独立 vizId，跑完清理。
-import { check, sandbox, fs, restoreWindowStub } from './_runner.mjs';
+import { check, sandbox, fs, restoreWindowStub, readJs } from './_runner.mjs';
 
 const read = (p) => fs.readFileSync('src/static/js/' + p, 'utf8');
+const readVizPhi = () => [
+  'viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js',
+  'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js',
+].map(read).join('\n');
 
 export function run() {
   const cleanupKeys = [];
@@ -131,7 +135,7 @@ export function run() {
     });
 
     check('viz-phi：第四座桥静态契约（握手/错误采集/忽略标记/安全摘要/选择器/错误回传）', () => {
-      const render = read('render.js');
+      const render = readJs('render.js');
       const start = render.indexOf('const _VIZ_PHI_BRIDGE');
       const end = render.indexOf('// 父页面主题切换时', start);
       if (start < 0 || end < 0) throw new Error('render.js 缺 _VIZ_PHI_BRIDGE');
@@ -202,7 +206,7 @@ export function run() {
     });
 
     check('viz-phi：第 3 期契约（严格 html 槽/不回落/写回与撤销/帮我修/跨窗口）', () => {
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       const fixStart = viz.indexOf('async function _vizPhiFix');
       const fixEnd = viz.indexOf('async function _vizPhiUndo', fixStart);
       if (fixStart < 0 || fixEnd < 0) throw new Error('缺改图/撤销链路');
@@ -233,7 +237,7 @@ export function run() {
       if (!preview.includes("sessionStorage.getItem('phymathia_viz_preview_owner')")) {
         throw new Error('预览页未从 sessionStorage 读归属 timestamp');
       }
-      const render = read('render.js');
+      const render = readJs('render.js');
       if (!render.includes('phymathia_viz_preview_owner')) throw new Error('openVizNewTab 未记归属 timestamp');
       return true;
     });
@@ -274,7 +278,7 @@ export function run() {
         throw new Error('无截图时不该出现截图节');
       }
 
-      const render = read('render.js');
+      const render = readJs('render.js');
       const start = render.indexOf('const _VIZ_PHI_BRIDGE');
       const end = render.indexOf('// 父页面主题切换时', start);
       const bridge = render.slice(start, end);
@@ -294,7 +298,7 @@ export function run() {
       }
 
       // 编辑器契约：QQ/微信式就地选区。Painterro 大窗已退役，出现即回退。
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       for (const needle of [
         'viz-phi-shot', 'viz-phi-shots', '_vizPhiRequestShot',
         'viz-shot-overlay', 'viz-shot-freeze', 'viz-shot-selection', 'viz-shot-handle',
@@ -429,7 +433,7 @@ export function run() {
       if (!copy || copy.segments.length !== 7 || copy.long !== true || copy.segmentCount !== 7) {
         throw new Error('内存副本丢失长图分段/元信息');
       }
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       const submitStart = viz.indexOf('async function _vizPhiSubmit(mount)');
       const submitEnd = viz.indexOf('async function _vizPhiRun', submitStart);
       const submit = viz.slice(submitStart, submitEnd);
@@ -610,7 +614,7 @@ export function run() {
     });
 
     check('viz-phi：常驻契约（每卡一只/无工具栏入口/共用形象/默认折叠/磨砂底/自动挂载）', () => {
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       for (const needle of [
         'viz-phi-assist',
         'data-viz-phi-pet',
@@ -627,7 +631,7 @@ export function run() {
       for (const forbidden of ['vizPhiPanelFromButton', 'vizPhiFullscreenAction', 'viz-phi-fs-btn']) {
         if (viz.includes(forbidden)) throw new Error('常驻助手仍保留旧按钮入口：' + forbidden);
       }
-      const render = read('render.js');
+      const render = readJs('render.js');
       for (const needle of [
         'window.vizPhiMountWithin',
         'window.vizPhiFullscreenOpened',
@@ -689,7 +693,7 @@ export function run() {
 
     // 2026-12-14：新窗口单实例——已有预览标签页就跳过去，不再多开。
     check('viz-phi：新窗口单实例复用（现场推送 + 刷新后命名窗口/令牌交接）', () => {
-      const render = read('render.js');
+      const render = readJs('render.js');
       for (const needle of [
         'VIZ_PREVIEW_WINDOW_NAME', 'phymathia_viz_preview_payload_',
         '_vizPreviewLiveWindow', 'phymathia-viz-preview-load',
@@ -712,13 +716,13 @@ export function run() {
       if (!previewJs.includes("sessionStorage.getItem('phymathia_viz_preview_owner')")) {
         throw new Error('无令牌时的 sessionStorage 归属回退丢了');
       }
-      if (!read('viz-phi.js').includes('window.vizPhiResetViz')) throw new Error('缺换图时的 Φ 状态清理口');
+      if (!readVizPhi().includes('window.vizPhiResetViz')) throw new Error('缺换图时的 Φ 状态清理口');
       return true;
     });
 
     // 2026-12-16：viz iframe 划词追问（注入/剥除/预览交接/设置同步）
     check('viz-selection：桥注入剥除、宿主配置与六项设置门控', () => {
-      const render = read('render.js');
+      const render = readJs('render.js');
       for (const needle of [
         '_VIZ_SELECTION_BRIDGE', '_vizSelectionHostConfig', '_vizSelIframeInfo',
         'phymathia-viz-sel-query', 'phymathia-viz-sel-action', 'phymathia-viz-preview-action',
@@ -764,7 +768,7 @@ export function run() {
       if (bridgeSrc.includes('data-route') || bridgeSrc.includes('pm-viz-sel-route')) {
         throw new Error('划词桥不该再带「回答方式」（Φ 追问固定走答疑链）');
       }
-      const vizPhi = read('viz-phi.js');
+      const vizPhi = readVizPhi();
       if (!vizPhi.includes('_VIZ_SELECTION_BRIDGE') || !vizPhi.includes('__pmVizSelectionBooted')) {
         throw new Error('viz-phi.js 剥桥/抽桥未纳入划词桥');
       }
@@ -910,7 +914,7 @@ export function run() {
       for (const needle of ['__utopiaRealSessionStorage', 'window.sessionStorage', 'realSession']) {
         if (!shims.includes(needle)) throw new Error('viewer-shims.js 缺：' + needle);
       }
-      const render = read('render.js');
+      const render = readJs('render.js');
       const helperAt = render.indexOf('function _vizPreviewSessionStorage');
       if (helperAt < 0 || !render.slice(helperAt, helperAt + 600).includes('window.__utopiaRealSessionStorage')) {
         throw new Error('render.js 缺 _vizPreviewSessionStorage（查看器原生 sessionStorage 交接口）');
@@ -1314,7 +1318,7 @@ export function run() {
     });
 
     check('viz-phi：会话化/编辑/换图/上下文契约（按钮/操作/导出/preview/convKey 传链/CSS）', () => {
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       for (const needle of [
         'viz-phi-head-btns', 'viz-phi-sessions', 'title="会话"', 'title="新会话"',
         'viz-phi-thread-list', 'viz-phi-thread-rename', 'viz-phi-thread-rename-input',
@@ -1348,7 +1352,7 @@ export function run() {
       if (!preview.includes('window.vizPhiConvKeyProvider') || !preview.includes('previewOwner.convKey')) {
         throw new Error('预览页缺 convKey provider/owner');
       }
-      const render = read('render.js');
+      const render = readJs('render.js');
       for (const needle of [
         '_vizConvKey', 'data-viz-conv-key', "convKey: slotKey || ''",
         'overlay.dataset.convKey', 'convKey: String(_vizConvKey[vizId]',
@@ -1408,7 +1412,7 @@ export function run() {
       const repMiss = sandbox.vizPhiReplaceHtmlBlock(multi, h3, '<html><body><p>' + 'z'.repeat(120) + '</p></body></html>');
       if (repMiss !== '') throw new Error('多块且原文对不上时应拒绝写回');
 
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       if (!viz.includes('_vizPhiClearErrors(st, true)')) throw new Error('写回成功后未按代次清空旧错误');
       if (!viz.includes('_vizPhiClassifyIntent(text, runSignal)')) throw new Error('分类调用未接 AbortSignal');
       const preview = read('viz-preview-phi.js');
@@ -1473,7 +1477,7 @@ export function run() {
       if (r4.warnings.length) throw new Error('明确简化意图不应误报骤降警告');
       const diff = sandbox.vizPhiDiffStats('a\nb\nc', 'a\nx\nc\nd');
       if (diff.added !== 2 || diff.removed !== 1) throw new Error('diff 统计不符：' + JSON.stringify(diff));
-      const viz = read('viz-phi.js');
+      const viz = readVizPhi();
       for (const needle of ['_vizPhiRedo', 'redoStack', '_vizPhiToggleCompare', 'viz-phi-mode-btn', '_vizPhiArmPostFixCheck']) {
         if (!viz.includes(needle)) throw new Error('第 3-4 批缺契约：' + needle);
       }

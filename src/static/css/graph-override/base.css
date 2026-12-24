@@ -1,0 +1,1418 @@
+/* === PhyMathia 知识网络画布：最终视觉覆盖层 ===
+   覆盖 styles.css 中更早的 graph 相关样式，保持桌面与移动端一致。 */
+
+/* ---------- 1. 整体画布：全屏、保留顶栏 ---------- */
+.app-container {
+  max-width: none !important;
+  margin: 0 !important;
+}
+
+.app-container .chat-header,
+.app-container .header-secondary-bar {
+  position: fixed !important;
+  inset: 0 0 auto 0 !important;
+  /* 不再写 background：底色与磨砂归 .aurora-glass--panel。这里特指性最高，
+     一旦写实底就会把极光层整块盖掉（本文件是最后加载的覆盖层）。 */
+  border-bottom: 1px solid var(--border) !important;
+  z-index: 10 !important;
+}
+
+.app-container .header-secondary-bar {
+  inset: 50px 0 auto 0 !important;
+  padding: 6px 14px !important;
+}
+
+/* 顶栏/二级栏玻璃化后的圆角与描边（载体自身不再有底色） */
+.app-container .chat-header.aurora-glass {
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+
+.app-container .header-secondary-bar.aurora-glass {
+  border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+
+/* 顶栏/二级栏磨砂：2026-11-21 一日三拍存档（规则现整条删除，磨砂由 --panel 档提供）——
+   ① 初版修闪烁（c38de78）：用户截图实证 backdrop-filter 表面在 GPU 吃紧/上下文重建时被
+      整块丢掉＝顶栏整条不画＋两侧 ~90px 纯色竖带，摘磨砂换「永不丢层」＋底色提实 .90/.97。
+   ② 用户「不要渐变，要通透」：撤提实，底色退回各家族 --panel 档（糖果深 rgba(30,24,36,.70)
+      紫黑跟族）；磨砂当时仍摘；糖果顶栏渐变层（veil＋色斑）在 styles-panels.css 同日块归零。
+   ③ 用户「和节点上的磨砂那种效果一样」：磨砂恢复——本文件不再摘除，--panel 档 blur(14px)
+      直接生效。丢层风险靠两道减负兜着（styles.css --panel 停漂移＋关闭态整高面板摘磨砂），
+      「顶栏整条消失」若复发首查这里、再回摘磨砂。冒烟「顶栏(override)」探针位随本块删除
+      同步撤（continent-core.mjs 同日改）。 */
+
+.app-container .graph-workspace {
+  position: fixed !important;
+  inset: 0 !important;
+  display: flex !important;
+  flex: 1 !important;
+  min-height: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-height: none !important;
+  overflow: hidden !important;
+  border-radius: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  z-index: 1 !important;
+}
+
+.app-container .graph-canvas {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+/* ---------- 2. 连线：更粗、更醒目、有主次之分 ---------- */
+/* 性能修复：发光 drop-shadow 从"每条边 <g>+<path> 各一层"收敛为整个边层 SVG 一层。
+   拖拽时 _redrawEdges 全量重建 SVG，逐边滤镜会导致每帧重复光栅化几十上百个模糊——
+   这是画布卡顿的另一主源；整层单滤镜在视觉上几乎等效。 */
+.graph-edge-layer {
+  overflow: visible !important;
+  filter: drop-shadow(0 0 6px var(--graph-edge-glow)) !important;
+}
+
+.graph-edge {
+  fill: none !important;
+  stroke: var(--accent) !important;
+  stroke-width: 7px !important;
+  stroke-linecap: round !important;
+  stroke-dasharray: none !important;
+  opacity: 0.9 !important;
+  vector-effect: none !important;
+}
+
+/* ---------- 3. 气泡节点：动态尺寸、直接显示完整内容 ---------- */
+.graph-node {
+  position: absolute !important;
+  display: inline-flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  justify-content: flex-start !important;
+  width: max-content !important;
+  min-width: 320px !important;
+  max-width: min(720px, 82vw) !important;
+  min-height: auto !important;
+  padding: 16px 20px !important;
+  border-radius: var(--r-lg) !important;
+  background: rgba(16, 24, 46, 0.97) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  color: var(--text-primary) !important;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.38) !important;
+  cursor: grab !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-touch-callout: none !important;
+  overflow: visible !important;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease !important;
+  z-index: 2 !important;
+}
+
+.graph-node:hover {
+  border-color: var(--accent) !important;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.45), 0 0 24px rgba(74, 158, 255, 0.16) !important;
+}
+
+.graph-node-module:not(.graph-node-pending) {
+  min-width: 640px !important;
+  max-width: min(1280px, 92vw) !important;
+  /* 旧设计：六大模块固定最小高 512（默认宽 640 × 0.8）撑出网格感。
+     2026-09-26 按用户拍板「生成完刚好包住内容、不空余」移除——高度交给内容自适应；
+     viz 卡（iframe 需要稳定工作高度）仍由下方 560 规则单独保底。 */
+}
+
+.graph-node.selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.25), 0 20px 56px rgba(0, 0, 0, 0.45) !important;
+}
+
+.graph-node.dragging {
+  cursor: grabbing !important;
+  z-index: var(--z-toolbar) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55) !important;
+}
+
+.graph-resize-handle {
+  position: absolute !important;
+  right: 4px !important;
+  bottom: 4px !important;
+  width: 16px !important;
+  height: 16px !important;
+  cursor: nwse-resize !important;
+  opacity: 0.55 !important;
+  z-index: 6 !important;
+}
+
+.graph-resize-handle::before,
+.graph-resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 9px;
+  height: 2px;
+  background: currentColor;
+  border-radius: var(--r-xs);
+  transform-origin: 100% 100%;
+}
+
+.graph-resize-handle::before {
+  transform: rotate(-45deg);
+}
+
+.graph-resize-handle::after {
+  transform: rotate(-45deg) translate(-3px, 3px);
+  opacity: 0.55;
+}
+
+.graph-node.minimized .graph-node-full-content,
+.graph-node.minimized .graph-node-actions,
+.graph-node.minimized .graph-blank-content,
+.graph-node.minimized .graph-blank-requirement,
+.graph-node.minimized .graph-resize-handle {
+  display: none !important;
+}
+
+.graph-node.minimized.graph-node-module.graph-module-viz .graph-node-full-content {
+  display: none !important;
+}
+
+.graph-node.minimized {
+  width: auto !important;
+  min-width: 120px !important;
+  max-width: 260px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 10px 14px !important;
+}
+
+.graph-node.minimized.graph-node-module.graph-module-viz {
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+.graph-node.minimized .graph-node-badge,
+.graph-node.minimized .graph-node-sub {
+  display: none !important;
+}
+
+.graph-node.minimized .graph-node-label {
+  font-size: calc(var(--fs-lg) * var(--graph-text-scale, 1)) !important;
+  overflow-wrap: anywhere !important;
+}
+
+.graph-node-minimize-toggle {
+  margin-left: auto !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: var(--r-sm) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  font-size: 15px !important;
+  line-height: 1 !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-node-minimize-toggle:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+.graph-node-delete-toggle {
+  margin-left: 2px !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: var(--r-sm) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-node-delete-toggle:hover {
+  color: var(--danger-fg);
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
+.graph-hub-connect-btn {
+  margin-left: 2px !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: var(--r-md) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-hub-connect-btn:hover {
+  color: #eab308 !important;
+  border-color: #eab308 !important;
+  background: rgba(234, 179, 8, 0.12) !important;
+}
+
+/* ---------- 属性书脊与模块粗边（2026-10-10 统一）----------
+   宽度在这里，颜色一律随 --node-attr（渲染层每节点内联注入）。旧版逐类型
+   border-left: 6px solid <裸 hex> 是 T166 收编漏网，与 --node-* 令牌、气泡变量
+   三处各存一份色值；收成模板后颜色只剩 --node-attr 一份事实源。
+   特异性保持 (0,2,0) 不降——blank 草稿卡（1px 虚线）等更晚的规则还靠同级源序压。 */
+.graph-node.graph-node-user,
+.graph-node.graph-node-answer,
+.graph-node.graph-node-hub,
+.graph-node.graph-node-summary {
+  border-left-width: 6px !important;
+}
+
+.graph-node.graph-node-root {
+  border-width: 2px !important;
+  --graph-bubble-border: var(--white);
+  --graph-bubble-start: color-mix(in srgb, var(--node-attr, var(--accent)) 25%, transparent);
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr, var(--accent)) 45%, transparent);
+}
+
+/* 根节点浅色描边：深色白描边在暖米纸上不可读，改为属性色向墨色压深的中间调
+   （旧版是写死的琥珀 hex，不随属性走，属统一前的漏改）。 */
+[data-theme="light"] .graph-node.graph-node-root {
+  --graph-bubble-border: color-mix(in srgb, var(--node-attr, var(--accent)) 55%, var(--text-primary));
+}
+
+.graph-node.graph-node-branch {
+  border-style: solid !important;
+  border-color: var(--accent) !important;
+  opacity: 0.92 !important;
+}
+
+.graph-node.graph-node-module {
+  border-width: 4px !important;
+  border-left-width: 7px !important;
+}
+
+.graph-node.graph-node-module.graph-module-viz:not(.graph-node-pending) {
+  min-height: 560px !important;
+}
+
+.graph-node.dimmed {
+  opacity: 0.22 !important;
+  filter: grayscale(0.6) !important;
+}
+
+.graph-node-header {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  flex-wrap: wrap !important;
+  width: 100% !important;
+  margin-bottom: 6px !important;
+}
+
+.graph-node-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  padding: 3px 9px !important;
+  border-radius: var(--r-sm) !important;
+  font-size: var(--fs-2xs) !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.04em !important;
+  color: var(--on-accent) !important;
+  background: var(--accent) !important;
+  text-transform: uppercase !important;
+}
+
+/* 未读角标（T265，2026-10-27）：模块正文已生成但从未被点开过（全屏/新窗口/人工编辑
+   任一入口点开即由 _markModuleOpened 记账摘除）。琥珀色与属性色徽章区分，慢脉冲
+   提醒而不刺眼；最小化卡沿用上方 .minimized .graph-node-badge 的整条隐藏规则 */
+.graph-node-badge.graph-node-unread {
+  background: #b9791e !important;
+  color: #ffe9c4 !important;
+  animation: graph-unread-pulse 2.6s ease-in-out infinite;
+}
+
+@keyframes graph-unread-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.graph-node-sub {
+  width: auto !important;
+  margin: 0 !important;
+  font-size: calc(var(--fs-xs) * var(--graph-text-scale, 1)) !important;
+  font-weight: 600 !important;
+  color: var(--text-secondary) !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+.graph-node-label {
+  width: 100% !important;
+  font-size: calc(15px * var(--graph-text-scale, 1)) !important;
+  font-weight: 700 !important;
+  line-height: 1.5 !important;
+  color: var(--text-primary) !important;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  overflow-wrap: anywhere !important;
+}
+
+/* 技能计划标签（2026-11-16 第 4 步）：分析卡底部一行小标签，点开看模型给的理由。
+   只用主题令牌（--border / --text-secondary / --accent），五套主题自动跟色；没有计划时
+   前端整块不渲染，所以这里不必处理「空标签」形态。details/summary 原生开合，零 JS 状态。
+   2026-11-21 改小圆角：原 --r-pill 全圆角＋长技能名换行会撑成鼓胀大药丸（用户嫌不好看），
+   改 --r-sm 小圆角＋max-width/box-sizing/overflow-wrap 让换行只长高不撑宽，前缀用 accent 拉层次。 */
+.graph-skill-chip {
+  width: 100% !important;
+  margin-top: 10px !important;
+  font-size: calc(var(--fs-2xs) * var(--graph-text-scale, 1)) !important;
+  line-height: 1.5 !important;
+}
+
+.graph-skill-chip > summary.graph-skill-chip-summary {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  flex-wrap: wrap !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 2px 9px !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-sm) !important;
+  color: var(--text-secondary) !important;
+  background: color-mix(in srgb, var(--accent) 9%, transparent) !important;
+  cursor: pointer !important;
+  list-style: none !important;
+  overflow-wrap: anywhere !important;
+}
+
+.graph-skill-chip > summary.graph-skill-chip-summary::-webkit-details-marker {
+  display: none !important;
+}
+
+.graph-skill-chip[open] > summary.graph-skill-chip-summary {
+  color: var(--text-primary) !important;
+  border-color: var(--accent) !important;
+}
+
+.graph-skill-chip-prefix {
+  color: var(--accent) !important;
+  opacity: 0.95 !important;
+}
+
+.graph-skill-chip-sep {
+  opacity: 0.6 !important;
+}
+
+.graph-skill-chip-caret {
+  opacity: 0.55 !important;
+  transition: transform 0.18s ease !important;
+}
+
+.graph-skill-chip[open] .graph-skill-chip-caret {
+  transform: rotate(180deg) !important;
+}
+
+.graph-skill-chip-body {
+  margin-top: 6px !important;
+  padding: 6px 10px !important;
+  border-left: 2px solid var(--accent) !important;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0 !important;
+  background: color-mix(in srgb, var(--accent) 5%, transparent) !important;
+  color: var(--text-primary) !important;
+}
+
+.graph-skill-chip-why.is-empty {
+  opacity: 0.65 !important;
+}
+
+.graph-skill-chip-note {
+  margin-top: 4px !important;
+  color: var(--text-secondary) !important;
+  opacity: 0.8 !important;
+}
+
+.graph-node.minimized .graph-skill-chip {
+  display: none !important;
+}
+
+.graph-node-full-content {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  width: 100% !important;
+  margin-top: 10px !important;
+  color: var(--text-primary) !important;
+  font-size: calc(var(--fs-md) * var(--graph-text-scale, 1)) !important;
+  line-height: 1.75 !important;
+  overflow-wrap: anywhere !important;
+  /* max-height 由下方 .graph-node .graph-node-full-content 的动态上限统一决定 */
+  overflow-y: auto !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: var(--border) transparent !important;
+}
+
+.graph-node.resized .graph-node-full-content {
+  max-height: none !important;
+}
+
+/* 内容区高度随内容自适应（2026-09-26 用户拍板：生成完打开即完整可读，不拖不滚）。
+   旧的固定 520px 上限改为约一屏的动态上限（max 兜底防极矮窗口）：
+   内容不足一屏 → 节点刚好包住内容；超过保险线 → 仍走节点内滚动，防巨节点出视野。
+   对全部节点生效（含知识图谱/进阶学习/苏格拉底追问等模块大卡与支线回答）。 */
+.graph-node .graph-node-full-content {
+  max-height: max(320px, calc(100vh - 200px)) !important;
+}
+.graph-node-full-content::-webkit-scrollbar {
+  width: 6px !important;
+}
+
+.graph-node-full-content::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+
+.graph-node-full-content::-webkit-scrollbar-thumb {
+  background: var(--border) !important;
+  border-radius: var(--r-xs) !important;
+}
+
+.graph-node-full-content img,
+.graph-node-full-content iframe {
+  max-width: 100% !important;
+  border-radius: var(--r-md) !important;
+}
+
+.graph-node-module.graph-module-viz .graph-node-full-content {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+  overflow: hidden !important;
+}
+
+.graph-node-module.graph-module-viz .viz-card {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+  overflow: hidden !important;
+}
+
+.graph-node-module.graph-module-viz .viz-iframe {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+}
+
+.graph-node-module.graph-module-viz .graph-custom-node-render {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: 100% !important;
+  overflow: hidden !important;
+}
+
+.graph-node .mermaid-container {
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  scrollbar-width: thin !important;
+  scrollbar-color: var(--border) transparent !important;
+}
+
+.graph-node .mermaid-container::-webkit-scrollbar {
+  height: 6px !important;
+}
+
+.graph-node .mermaid-container::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+
+.graph-node .mermaid-container::-webkit-scrollbar-thumb {
+  background: var(--border) !important;
+  border-radius: var(--r-xs) !important;
+}
+
+.graph-node .mermaid-scroll-hint {
+  display: none !important;
+}
+
+.graph-node-actions {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  margin-top: auto !important;
+  padding-top: 12px !important;
+  position: relative !important;
+  z-index: 2 !important;
+  width: 100% !important;
+}
+
+.graph-node-actions button {
+  padding: 6px 12px !important;
+  border-radius: var(--r-md) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-primary) !important;
+  font-size: var(--fs-sm) !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+}
+
+.graph-node-actions button:hover {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  background: var(--btn-active-bg) !important;
+}
+
+/* ---------- 4. 工具栏 ---------- */
+/* 2026-09-24 拍板：摘掉玻璃胶囊（与右上角胶囊同质化），改裸图标浮层——
+   容器只留布局（定位/间距/层级），不带底色与磨砂；按钮直接浮在壁纸上，hover/激活才出小片。
+   别给逐个按钮套 backdrop-filter：十来个 blur 层白烧性能（胶囊时代的实测教训）。 */
+.graph-canvas-toolbar {
+  position: absolute !important;
+  right: 16px !important;
+  bottom: 16px !important;
+  top: auto !important;
+  left: auto !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+  z-index: var(--z-toolbar) !important;
+}
+
+/* 左簇（改图三件＋修改历史：历史面板 fixed 左下，触发钮同侧），与右簇分居两角 */
+.graph-canvas-toolbar--left {
+  right: auto !important;
+  left: 16px !important;
+}
+
+.graph-tool-btn {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: var(--r-md) !important;
+  /* 按钮静息透明无框：浮在壁纸上只是一枚枚图标，hover / 激活态才描边着色出底板 */
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  /* 图标墨色走主题变量：浅色是暖棕墨（--graph-tool-ink #54452a），不再是近黑的 #2a2418——
+     纯黑线性图标压在暖米色玻璃上像"贴上去的"，暖棕墨与环境同调又保住 8:1 以上对比度 */
+  color: var(--graph-tool-ink) !important;
+  font-size: 19px !important;
+  font-weight: 400 !important;
+  /* 自绘短标签（data-tip）的定位锚点 */
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: background 0.15s, border-color 0.15s, color 0.15s !important;
+  backdrop-filter: none !important;
+}
+
+.graph-tool-btn:hover {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  /* 底板走主题变量：深色是墨蓝，浅色是暖米（原来是写死的深墨蓝，浅色下 hover 会突兀发黑） */
+  background: var(--btn-active-bg) !important;
+}
+
+.graph-harness-btn-phi {
+  font-size: 21px;
+  line-height: 1;
+  font-weight: 700;
+  pointer-events: none;
+  font-family: "Cambria Math", "Times New Roman", serif;
+}
+
+.graph-tool-btn svg {
+  width: 19px !important;
+  height: 19px !important;
+  flex: none !important;
+  pointer-events: none !important;
+}
+
+/* ---------- 4.1 凹槽（2026-11-15 方案 B）----------
+   用户反馈「工具栏看不清」，拆因后三条：细线图标静息无承托、浮在壁纸纹理上发虚；
+   9 枚等距平铺让「+ −」（改视野）与「A− A+」（改字号）同权重挨着；⌂ ⌗ 这类 Unicode
+   字形在 19px 下糊成一团。对策是同族动作并进一个凹槽：槽自带 8% 文字色底，等于给
+   图标一层承托；槽内的分隔线再切「比例/适应」。散钮（搜索/更多/Φ/导出）保持裸图标，
+   2026-09-24 那条拍板（容器不挂底色、按钮静息透明）一字不改——底色只给凹槽，
+   冒烟对 .graph-canvas-toolbar 与 .graph-tool-btn 的裸装断言因此仍成立。
+   底色走 color-mix(--text-primary)：深色主题是淡白、浅色主题是淡墨，一套值两个方向都对。 */
+.graph-tool-group {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 1px !important;
+  padding: 2px !important;
+  border-radius: var(--r-md) !important;
+  background: color-mix(in srgb, var(--graph-tool-ink) 10%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--graph-tool-ink) 12%, transparent) !important;
+}
+
+/* 槽内按钮收到 32px（不写 background/border-color：让基础 :hover 与 .active 继续管，
+   否则同特指性下本条靠后会压掉悬停底板——浅色主题上表现为「点了没反应」） */
+.graph-tool-group .graph-tool-btn {
+  width: 32px !important;
+  height: 32px !important;
+  border-radius: var(--r-xs) !important;
+}
+
+.graph-tool-sep {
+  width: 1px !important;
+  height: 16px !important;
+  margin: 0 2px !important;
+  flex: none !important;
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent) !important;
+}
+
+/* 缩放读数：点一下回 100%。比图标暗一档（78% 墨色）——它是「状态」不是「按钮」，
+   但仍是可点的，所以挂在 button 上、保留 aria-label。tabular-nums 防 88%→100% 抖动。 */
+.graph-tool-btn.graph-zoom-readout {
+  width: auto !important;
+  min-width: 44px !important;
+  padding: 0 4px !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  letter-spacing: 0.01em !important;
+  font-variant-numeric: tabular-nums !important;
+  color: color-mix(in srgb, var(--graph-tool-ink) 78%, transparent) !important;
+  pointer-events: auto !important;
+}
+
+/* 字号档按钮（2026-11-15）：A− / A+ 仍是单行字面量——与 +/− 混淆的问题已由凹槽分组
+   解决（各占一槽、中间还有分隔线），不必再叠上标：19px 图标旁的上标小到像「A·」，
+   反而更难认。点小/点大后由 JS 把当前百分比写进 data-tip。 */
+.graph-tool-btn.graph-text-btn {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  letter-spacing: -0.02em !important;
+}
+
+/* ---------- 4.2 悬停短标签（替代原生 title）----------
+   系统 title 要悬停约一秒才出、样式也跟主题无关；这里自绘一个 180ms 后浮出的短标签
+   （文案 ≤9 字，AGENTS.md 硬规则 9）。延迟只挂在 :hover 上——离开时立刻消失，
+   否则鼠标移开后标签还要赖 0.18 秒。@media (hover: hover) 圈住，触屏上不留残影。 */
+@media (hover: hover) {
+  .graph-tool-btn[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%) translateY(3px);
+    padding: 4px 8px;
+    border-radius: var(--r-xs);
+    border: 1px solid var(--border);
+    background: var(--panel-bg);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+    letter-spacing: 0;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    z-index: 1;
+  }
+  .graph-tool-btn[data-tip]:hover::after,
+  .graph-tool-btn[data-tip]:focus-visible::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+    transition-delay: 0.18s;
+  }
+  /* 贴右缘的两枚（Φ / 导出）改右对齐：居中会让标签溢出视口右边界 */
+  .graph-canvas-toolbar > .graph-tool-btn:nth-last-child(-n+2)[data-tip]::after {
+    left: auto;
+    right: 0;
+    transform: translateY(3px);
+  }
+  .graph-canvas-toolbar > .graph-tool-btn:nth-last-child(-n+2)[data-tip]:hover::after {
+    transform: translateY(0);
+  }
+}
+
+/* ---------- 4.3 「更多」菜单（收低频审查项）----------
+   贴着工具栏右上展开（从右缘对齐、向上翻），槽内一条一项。
+   [hidden] 必须显式 display:none——本条把 display 定成 flex，会盖掉浏览器默认的
+   [hidden]{display:none}，菜单就永远收不回去。 */
+.graph-tool-more-menu {
+  position: absolute !important;
+  right: 0 !important;
+  bottom: calc(100% + 10px) !important;
+  min-width: 158px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1px !important;
+  padding: 5px !important;
+  border-radius: var(--r-md) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--panel-bg) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.26) !important;
+  z-index: 2 !important;
+}
+
+.graph-tool-more-menu[hidden] {
+  display: none !important;
+}
+
+.graph-more-item {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100% !important;
+  padding: 7px 9px !important;
+  border: none !important;
+  border-radius: var(--r-xs) !important;
+  background: transparent !important;
+  color: var(--text-primary) !important;
+  font-family: inherit !important;
+  font-size: var(--fs-sm) !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transition: background 0.14s, color 0.14s !important;
+}
+
+.graph-more-item:hover {
+  background: var(--btn-active-bg) !important;
+  color: var(--accent) !important;
+}
+
+.graph-more-item svg {
+  width: 16px !important;
+  height: 16px !important;
+  flex: none !important;
+  opacity: 0.9;
+}
+
+/* 自动整理双份入口（2026-11-15 用户回拍「常用项不该收起来」）：宽屏在主栏露散钮、
+   ⋯ 里这份隐藏；只在 ≤560px 反过来。两份共用 onclick，display:none 的那份不进 tab
+   序，不会重复触发。为什么要有副本：窄屏右簇已经压到 306px，320px 屏只剩 312px 可用，
+   再加一枚 28px 散钮＋1px gap 就顶出右缘了。 */
+.graph-more-item--compact {
+  display: none !important;
+}
+@media (max-width: 560px) {
+  .graph-canvas-toolbar .graph-tool-arrange {
+    display: none !important;
+  }
+  .graph-tool-more-menu .graph-more-item--compact {
+    display: flex !important;
+  }
+}
+/* 窄屏（2026-11-15 随方案 B 重算，同日追加自动整理后用 Playwright 量过 rect 再修）：
+   桌面 38px 一排宽裕，但右簇含两个凹槽，375px 屏上会顶出右缘。压到 28px / 槽内边距
+   1px 后，原来 gap:1px + sep margin:2px 实测宽 319px（不是先前估的 306px）——320px 屏
+   可用 312px，左缘会被切掉 7px；且右簇实测高 42px，左簇 bottom:46px 仍与它叠 4px。
+   现改外层 gap:0（−6px）、sep margin 0 1px（−2px）→ 311px 刚好；左簇抬到 56px 留
+   6px 间隙。两簇若挤同一行，320px 屏必然重叠，右簇之上还要留「⋯」菜单的翻出空间。 */
+@media (max-width: 560px) {
+  .graph-canvas-toolbar {
+    gap: 0 !important;
+    right: 8px !important;
+    bottom: 8px !important;
+  }
+  .graph-canvas-toolbar--left {
+    left: 8px !important;
+    right: auto !important;
+    bottom: 56px !important;
+  }
+  .graph-canvas-toolbar .graph-tool-btn {
+    width: 28px !important;
+    height: 28px !important;
+  }
+  .graph-tool-group {
+    padding: 1px !important;
+  }
+  .graph-tool-btn.graph-zoom-readout {
+    min-width: 34px !important;
+    font-size: 11px !important;
+  }
+  .graph-tool-sep {
+    margin: 0 1px !important;
+  }
+  .graph-canvas-toolbar .graph-tool-btn.graph-text-btn {
+    font-size: 13px !important;
+  }
+  .graph-canvas-toolbar .graph-tool-btn svg {
+    width: 16px !important;
+    height: 16px !important;
+  }
+  .graph-tool-more-menu {
+    min-width: 140px !important;
+  }
+}
+.chat-header .header-actions .header-btn.run-gen-btn,
+.chat-header .header-actions #runAllBtn {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+}
+
+.chat-header .header-actions .header-btn.run-gen-btn:disabled,
+.chat-header .header-actions #runAllBtn:disabled {
+  background: var(--btn-bg) !important;
+  border-color: var(--btn-border) !important;
+  color: var(--text-secondary) !important;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.chat-header .header-actions .header-btn.run-gen-btn:not(:disabled):hover,
+.chat-header .header-actions #runAllBtn:not(:disabled):hover {
+  background: var(--accent-hover) !important;
+  border-color: var(--accent) !important;
+  color: var(--on-accent) !important;
+}
+
+.app-container .progress-status {
+  position: fixed;
+  top: 104px;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  z-index: var(--z-panel);
+  border: none;
+  border-radius: var(--r-pill);      /* 真胶囊：与极光磨砂玻璃同一套语言 */
+  padding: 7px 14px;
+  overflow: hidden;
+  max-width: min(550px, calc(100vw - 24px));
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+.app-container .progress-status .status-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 任务面板挂上来时（tasks.js 的 _dockTaskPanel），胶囊要让出底角、收投影，
+   好让「胶囊头 + 面板身」读作一整块。面板侧的顶角在 styles.css 的 .task-panel--docked。
+   挂在 .progress-status 之下而非裸类：胶囊有 .dragged（拖过）态，规则得跟着一起生效。
+   2026-11-12 补：胶囊改成短形态后闲时只有 188px，_dockTaskPanel 会把它的 width
+   撑到面板同宽。撑开之后两件事跟着变——① 内容要居中，否则 188px 的内容贴在
+   360px 的条左边、右边空一大截，像没写完；② max-width 必须放开，不然窄屏下
+   CSS 的 min(550px, 100vw-24px) 会把 inline width 再压回去，比面板窄几个像素，
+   接缝处又露出台阶。宽度上限由 JS 的 maxW（min(560, viewW-16)）兜着。 */
+.app-container .progress-status.aurora-glass--dock-host {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  justify-content: center;
+  max-width: none;
+}
+
+/* 小屏（≤480px）釜底抽薪：胶囊直接定宽，绕开 Chrome 对 shrink-to-fit flex 容器
+   固有宽度的坑（可缩子项只按 min-width 计入，见 canvas-modules.md 2026-09-26 拍板）；
+   进度条改为弹性填充，文字设 3.5em 底线——任何宽度下至少渲染一个字 + 省略号，
+   耗时位让位隐藏。宽度都显式了，不再依赖固有宽度计算。 */
+@media (max-width: 480px) {
+  .app-container .progress-status { width: calc(100vw - 24px); }
+  .app-container .progress-status .status-progress { flex: 1 1 90px; min-width: 0; }
+  .app-container .progress-status .status-text { min-width: 3.5em; }
+  .app-container .progress-status .elapsed-time { display: none; }
+  .app-container .progress-status .stream-speed { display: none; }
+}
+
+/* ---------- 糖果·进度胶囊：节点卡质感（2026-11-21 用户拍板）----------
+ * 演变史四轮：① 11-13 早（1575dd2）深色专属节点卡质感（方角＋粉书脊＋渐变卡面＋控制钮
+ *   玻璃化）；② 同日晚（fa7ef0a）用户要求深浅统一，整块删掉退回家族 compact 药丸，留下
+ *   「别再加深色专属胶囊块」警告；③ 11-21 用户看着改款后的平药丸拍板「质感改成和节点
+ *   一样」——本次把节点卡配方做成**深浅成对**（配方同构、令牌各走各的，与节点皮肤
+ *   candy 的深浅成对口径一致）：既守 ② 的「深浅统一」，又满足 ③ 的「节点卡质感」；
+ * ④ 同日追加：6px 书脊在胶囊的小身高＋全圆角上顺边框鼓成一道月牙（用户截图指认），
+ *   拍板「薄一点」——胶囊书脊减到 3px（节点卡仍 6px 不动），其余配方维持同构。
+ * 配方逐项抄本文件 [data-node-skin="candy"] .graph-node（8847 深色块／8839 浅色块，
+ * 唯书脊 3px 与卡不同，见演变史④），
+ * attr 位一律换 var(--accent)——--node-attr 只由渲染层逐节点内联注入，胶囊身上没有、
+ * 引用即整条失效（皮肤段头注释 ★ 的坑）。浅色卡面必须用浅色节点的「白纱」配方
+ * （attr 36%＋bg-panel 基）：深色配方进浅色会复现 2026-10-01 的「灰米薄膜」老 bug。
+ * --cd-line/--cd-shadow 定义在 html[data-node-skin="candy"] 上（8812 段，家族切换时
+ * data-node-skin 与 data-panel-skin 同步挂），胶囊可直引。
+ * 选择器 (0,4,1) 压过 .app-container .progress-status (0,2,0) 与家族 .aurora-glass
+ * (0,2,1)；background 简写在这里合法（styles.css 基础规则禁写 background 的约束只管
+ * 那条基态块，冒烟切片也只扫它）。dock-host 补 !important 底角归零——本块圆角带
+ * !important，不补会把「胶囊头＋面板身」的接缝顶圆。 */
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status {
+  border-radius: var(--r-lg) !important;
+  border-color: var(--cd-line) !important;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 72%, var(--text-primary)) !important;
+  background: linear-gradient(
+    170deg,
+    color-mix(in srgb, var(--accent) 13%, transparent),
+    color-mix(in srgb, var(--text-primary) 9%, transparent)
+  ) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  backdrop-filter: blur(16px) !important;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--accent) 12%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+html[data-theme="light"][data-panel-skin="candy"] .app-container .progress-status {
+  border-radius: var(--r-lg) !important;
+  border-color: var(--cd-line) !important;
+  border-left: 3px solid color-mix(in srgb, var(--accent) 72%, var(--text-primary)) !important;
+  background: linear-gradient(
+    170deg,
+    color-mix(in srgb, var(--accent) 36%, transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--bg-panel) 93%, var(--accent)) 96%, transparent)
+  ) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  backdrop-filter: blur(16px) !important;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--accent) 14%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+/* 停靠宿主（任务面板挂底角）：柔光改贴地小影＋底角归零——大投影糊在面板顶边（night 块
+   2026-10-27 同款教训）；底角归零要在本文件补 !important，上方基础 dock-host 的让位
+   （border-bottom-*-radius: 0）不带 !important，会被本块圆角压掉。 */
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status.aurora-glass--dock-host {
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  box-shadow:
+    0 6px 16px color-mix(in srgb, var(--overlay-bg) 42%, transparent) !important;
+}
+html[data-theme="light"][data-panel-skin="candy"] .app-container .progress-status.aurora-glass--dock-host {
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  box-shadow:
+    0 6px 14px color-mix(in srgb, var(--accent) 18%, transparent) !important;
+}
+/* 控制钮玻璃化（深色）：节点卡小玻璃钮同款混色（text-primary 8% 底／30% 线）——裸钮在
+   深色卡面上会消失；浅色卡面亮，基态「去框 hover 才浮底」直接立在卡上不动。
+   开始键保留「全胶囊唯一主操作」身份：半透粉玻璃＋粉描边、图标转白——半透粉上沿用
+   深色三角（#06101f）会糊回底色。圆角从药丸改控件档 --r-md，与节点卡小钮同一套曲线。 */
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status .status-control-btn {
+  border: 1px solid color-mix(in srgb, var(--text-primary) 30%, transparent) !important;
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
+  border-radius: var(--r-md) !important;
+}
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status .status-control-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 14%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent) !important;
+  color: var(--text-primary) !important;
+}
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status .status-control-btn:disabled {
+  background: transparent !important;
+  border-color: color-mix(in srgb, var(--text-primary) 14%, transparent) !important;
+}
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status .status-run-btn {
+  background: color-mix(in srgb, var(--accent) 30%, transparent) !important;
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent) !important;
+  color: var(--white) !important;
+}
+html[data-theme="dark"][data-panel-skin="candy"] .app-container .progress-status .status-run-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 42%, transparent) !important;
+  color: var(--white) !important;
+}
+
+.graph-new-session-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(680px, 90vw);
+  display: flex;
+  justify-content: center;
+  z-index: 2;
+}
+
+.graph-new-session-node {
+  position: relative !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 680px !important;
+}
+
+.graph-new-session-node .graph-node-label {
+  font-size: 17px !important;
+}
+
+.graph-new-session-input {
+  width: 100%;
+  min-height: 56px;
+  max-height: 160px;
+  resize: vertical;
+  box-sizing: border-box;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.6;
+  outline: none;
+}
+
+.graph-new-session-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--btn-active-border);
+}
+
+.graph-new-session-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.graph-new-session-btn {
+  border: 1px solid var(--accent);
+  background: var(--btn-active-bg);
+  color: var(--accent);
+  border-radius: var(--r-md);
+  padding: 8px 16px;
+  font-size: var(--fs-md);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* ---------- 6. 移动端适配 ---------- */
+@media (max-width: 768px) {
+  .app-container .graph-workspace {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-height: none !important;
+  }
+
+  .graph-node {
+    min-width: 260px !important;
+    max-width: 92vw !important;
+    padding: 12px 14px !important;
+  }
+
+  .graph-node-label {
+    font-size: calc(var(--fs-lg) * var(--graph-text-scale, 1)) !important;
+  }
+
+  .graph-node-full-content {
+    /* 移动端同口径：约一屏动态上限（与桌面统一，2026-09-26） */
+    max-height: max(320px, calc(100vh - 200px)) !important;
+    overflow-y: auto !important;
+  }
+
+  .graph-new-session-wrap {
+    width: min(520px, 92vw);
+  }
+
+  .graph-new-session-node {
+    padding: 12px 14px !important;
+  }
+
+  .graph-new-session-input {
+    font-size: 16px;
+  }
+}
+
+/* ---------- 7. 浅色模式优化 ----------
+   节点/连线的浅色值统一由第 9 节变量驱动，
+   避免这里的高优先级 box-shadow/filter 绕过变量过渡，
+   导致“深色→浅色”切换时气泡光晕瞬间跳变。 */
+[data-theme="light"] .graph-tool-btn {
+  /* 只收窄到"浅色下描边更淡"这一件事：background / color 一律交回基础规则。
+     原因：本条特指性（0,2,1）高于基础 `.graph-tool-btn`（0,1,1）**也高于** `.graph-tool-btn:hover`（0,2,1 但更靠前），
+     在这里写 `background: transparent` 或写死 `color`，会把 :hover/:active 的底板与字色一起压掉——
+     浅色下悬停就只剩描边变化（用户看不出按钮"活"了没有）。图标墨色同理走基础规则的 --graph-tool-ink。 */
+  border-color: rgba(120, 100, 70, 0.2) !important;
+}
+
+/* ---------- 7.1 浅色工具按钮承托（方案 A，7.2 升到 B 分档）----------
+   用户反馈「深色还可以，浅色有些主题不够清晰」：深色有 55% 压暗纱垫底，浅色按
+   2026-10-04 拍板是裸壁纸，按钮又是 9-24 拍板的静息透明裸图标，对比度全交给壁纸
+   亮度决定——素纸/糖果这类亮壁纸的高光会吃掉细线图标与边框。这里**只**给浅色
+   静息态补一层底板＋实色描边＋极轻投影，深色一字不改。
+   承托只认 --chrome-surface / --chrome-ink 两个令牌，其余全部 color-mix 派生；
+   7.2 按壁纸套覆盖这两个值即可分档，不必再复制规则。
+   刻意不写进上面那条 [data-theme="light"] .graph-tool-btn 块：它特指性 (0,2,1) 高于
+   基础 :hover，写 background/color 会把悬停与 .active 的反馈一起压掉（冒烟有断言守着）。
+   用 :not() 只在静息态命中，hover / :focus-visible / .active / [aria-pressed=true]
+   自动让位给既有状态样式——Φ 激活的金色圆、选择文字与联系模式的 accent 底原样保留。
+   容器仍只留布局（不挂底色/磨砂），符合 9-24 拍板；承托落在按钮自身。 */
+[data-theme="light"] .graph-canvas-toolbar .graph-tool-btn:not(:hover):not(:focus-visible):not(.active):not([aria-pressed="true"]) {
+  background: var(--chrome-surface) !important;
+  border-color: color-mix(in srgb, var(--chrome-ink) 45%, transparent) !important;
+  color: var(--chrome-ink) !important;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--chrome-ink) 16%, transparent) !important;
+}
+[data-theme="light"] .graph-canvas-toolbar .graph-tool-btn:hover,
+[data-theme="light"] .graph-canvas-toolbar .graph-tool-btn:focus-visible {
+  background: color-mix(in srgb, var(--chrome-surface) 84%, var(--chrome-ink) 16%) !important;
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--chrome-ink) 22%, transparent) !important;
+}
+/* 凹槽／分隔线／读数都从同一对令牌派生，跟着壁纸套一起换族 */
+[data-theme="light"] .graph-tool-group {
+  background: color-mix(in srgb, var(--chrome-surface) 78%, transparent) !important;
+  border-color: color-mix(in srgb, var(--chrome-ink) 28%, transparent) !important;
+}
+[data-theme="light"] .graph-tool-sep {
+  background: color-mix(in srgb, var(--chrome-ink) 32%, transparent) !important;
+}
+[data-theme="light"] .graph-tool-btn.graph-zoom-readout {
+  color: var(--chrome-ink) !important;
+}
+
+/* ---------- 7.2 按壁纸套分档（2026-11-15 方案 B）----------
+   量化口径：Edge canvas 把五套浅色横版壁纸按 cover 铺成 1120×320 后，采样工具条
+   所在的底部左右区域（WCAG 相对亮度近似 0–255）与标准差：
+     素纸 233/234 sd 1.7（暖米近纯平）  糖果 224/241 sd 5（左粉云右近白）
+     霓虹 238/239 sd 7.6（冷白蓝）      山影 197/198 sd 8.6（冷灰，全场最暗）
+     星夜 204/204 sd 58（光斑最花；浅色另有 20% 奶白纱，实际约 211）
+   A 一套通吃的近白底板：亮壁纸上只比背景亮 9~15（边界全靠描边、高光易吃掉），
+   暗／花壁纸上却亮 40+（像贴了一排白块）。B 按亮度反向补：
+     亮壁纸 → 底板略压暗（暗 10~16）、不透明度 0.92 压住高光；
+     暗／花壁纸 → 底板提亮稳波动（亮 30 上下），星夜 0.90 不透明把 sd 58 压到 ~6。
+   墨色按五套签名轴各走各的，不统一成一套高对比（素纸暖棕／糖果紫红／山影墨青／
+   霓虹蓝灰／星夜靛蓝）——差异按材质→几何→结构分层，配色放最后。
+   只覆盖这两个令牌；家族块 data-panel-skin 改过的四个 INK_TOKENS 一律不碰，
+   深浅成对回填的冒烟断言不受影响。首屏 data-wallpaper 未落时走 7.1 默认值。 */
+html[data-theme="light"][data-wallpaper="paper"] {
+  --chrome-surface: rgba(230, 222, 206, 0.92);
+  --chrome-ink: #3a2e1c;
+}
+html[data-theme="light"][data-wallpaper="candy"] {
+  --chrome-surface: rgba(238, 227, 231, 0.92);
+  --chrome-ink: #4b2a3d;
+}
+html[data-theme="light"][data-wallpaper="neon"] {
+  --chrome-surface: rgba(222, 230, 238, 0.92);
+  --chrome-ink: #243746;
+}
+html[data-theme="light"][data-wallpaper="mountain"] {
+  --chrome-surface: rgba(238, 240, 238, 0.86);
+  --chrome-ink: #2b3a3f;
+}
+html[data-theme="light"][data-wallpaper="night"] {
+  --chrome-surface: rgba(245, 248, 252, 0.90);
+  --chrome-ink: #25344d;
+}
+
+/* ---------- 8. 节点交互动画（主题过渡已删 2026-10-01） ----------
+   这条 (0,1,0) 过渡只服务 hover 光晕/透明度等交互，主题翻转时被 styles.css 的
+   html.theme-switching 毯子 (0,1,1) 压住、不参与切换。原第 9 节节点/连线上的
+   变量过渡（--graph-bubble-*/--graph-edge-*）是切换渐变的画布部分，已随渐变删除。 */
+.graph-node {
+  transition: background 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease, opacity 0.35s ease !important;
+}
+
+/* ---------- 9. 深浅色统一主题系统 ---------- */
+@property --graph-bubble-start { syntax: '<color>'; inherits: true; initial-value: rgba(16, 24, 46, 0.97); }
+@property --graph-bubble-end { syntax: '<color>'; inherits: true; initial-value: rgba(16, 24, 46, 0.97); }
+@property --graph-bubble-border { syntax: '<color>'; inherits: true; initial-value: rgba(255, 255, 255, 0.12); }
+@property --graph-bubble-glow { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.32); }
+@property --graph-bubble-shadow { syntax: '<color>'; inherits: true; initial-value: rgba(0, 0, 0, 0.38); }
+@property --graph-edge-color { syntax: '<color>'; inherits: true; initial-value: #4a9eff; }
+@property --graph-edge-glow { syntax: '<color>'; inherits: true; initial-value: rgba(74, 158, 255, 0.45); }
+
+/* 画布字号档（2026-11-15）：节点内文字字号统一乘这个无单位系数，1＝原始尺寸。
+   只作用于「读的字」（标题/副标题/正文/编辑框/全屏阅读层），不碰角标、按钮、端口
+   这些按尺寸画的零件——它们跟着放大会撑破头部一行。改这个变量由 graph-interact.js
+   的 graphTextScaleStep 写（同时在 :root 上落 inline style，优先级高于此处默认值）。 */
+:root {
+  --graph-text-scale: 1;
+  --graph-bubble-start: rgba(16, 24, 46, 0.97);
+  --graph-bubble-end: rgba(16, 24, 46, 0.97);
+  --graph-bubble-border: rgba(255, 255, 255, 0.12);
+  --graph-bubble-glow: rgba(74, 158, 255, 0.28);
+  --graph-bubble-shadow: rgba(0, 0, 0, 0.38);
+  /* 2026-10-10 T252 对齐：画布强调色跟面板 accent 走（霓虹家族下即星阑紫，默认族即极光蓝）；
+     浅色档黄色边（下方 [data-theme="light"] 重定义）是拍板值，不受此行影响 */
+  --graph-edge-color: var(--accent);
+  --graph-edge-glow: color-mix(in srgb, var(--accent) 42%, transparent);
+  /* 玻璃节点底座（blank / human_note 等皮肤分层的最底一层；深浅各一套） */
+  --node-glass-base: rgba(12, 18, 36, 0.90);
+  /* 人工家族墨色（我的回答 / 我的理解 / 我的总结 共用一色）。深浅两档是必须的：这个色同时
+     当属性标签文字与书脊用，深色底要够亮、暖米底要够暗，两边才都有对比。
+     旧值 #64748b 是冷灰蓝（色相 215°）——与数学视角 #3b82f6（217.2°）同色相、与「AI 生成空白」
+     #94a3b8（215°，这个灰在本应用里表示「还没生成」）几乎同族，纸上读起来就是脏灰。 */
+  --ink-human: #b5793f;
+  /* 人工家族第二色：我的理解（批注/笔记）专用。同一个「墨」的语言里换色相不换调子
+     ——同为低彩度，与我的回答/我的总结（赭墨）并排能一眼分开，又不会被误读成 AI 那一侧的高饱和色。
+     色相 136° 落在调色板最空的一带（最近的知识点 83.7°、AI 回答 160.1°，两侧各留 24° 以上）。 */
+  --ink-note: #66a376;
+  /* 节点配方色板（P1，D-R8）：用户配方可选的「墨」族成对色（深浅各一套）。
+     全部低彩度、与 AI 侧高饱和节点色拉开调子；色相彼此隔开、也与上方两支墨错开。
+     JS 侧只引用令牌名（graph-recipes.js 的 RECIPE_PALETTE），不出现 hex——
+     style_debt 的 jsColorLiterals（T8）不受影响，令牌定义本身不计泄漏。 */
+  --ink-amber: #d9b45c;
+  --ink-blue: #85a9e8;
+  --ink-rose: #e08a9f;
+  --ink-teal: #74bfa8;
+  --ink-violet: #b599e0;
+  /* 节点属性色板（T166）：画布节点/端口/配方色点的色值事实源，与下方 .graph-attr-*
+     的 --node-attr 同值同源。JS 侧只引用令牌名（graph.js GRAPH_NODE_ATTRIBUTES /
+     graph-recipes.js / quiz-render.js），不出现 hex——同 --ink-* 口径，
+     style_debt 的 jsColorLiterals 不受影响，令牌定义本身不计泄漏。
+     深浅主题共用一套（现状即如此，不随 data-theme 变）。 */
+  --node-question: #4a9eff;
+  --node-followup: #6366f1;
+  --node-answer: #10b981;
+  /* 直接回答（2026-10-24 深夜定色）：绿族亮一档，与问题分析 #10b981 相邻两绿可辨，
+     「AI 给出的回答」家族语义不变。特意不用薄荷绿 #34d399——那已是修改历史
+     「新增/将回」高亮环的语义色（.graph-diff-add / .graph-diff-will-return），
+     同一画布两义互相冲淡 */
+  --node-direct: #4ade80;
+  --node-physics: #f59e0b;
+  --node-math: #3b82f6;
+  --node-graph: #0891b2;
+  --node-viz: #f472b6;
+  --node-socratic: #f43f5e;
+  --node-learn: #a855f7;
+  --node-ai-eval: var(--node-physics);
+  --node-hub: #eab308;
+  --node-junction: #64748b;
+  --node-summary: #0d9488;
+  --node-source: #06b6d4;
+  --node-knowledge: #84cc16;
+  --node-relation: var(--node-socratic);
+  --node-any: #94a3b8;
+  /* 分组框默认色（graph-data.js/_renderGroupHtml 与新分组创建读它） */
+  --graph-group-default: #38bdf8;
+  /* 海报导出配色（T166）：graph-poster.js 读计算值（canvas 不认 var()），深浅两档 */
+  --poster-dot: rgba(230,235,245,.06);
+  --poster-border: rgba(255,255,255,.16);
+  --poster-card: rgba(255,255,255,.055);
+  --poster-card-border: rgba(255,255,255,.14);
+  --poster-edge: rgba(148,163,189,.5);
+  /* 知识大陆航线色（T166）：graph-continent-edges.js 读计算值（SVG 属性不认 var()）。
+     gold 两档由大陆视图的主题参数选择（不随 data-theme 自动切，保持与原逻辑一字不差） */
+  --route-gold-dark: rgba(217, 164, 65, 0.9);
+  --route-gold-light: rgba(191, 91, 27, 0.92);
+  --route-neutral: rgba(150, 156, 170, 0.8);
+  --route-default: rgba(74, 158, 255, 0.85);
+  /* 画布工具栏图标墨色：深色=冷白，浅色=暖棕墨（用户反馈浅色下纯黑图标与暖米色环境违和） */
+  --graph-tool-ink: #f0f4f8;
+}
+
+[data-theme="light"] {
+  --node-glass-base: rgba(255, 252, 246, 0.94);
+  --ink-human: #8a5a2c;
+  --ink-note: #407751;
+  --ink-amber: #8f6d24;
+  --ink-blue: #3c5f9c;
+  --ink-rose: #9e4a60;
+  --ink-teal: #2f7a66;
+  --ink-violet: #6e569f;
+  --graph-tool-ink: #54452a;
+  /* 浅色工具按钮承托（方案 A 起、7.2 升到 B 分档）：只认两个主令牌——
+     --chrome-surface（底板）与 --chrome-ink（墨色）；描边／悬停／凹槽／分隔线全部
+     color-mix 派生，按壁纸套只需覆盖这两个值。深色不定义，基础规则仍落回
+     transparent（9-24 裸装拍板在深色侧继续成立）；首屏 data-wallpaper 未落时走这套默认。 */
+  --chrome-surface: rgba(255, 252, 245, 0.88);
+  --chrome-ink: #54452a;
+  --graph-bubble-start: rgba(120, 100, 70, 0.10);
+  --graph-bubble-end: rgba(255, 253, 247, 0.98);
+  --graph-bubble-border: rgba(120, 100, 70, 0.2);
+  --graph-bubble-glow: rgba(255, 255, 255, 0);
+  --graph-bubble-shadow: rgba(90, 70, 40, 0.16);
+  --graph-edge-color: #eab308;
+  --graph-edge-glow: rgba(234, 179, 8, 0.30);
+  /* 海报导出配色浅色档（T166，与 :root 深色档对应） */
+  --poster-dot: rgba(15,23,42,.07);
+  --poster-border: rgba(15,23,42,.16);
+  --poster-card: rgba(255,255,255,.92);
+  --poster-card-border: rgba(15,23,42,.14);
+  --poster-edge: rgba(71,85,105,.5);
+}
+
+/* ---------- 节点卡面模板（2026-10-10 统一）：一类一张卡，类型只差颜色 ----------
+   旧版此处每类型一块手抄 rgba（user/answer/hub/summary/note/root/六模块，深浅各
+   一遍共 26 块）。现在卡面材质只有下面基础规则一条，类型差异全部是 --node-attr
+   （渲染层每节点内联注入）的派生：染色/描边/光晕从属性色 color-mix 出来，深浅
+   主题只调配比；end（卡底）与 shadow 不在类型层定义，随主题基座
+   （:root / [data-theme="light"]）走。新节点类型 = 定义一个属性色令牌，零 CSS 分块。 */
+.graph-node {
+  --graph-bubble-start: color-mix(in srgb, var(--node-attr, var(--accent)) 14%, transparent);
+  --graph-bubble-border: var(--node-attr, var(--accent));
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr, var(--accent)) 32%, transparent);
+}
+
+[data-theme="light"] .graph-node {
+  --graph-bubble-start: color-mix(in srgb, var(--node-attr, var(--accent)) 18%, transparent);
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr, var(--accent)) 26%, transparent);
+}
+
+/* ---------- 6.5 配方节点卡片：与内置节点只差颜色（2026-10-09 用户验收反馈）----------
+   六个内置模块卡各有「4px 彩框（左 7px）＋ 14% 彩色渐变 ＋ 彩色辉光」，配方节点
+   （graph-attr-recipe）此前一条卡片级规则都没有——只剩 1px 白描边的近黑卡，用户
+   上手一眼判「和别的节点不是一个样式」。这里补齐同款卡片配方，颜色统一取
+   --node-attr（渲染层 graph-render.js 按配方 appearance 注入：色板令牌或自由色
+   掺混），于是配方节点与内置节点的区别只剩颜色——名称/出口/载体本就是配方参数。
+   只覆盖 start/border/glow 三枚：--graph-bubble-end 与 --graph-bubble-shadow 仍
+   随主题基座（深色深底/浅色暖底），换了主题不用改这里。
+   排除 .graph-node-draft：从配方端口拖出的草稿小卡保持原有的轻量样式。 */
+[data-theme="dark"] .graph-node.graph-attr-recipe:not(.graph-node-draft),
+[data-theme="light"] .graph-node.graph-attr-recipe:not(.graph-node-draft) {
+  border-color: var(--node-attr) !important;
+  border-width: 4px !important;
+  border-left-width: 7px !important;
+  --graph-bubble-start: color-mix(in srgb, var(--node-attr) 14%, transparent);
+  --graph-bubble-border: var(--node-attr);
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr) 30%, transparent);
+}
+
+[data-theme="light"] .graph-node.graph-attr-recipe:not(.graph-node-draft) {
+  --graph-bubble-start: color-mix(in srgb, var(--node-attr) 18%, transparent);
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr) 26%, transparent);
+}
+
+.graph-node,
+[data-theme="dark"] .graph-node,
+[data-theme="light"] .graph-node {
+  background: linear-gradient(135deg, var(--graph-bubble-start) 0%, var(--graph-bubble-end) 60%) !important;
+  border-color: var(--graph-bubble-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 34px var(--graph-bubble-glow), 0 14px 44px var(--graph-bubble-shadow) !important;
+}
+
+[data-theme="dark"] .graph-node:hover,
+[data-theme="light"] .graph-node:hover {
+  border-color: var(--graph-bubble-border) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 40px var(--graph-bubble-glow), 0 14px 44px var(--graph-bubble-shadow) !important;
+}
+
+[data-theme="dark"] .graph-node.selected,
+[data-theme="light"] .graph-node.selected {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--node-attr, var(--accent)) 30%, transparent), 0 20px 56px var(--graph-bubble-shadow) !important;
+}
+
+[data-theme="dark"] .graph-node.dragging,
+[data-theme="light"] .graph-node.dragging {
+  box-shadow: 0 24px 64px var(--graph-bubble-shadow) !important;
+}
+
+.graph-edge {
+  stroke: var(--graph-edge-color) !important;
+  /* 2026-10-01 主题渐变删除：颜色类过渡去掉（只在换主题时变）；opacity 保留服务显隐交互 */
+  transition: opacity 0.35s ease !important;
+}
+
+/* 性能修复：不再给每个节点单独开 GPU 合成层（will-change）。
+   世界容器 .graph-canvas-inner 仍保留 will-change，画布整体平移/缩放依旧走合成器；
+   去掉节点级提升后，图层纹理从 N+1 层降为 1 层，显存压力与灰白瓦片伪影随之消除。 */
+

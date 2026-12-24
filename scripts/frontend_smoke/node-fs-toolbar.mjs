@@ -2,7 +2,7 @@
 // 范围：本页全屏阅读层浮条 ＋ 新窗口预览页内嵌浮条 ＋ 预览壳转发桥。
 // 只写同步用例——共享沙箱教训：异步用例不能和重置沙箱的同步用例同文件（AGENTS.md）；
 // 行为验证靠浏览器真机档（当日日志有验收清单），这里守住「符号在、接线对、坏拼接当场炸」。
-import { check, code, sandbox, fs, vm } from './_runner.mjs';
+import { readCss, check, code, sandbox, fs, vm, readJs } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 
@@ -500,7 +500,7 @@ export function run() {
   });
 
   check('node-fs-toolbar: graph-custom 集成点（overlay 带节点上下文/新窗口造 token/file:// 关桥/浮条随层收）', () => {
-    const src = readSrc('src/static/js/graph-custom.js');
+    const src = readJs('src/static/js/graph-custom.js');
     if (!src.includes('overlay.dataset.nodeFsId') || !src.includes('attachNodeFsSelectionBar(overlay)')) return false;
     if (!src.includes('bridge: true') || !src.includes('bridge: false')) return false;
     if (!src.includes('_buildContentPreviewPage(title, contentHtml, ctx)')) return false;
@@ -531,7 +531,7 @@ export function run() {
   });
 
   check('node-fs-toolbar: 新窗口交接键按 token 分键（486：静态单键连开两扇必串窗）', () => {
-    const gc = readSrc('src/static/js/graph-custom.js');
+    const gc = readJs('src/static/js/graph-custom.js');
     // 键带 token 后缀；token 走 URL（window.open 那一刻唯一可靠的逐窗通道）
     if (!gc.includes("'phymathia_content_preview_' + handoffToken")) return false;
     if (!gc.includes("'phymathia_content_preview_theme_' + handoffToken")) return false;
@@ -593,7 +593,7 @@ export function run() {
     if (!script.includes('postAction("followup",composed,ROUTE)')) return false; // 档位随消息走
     if (!script.includes('route:String(route||"")')) return false;  // 消息体带 route 字段
     if (!/"route":"direct"/.test(script)) return false;             // 初始值按主应用那档带过去
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     if (!css.includes('.node-fs-route-btn.is-current')) return false;
     return true;
   });
@@ -762,7 +762,7 @@ export function run() {
   });
 
   check('node-fs-toolbar: 浮条样式进 graph-override.css（胶囊＋引文输入行＋图标方形钮＋加粗 B 字形）', () => {
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     if (css.includes('.node-fs-more') || css.includes('node-fs-menu-item')) return false; // ⋯ 菜单已随工具条收窄退役
     if (!css.includes('.node-fs-btn--icon') || !css.includes('.node-fs-btn svg')) return false;
     // 2026-12-09 命令按钮全图标化：旧的「窄屏藏文字显示 data-icon」兜底已删
@@ -932,7 +932,7 @@ export function run() {
   });
 
   check('node-fs-edit: 接线三处——头部按钮资格闸/关闭守卫/浮条编辑态收声，加粗老调用零变化', () => {
-    const gc = readSrc('src/static/js/graph-custom.js');
+    const gc = readJs('src/static/js/graph-custom.js');
     if (!gc.includes("typeof _nodeFsEditAvailable === 'function' && _nodeFsEditAvailable(node)")) return false;
     if (!gc.includes('data-mact="fs-edit"')) return false; // 516 后全屏层编辑钮走 document 级弹层总线
     if (!gc.includes("typeof _nodeFsEditCloseGuard === 'function' && _nodeFsEditCloseGuard()")) return false;
@@ -949,7 +949,7 @@ export function run() {
     if (edit.slice(escAt, escAt + 300).indexOf('stopPropagation') < 0) return false;
     if (edit.slice(escAt, escAt + 700).indexOf('}, true);') < 0) return false;
     // 编辑态样式与 hint 进 CSS（编辑面虚线框＋原子块 hover 描边）
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     if (!css.includes('.graph-node-fs-content[data-editing="1"]')) return false;
     if (!css.includes('.graph-node-fs-edit-hint')) return false;
     if (!css.includes('.mermaid-container:hover')) return false;
@@ -1160,7 +1160,7 @@ export function run() {
     if (!script.includes('if(EDITING){ev.preventDefault();ev.stopPropagation();')) return false;
     if (!script.includes('onDone(!!d.ok,d.message||"",d.undo===true,d)')) return false;
     // 开窗侧接线：资格闸＋入场往返校验＋原文指纹，boot 暴露 recalcMeta
-    const gc = readSrc('src/static/js/graph-custom.js');
+    const gc = readJs('src/static/js/graph-custom.js');
     if (!gc.includes('!_nodeFsEditRoundTripDiff(text, _nodeFsSerializeContent(holder))')) return false;
     if (!gc.includes('srcSig = _nodeFsEditSrcSig(text)')) return false;
     if (!gc.includes('window.recalcMeta=recalcMeta')) return false;
@@ -1436,7 +1436,7 @@ export function run() {
   check('node-fs-fmt: 构建登记在 node-fs-edit 之后；样式两处各有一份（类名同名）', () => {
     const buildSrc = readSrc('scripts/build_frontend.mjs');
     if (!(buildSrc.indexOf("'node-fs-edit.js'") < buildSrc.indexOf("'node-fs-fmt.js'"))) throw new Error('构建顺序不对');
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     for (const needle of ['.nfs-fmt-b', '.nfs-fmt-block', '.nfs-fmt-link[hidden]', '.nfs-fmt-g']) {
       if (!css.includes(needle)) throw new Error('全屏层样式缺：' + needle);
     }
@@ -1602,7 +1602,7 @@ export function run() {
   check('node-fs-fmt 结构: 全屏层粘贴钩子接 kit（转不动回纯文本路），样式两处各一份', () => {
     const edit = readSrc('src/static/js/node-fs-edit.js');
     if (!edit.includes('session.fmt.paste(ev)')) throw new Error('全屏层粘贴没接 kit');
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     for (const needle of ['.nfs-fmt-tbl', '.nfs-fmt-lang', '.nfs-edit-badblock', '.graph-node-fs-edit-confirm']) {
       if (!css.includes(needle)) throw new Error('全屏层样式缺：' + needle);
     }

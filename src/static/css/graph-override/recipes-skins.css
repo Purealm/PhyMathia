@@ -1,0 +1,1649 @@
+/* ===== 节点配方 P1：表单 / 面板组 / 管理列表的增量样式（全部取令牌，零新色字面量） ===== */
+.recipe-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-recipe-manage-btn {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  padding: 2px 4px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.graph-recipe-guide {
+  border-style: dashed;
+}
+
+.graph-recipe-modal label {
+  margin-top: 6px;
+}
+
+.graph-recipe-modal select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+}
+
+.recipe-form-hint {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  opacity: 0.85;
+  margin: 2px 0 6px;
+}
+
+.recipe-palette-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.recipe-palette-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: var(--fs-md);
+}
+
+.recipe-palette-swatch.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* 自定义档（2026-09-30）：没调过时圆点留空，用内描边示意「这里可以点」 */
+.recipe-palette-custom .graph-add-node-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.recipe-palette-custom.selected .graph-add-node-dot {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* ---------- 自由取色器（PS 式：饱和度方块 × 色相条 × 三套数值）---------- */
+/* 自由色没有深浅两套手配色，改由这个「锚点」自动适配：深色主题掺白提亮、
+   浅色主题掺黑压暗，接近成对令牌的手工位移。放 CSS 而不是 JS 的原因——applyTheme
+   不触发画布重渲染，色值里带 var() 才能切主题即换色，不用重画节点。 */
+:root {
+  --recipe-ink-anchor: #ffffff;
+}
+
+[data-theme="light"] {
+  --recipe-ink-anchor: #000000;
+}
+
+/* 盖在配方表单之上：.graph-network-modal-overlay var(--z-graph-modal)＝12000，这里必须更高 */
+.recipe-color-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-graph-modal-top);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--harness-overlay-bg);
+  backdrop-filter: blur(3px);
+}
+
+.recipe-color-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  width: max-content;
+  max-width: 92vw;
+}
+
+.recipe-color-main {
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-4);
+}
+
+.recipe-color-sv {
+  width: 248px;
+  height: 176px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.recipe-color-right {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.recipe-color-hue {
+  width: 18px;
+  height: 176px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.recipe-color-swatches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.recipe-color-swatch-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+.recipe-color-swatch {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+}
+
+.recipe-color-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 110px));
+  gap: var(--sp-2) var(--sp-3);
+  align-items: center;
+  justify-content: start;
+}
+
+.recipe-color-grid label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.recipe-color-grid input[type="number"] {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+}
+
+.recipe-color-hexlabel {
+  grid-column: span 2;
+}
+
+.recipe-color-hexlabel input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 系统取色器（备用通道）。选择器带 .recipe-color-grid 前缀是为了压过
+   .graph-network-modal input{width:100%}——那条会把这一格拉成整列宽。 */
+.recipe-color-grid .recipe-color-native {
+  width: 34px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  cursor: pointer;
+  justify-self: end;
+}
+
+.recipe-plain-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-md);
+  margin: 8px 0 2px;
+}
+
+.recipe-plain-toggle input {
+  width: auto;
+}
+
+.recipe-port-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.recipe-port-row .recipe-port-label,
+.recipe-port-row .recipe-port-form {
+  flex: 1;
+  min-width: 0;
+}
+
+.recipe-port-remove {
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  cursor: pointer;
+  font-size: var(--fs-xl);
+  line-height: 1;
+  padding: 4px 6px;
+}
+
+.recipe-port-add {
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--r-md);
+  padding: 6px 12px;
+  cursor: pointer;
+  font-size: var(--fs-md);
+}
+
+.recipe-form-errors {
+  white-space: pre-line;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  margin: 8px 0 0;
+}
+
+.recipe-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-md);
+}
+
+.recipe-manage-name {
+  font-weight: 600;
+}
+
+.recipe-manage-meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  margin-right: auto;
+}
+
+.recipe-manage-edit,
+.recipe-manage-delete {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  border-radius: var(--r-sm);
+  padding: 3px 10px;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+}
+
+.recipe-manage-delete {
+  color: var(--danger);
+}
+
+.recipe-manage-empty {
+  color: var(--text-secondary);
+  font-size: var(--fs-md);
+  padding: 8px 0 14px;
+}
+
+/* ---------- 官方配方包勾选清单（P4 生态，2026-11-01） ----------
+   结构仿 .recipe-manage-row；全令牌复用，零新色值零新字号（T8 红线） */
+.recipe-pack-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
+.recipe-pack-row input[type="checkbox"] {
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.recipe-pack-name {
+  font-weight: 600;
+}
+
+.recipe-pack-meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  margin-right: auto;
+}
+
+.recipe-pack-added {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  flex: none;
+}
+
+.recipe-pack-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  padding: 6px 0 10px;
+}
+
+/* ---------- T96 撤销时间线（Φ 面板内联区块，2026-09-30） ----------
+   位置在 composer 之前、对话区之后，普通文档流＋max-height：绝对定位浮层会盖住
+   对话记录，不做。本块不写 background——面板的极光磨砂层透上来；只给行与按钮
+   自带的描边、分隔线。T122：结果区取消后，对话区已是唯一的滚动区，这里只保留
+   「可收缩 + 有上限」的定位，上限从 200px 收到 120px，别让时间线抢走太多对话空间。 */
+.graph-harness-undo-timeline {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 120px;
+  overflow-y: auto;
+  margin: 6px 12px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+}
+
+/* hidden 属性自己的 UA 规则只到 (0,1,0)：本块任何 display 声明都会压掉它，
+   显式回声一道守卫（与会话/模式菜单的 [hidden] 守卫同口径） */
+.graph-harness-undo-timeline[hidden] {
+  display: none;
+}
+
+.graph-harness-undo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 2px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.graph-harness-undo-row:last-child {
+  border-bottom: none;
+}
+
+.graph-harness-undo-row-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.graph-harness-undo-row button {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.graph-harness-undo-row button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.graph-harness-undo-empty {
+  padding: 8px 4px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+/* 「↩ 撤销上一条」与「🕘 撤销历史」并排复用 .graph-harness-btn-undo，而它带着
+   margin-right:auto（把后面的发送钮推到右边）。两个都带 auto 会把「撤销历史」
+   推到发送钮旁边——只让后一个承担 auto，两个撤销入口在左侧挨着（:has 在本
+   仓库已有先例，见 T51 的 body:has(...) 兜网） */
+.graph-harness-composer .graph-harness-actions .graph-harness-btn-undo:has(+ .graph-harness-btn-undo) {
+  margin-right: 0;
+}
+
+/* ===== Φ 第三档体验级（T99–T106，2026-09-30 评审路线第五步）=====
+   清单分组与内容级 diff（T100）/ 流式 Markdown 光标与实时气泡（T102）/
+   中断条目续接按钮（T99）/ 空态示例问题（T105）/ 会话搜索与行内改名（T104）。
+   全部用既有令牌，零新色值（style_debt 红线） */
+
+/* T100：操作清单分组头（T122 起在对话流的气泡内，与正文之间已有 .graph-harness-oplist
+   的上边距，这里只需去掉每个分组自己的外边距） */
+.graph-harness-op-group-title {
+  display: block;
+  margin: 6px 0 3px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+}
+
+/* T122：清单容器——气泡内正文与操作行之间的分隔，不写 border（本块已在气泡里，
+   多一道边就成了「面板里套面板」） */
+.graph-harness-oplist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.graph-harness-opcard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* T124：更早的待处理批次（非 currentOpsId）整卡灰化＋标注——勾选与应用都锚在
+   最新一批（应用路径读全局 harnessResult），旧批挂真控件会作用到错的一批。
+   只灰清单本体：警告/自检/错误块保持可读；<details> 仍可展开看理由与对比，
+   标注（.graph-harness-opcard-note）落在当前批次放应用按钮的同一位置。 */
+.graph-harness-opcard-stale .graph-harness-oplist {
+  opacity: .55;
+}
+.graph-harness-opcard-note {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
+/* T122：单条操作压成一条约 30px 的细横条，理由与「原文 → 建议文」对比收进
+   <details>。旧版是一块 9px/11px 内边距的方块、一张约 50px，6 张就 300px。
+   18px 1fr 双列网格：勾选框落第 1 列，标题落第 2 列，展开区跨两列。 */
+.graph-harness-op-detail {
+  grid-column: 1 / -1;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.graph-harness-op-detail > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  list-style: none;
+  user-select: none;
+}
+.graph-harness-op-detail > summary::-webkit-details-marker {
+  display: none;
+}
+.graph-harness-op-detail > summary::before {
+  content: '▸ ';
+}
+.graph-harness-op-detail[open] > summary::before {
+  content: '▾ ';
+}
+.graph-harness-op-detail[open] > summary {
+  color: var(--accent);
+}
+.graph-harness-op-tick {
+  /* 更早的待处理批次没有勾选框（应用路径锚在最新一批），用字形标出选中与否 */
+  line-height: 1.35;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+/* T100：操作行展开后的内容级 diff（原文红 / 建议绿 / 删除红）。
+   T122 起收在 .graph-harness-op-detail 里，不再直接落在 .graph-harness-op 的
+   网格上，所以这里只需纵向排布，不必再声明 grid-column。 */
+.graph-harness-op-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.graph-harness-op-diff-old,
+.graph-harness-op-diff-del {
+  color: var(--danger-fg);
+  opacity: 0.92;
+}
+.graph-harness-op-diff-new {
+  color: var(--success-fg);
+}
+
+/* T102：流式光标（与正文同行的闪烁竖线）与聊天区实时气泡 */
+.graph-harness-stream-cursor {
+  display: inline-block;
+  margin-left: 1px;
+  color: var(--accent);
+  animation: graph-harness-cursor-blink 1s steps(1) infinite;
+}
+@keyframes graph-harness-cursor-blink {
+  50% { opacity: 0; }
+}
+.graph-harness-message-live .graph-harness-message-content {
+  opacity: 0.92;
+}
+
+/* T99：中断条目上的「▶ 从中断处继续」——绿色描边区别于普通重试 */
+.graph-harness-message-actions .graph-harness-continue-btn {
+  border-color: var(--success-border);
+}
+
+/* T105：空状态示例问题（虚线占位感，悬停转实线描边） */
+.graph-harness-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 2px 14px;
+}
+.graph-harness-examples button {
+  text-align: left;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  transition: border-color 0.15s, background 0.15s;
+}
+.graph-harness-examples button:hover {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+/* T104：会话搜索框（菜单顶部，列表容器独立重渲染保焦点） */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-search {
+  padding: 2px 4px 6px;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-search input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text-secondary) 6%, transparent);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-search input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* T104：行内改名（与 del/bind 同款的行内小按钮口径） */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-row-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-row-rename input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-row-rename input:focus {
+  outline: none;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename,
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename-ok,
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename-cancel {
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: var(--fs-sm);
+  transition: color 0.15s, background 0.15s;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename svg {
+  width: 14px;
+  height: 14px;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename-ok:hover {
+  color: var(--success-fg);
+  background: var(--success-bg);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-rename-cancel:hover {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+
+/* ============================================================
+ * 节点皮肤模板（data-node-skin）—— T128，2026-09-30
+ * 机制与深浅主题同款：html 根挂 data-node-skin 属性，本节按属性写平行规则块；
+ * 切换入口在页头「节点皮肤」按钮（ui.js GRAPH_NODE_SKINS 注册表 + #skinPanel）。
+ * 默认模板 aurora（极光磨砂）＝本文件既有的全部节点外观规则，刻意不设专属块：
+ * 基础规则即默认皮肤，切回默认＝摘属性，不存在「默认块被覆盖块污染」的问题。
+ *
+ * ★ 加新模板只要两步（改完跑 npm run build:js，构建会顺带刷新 ?v= 缓存号）：
+ *   1) 在本节末尾追加一段 [data-node-skin="<key>"] 覆盖块——属性选择器特异性天然压过
+ *      同名基础规则；基础规则带 !important 的属性，覆盖块同样要带 !important；
+ *   2) 在 ui.js GRAPH_NODE_SKINS 注册表加一条 { key, label, desc }。
+ *
+ * 红线（每个模板都要守，详见 docs/dev/ui-glass.md 节点皮肤模板节）：
+ * - 只动皮不动布局：不得改节点 width/transform/尺寸链（尺寸冻结拍板，canvas-modules.md）；
+ * - --node-attr 语义色必须保留：颜色继续区分物理/数学等属性（可整组重映射色值，不可取消区分）；
+ * - 颜色只用既有令牌（--ink-* 等）＋ color-mix 派生，禁止新增裸 hex（style_debt 预算）；
+ * - 纯 CSS 切换即时生效、不重绘画布（applyNodeSkin 不触发 render，与切主题同口径）；
+ * - viewer 只读页固定默认皮肤（切换器只在主页面）；导出 PNG/.pmu 取导出时刻的皮肤，天然所见即所得。
+ * ============================================================ */
+
+/* ------------------------------------------------------------
+ * 覆盖块通用写法（五个候选模板共用同一骨架，改一处对照一处）：
+ * 1) 泛规则只用长手属性（border-color/border-style），绝不用 border 简写——
+ *    简写会把基础规则里模块节点的 4px/7px 粗边宽度一并冲掉（特异性 (0,2,0) 同级靠源序赢）；
+ * 2) 模块属性色统一走 var(--node-attr)（渲染层每节点内联注入），整组重映射也只动配比；
+ * 3) 块内顺序固定：泛规则 → :hover → .selected → 人工家族左条 → root → branch →
+ *    module → module:hover → module.selected，后写的赢（同级特异性靠源序）。
+ * 4) （2026-10-10 起）节点卡面统一成一条模板派生后，主题层不再有逐类型材质块，
+ *    新皮肤的 module 块只需写边语言（border-color/border-style）与 hover/selected
+ *    的属性色环。现存五套皮肤的 module 块保留（多写不报错，与泛规则等值）。
+ * 5) 卡内编辑控件（textarea/input，manual 内容框、draft 草稿框等）基础样式固定 var(--input-bg) 深底，
+ *    皮肤泛规则管不到——每套皮肤末尾单独铺一条跟随卡面材质与描边（:focus 用模板高亮色保住聚焦反馈）。
+ * 6) 皮肤颜色一律走「皮肤局部变量」（2026-10-01）：深色配方定义在 [data-node-skin="<key>"]，
+ *    浅色覆盖写在 [data-theme="light"][data-node-skin="<key>"]（两属性同挂 html 根，(0,2,0) 压过 (0,1,0)）。
+ *    两个坑：卡面从 --bg-panel 起混的配方浅色下会被暖米底吃掉冷墨色相（黄＋蓝＝灰，渲成脏灰），
+ *    浅色改从 --node-glass-base（白玻璃）起混、提高墨色配比保住色相；投影别用 --overlay-bg
+ *    （浅色下它是奶油色，当投影等于没影子），浅色换 --text-primary 派生。
+ *    深色块里的配方必须与改造前逐字等值——深色模式一个像素都不动。
+ * ---------------------------------------------------------- */
+
+/* ---------- 皮肤 1：blueprint 蓝图制图 ----------
+ * 工程蓝图：蓝图纸面＋淡网格＋虚线描边，悬停时虚线变实线（描图感）。
+ * 浅色主题（2026-10-01）：暖米底（--bg-panel）会吃掉蓝相（黄＋蓝＝灰，实测渲成脏灰紫），
+ * 浅色改从 --node-glass-base（白玻璃）起混、提高墨蓝配比，出干净的浅蓝图纸；投影换深墨派生。 */
+[data-node-skin="blueprint"] {
+  --bp-paper: color-mix(in srgb, var(--bg-panel) 94%, #c9963f 6%);
+  --bp-grid: rgba(232, 206, 165, 0.06);
+  --bp-line: rgba(232, 206, 165, 0.32);
+  --bp-line-hover: rgba(230, 184, 106, 0.90);
+  --bp-line-soft: rgba(232, 206, 165, 0.22);
+  --bp-accent: var(--text-primary);
+  --bp-shadow: rgba(0, 0, 0, 0.34);
+  --bp-shadow-deep: rgba(0, 0, 0, 0.50);
+  /* 素纸深色收色（2026-11-17 用户从四组真机对比里拍板「方案 1 · 收色」）：
+     材质早就对了（暖褐纸卡＋26px 淡网格＋1px 暖米描边＋2px 硬偏移影，见下方
+     .graph-node 块），不对的只有**类型色**——14 个 --node-* 直接沿用全局霓虹族
+     （10 个饱和度 >60%），模块卡整框 2px、普通卡左侧 2px 全用它们，压在暖褐纸上
+     就是「荧光笔描的边」；属性标签 11px 小字同色，青 #0891b2、紫 #a855f7 在暖底
+     上还糊成一团，蓝青族四支（问题 211°／数学 217°／图谱 197°／输入 190°）在
+     2px 细线上几乎不可分。
+     这里只换色值，一个字都不碰材质：色相家族全部保留（问题蓝／分析绿／物理橙／
+     可视化粉／追问靛／进阶紫／汇聚藤黄／总结青瓷／联系胭脂），把饱和度压到约 40%、
+     亮度抬到暖褐纸（#3b3024）上细线可辨、小字可读的档位。
+     ★ 浅色块必须逐条回填原值：浅色是米黄稿纸，需要更深的一档才压得住，两档色板
+     不能共用（深色块 (0,1,0) 与 :root 同级、源序在后，浅色下同样会赢）。
+     ★ 配方色板（--ink-amber/blue/rose/teal/violet）与人工家族 (--ink-human/note)
+     不在本次范围：配方节点自带用户选的墨，只把 --ink-note（我的理解/批注）跟着收
+     一档，免得它比 AI 侧还亮。 */
+  --node-question: #7f9ec6;
+  --node-followup: #8b8bc0;
+  --node-answer: #62a48b;
+  --node-direct: #8db883;
+  --node-physics: #c89a4f;
+  --node-math: #6b95bd;
+  --node-graph: #5b97a5;
+  --node-viz: #c28ca4;
+  --node-socratic: #b47373;
+  --node-learn: #9a85c0;
+  --node-hub: #c8a74f;
+  --node-summary: #55908a;
+  --node-source: #65a0ae;
+  --node-knowledge: #99a75f;
+  --node-any: #a1998b;
+  --node-junction: #8c8a82;
+  --ink-note: #7e9b71;
+}
+[data-theme="light"][data-node-skin="blueprint"] {
+  --bp-paper: color-mix(in srgb, var(--node-glass-base) 88%, #c9a86a 12%);
+  --bp-grid: rgba(120, 100, 70, 0.06);
+  --bp-line: rgba(120, 100, 70, 0.32);
+  --bp-line-hover: rgba(138, 93, 31, 0.62);
+  --bp-line-soft: color-mix(in srgb, #8a5d1f 22%, transparent);
+  --bp-accent: #6b4a17;
+  --bp-shadow: rgba(96, 84, 58, 0.18);
+  --bp-shadow-deep: rgba(96, 84, 58, 0.26);
+  /* 浅色回填（逐条对应上方深色块）：米黄稿纸上要更深的墨，深色那套亮色会糊；
+     这些就是 :root / [data-theme="light"] 的原值，等于浅色一个像素不变。 */
+  --node-question: #4a9eff;
+  --node-followup: #6366f1;
+  --node-answer: #10b981;
+  --node-direct: #4ade80;
+  --node-physics: #f59e0b;
+  --node-math: #3b82f6;
+  --node-graph: #0891b2;
+  --node-viz: #f472b6;
+  --node-socratic: #f43f5e;
+  --node-learn: #a855f7;
+  --node-hub: #eab308;
+  --node-summary: #0d9488;
+  --node-source: #06b6d4;
+  --node-knowledge: #84cc16;
+  --node-any: #94a3b8;
+  --node-junction: #64748b;
+  --ink-note: #407751;
+}
+[data-node-skin="blueprint"] .graph-node {
+  background:
+    repeating-linear-gradient(0deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    repeating-linear-gradient(90deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    var(--bp-paper) !important;
+  border-color: var(--bp-line) !important;
+  border-style: solid !important;
+  border-left-width: 2px !important;
+  box-shadow:
+    2px 2px 0 0 var(--bp-shadow),
+    0 6px 18px color-mix(in srgb, var(--bp-shadow) 60%, transparent) !important;
+}
+[data-node-skin="blueprint"] .graph-node:hover {
+  border-color: var(--bp-line-hover) !important;
+  border-style: solid !important;
+  box-shadow:
+    3px 3px 0 0 var(--bp-shadow-deep),
+    0 10px 26px color-mix(in srgb, var(--bp-shadow-deep) 65%, transparent) !important;
+}
+[data-node-skin="blueprint"] .graph-node.selected {
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 42%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 40px var(--bp-shadow-deep) !important;
+}
+[data-node-skin="blueprint"] .graph-node-user,
+[data-node-skin="blueprint"] .graph-node-answer,
+[data-node-skin="blueprint"] .graph-node-hub,
+[data-node-skin="blueprint"] .graph-node-summary,
+[data-node-skin="blueprint"] .graph-node-note {
+  border-left-color: var(--node-attr) !important;
+}
+[data-node-skin="blueprint"] .graph-node-root {
+  border-color: var(--bp-accent) !important;
+  border-style: solid !important;
+}
+[data-node-skin="blueprint"] .graph-node-branch {
+  border-color: var(--bp-accent) !important;
+  border-style: solid !important;
+}
+[data-node-skin="blueprint"] .graph-node.graph-node-module {
+  background:
+    repeating-linear-gradient(0deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    repeating-linear-gradient(90deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    var(--bp-paper) !important;
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  border-left-width: 2px !important;
+  box-shadow:
+    2px 2px 0 0 var(--bp-shadow),
+    0 6px 18px color-mix(in srgb, var(--bp-shadow) 60%, transparent) !important;
+}
+[data-node-skin="blueprint"] .graph-node.graph-node-module:hover {
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    3px 3px 0 0 var(--bp-shadow-deep),
+    0 10px 26px color-mix(in srgb, var(--bp-shadow-deep) 65%, transparent) !important;
+}
+[data-node-skin="blueprint"] .graph-node.graph-node-module.selected {
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 42%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 40px var(--bp-shadow-deep) !important;
+}
+[data-node-skin="blueprint"] .graph-node textarea,
+[data-node-skin="blueprint"] .graph-node input {
+  background: color-mix(in srgb, var(--bg-panel) 92%, #c9963f 8%) !important;
+  border-color: var(--bp-line-soft) !important;
+}
+[data-node-skin="blueprint"] .graph-node textarea:focus,
+[data-node-skin="blueprint"] .graph-node input:focus {
+  border-color: var(--bp-line-hover) !important;
+}
+/* 人工家族（我的回答/我的理解/批注）被浅色家族规则 [data-theme] .graph-node.graph-attr-manual…
+   (0,3,0) 锁在玻璃白底——同特异性补一条（本文件源序最后，深浅两主题都赢；
+   深色下材质与泛规则逐字等值，零变化）。 */
+[data-node-skin="blueprint"] .graph-node.graph-attr-manual,
+[data-node-skin="blueprint"] .graph-node.graph-node-human-note,
+[data-node-skin="blueprint"] .graph-node.graph-node-note {
+  background:
+    repeating-linear-gradient(0deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    repeating-linear-gradient(90deg, var(--bp-grid) 0 1px, transparent 1px 26px),
+    var(--bp-paper) !important;
+  box-shadow:
+    2px 2px 0 0 var(--bp-shadow),
+    0 6px 18px color-mix(in srgb, var(--bp-shadow) 60%, transparent) !important;
+}
+
+/* ---------- 皮肤 3：neon 霓虹夜光 ----------
+ * 近黑卡面＋属性色霓虹描边与双层外发光；每节点按自己的 --node-attr 发光，属性即霓虹色。 */
+[data-node-skin="neon"] .graph-node {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 74%, transparent), color-mix(in srgb, var(--overlay-bg) 88%, transparent)) !important;
+  border-color: color-mix(in srgb, var(--node-attr) 70%, transparent) !important;
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--node-attr) 26%, transparent),
+    0 0 44px color-mix(in srgb, var(--node-attr) 14%, transparent),
+    0 12px 34px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node:hover {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 16px color-mix(in srgb, var(--node-attr) 38%, transparent),
+    0 0 60px color-mix(in srgb, var(--node-attr) 20%, transparent),
+    0 12px 34px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node.selected {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--node-attr) 30%, transparent),
+    0 0 26px color-mix(in srgb, var(--node-attr) 40%, transparent),
+    0 0 72px color-mix(in srgb, var(--node-attr) 22%, transparent),
+    0 12px 40px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node-user,
+[data-node-skin="neon"] .graph-node-answer,
+[data-node-skin="neon"] .graph-node-hub,
+[data-node-skin="neon"] .graph-node-summary,
+[data-node-skin="neon"] .graph-node-note {
+  border-left-color: var(--node-attr) !important;
+}
+[data-node-skin="neon"] .graph-node-root {
+  border-color: color-mix(in srgb, var(--text-primary) 88%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node-branch {
+  border-color: var(--accent) !important;
+}
+[data-node-skin="neon"] .graph-node.graph-node-module {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 74%, transparent), color-mix(in srgb, var(--overlay-bg) 88%, transparent)) !important;
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--node-attr) 26%, transparent),
+    0 0 44px color-mix(in srgb, var(--node-attr) 14%, transparent),
+    0 12px 34px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node.graph-node-module:hover {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 16px color-mix(in srgb, var(--node-attr) 38%, transparent),
+    0 0 60px color-mix(in srgb, var(--node-attr) 20%, transparent),
+    0 12px 34px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node.graph-node-module.selected {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--node-attr) 30%, transparent),
+    0 0 26px color-mix(in srgb, var(--node-attr) 40%, transparent),
+    0 0 72px color-mix(in srgb, var(--node-attr) 22%, transparent),
+    0 12px 40px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node textarea,
+[data-node-skin="neon"] .graph-node input {
+  background: color-mix(in srgb, var(--overlay-bg) 70%, transparent) !important;
+  border-color: color-mix(in srgb, var(--node-attr) 40%, transparent) !important;
+}
+[data-node-skin="neon"] .graph-node textarea:focus,
+[data-node-skin="neon"] .graph-node input:focus {
+  border-color: var(--node-attr) !important;
+}
+/* 人工家族浅色锁皮补丁（写法见 blueprint 同名块）；neon 材质原样，只补覆盖面 */
+[data-node-skin="neon"] .graph-node.graph-attr-manual,
+[data-node-skin="neon"] .graph-node.graph-node-human-note,
+[data-node-skin="neon"] .graph-node.graph-node-note {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-panel) 74%, transparent), color-mix(in srgb, var(--overlay-bg) 88%, transparent)) !important;
+  box-shadow:
+    0 0 12px color-mix(in srgb, var(--node-attr) 26%, transparent),
+    0 0 44px color-mix(in srgb, var(--node-attr) 14%, transparent),
+    0 12px 34px color-mix(in srgb, var(--overlay-bg) 60%, transparent) !important;
+}
+
+/* ---------- 皮肤 5：candy 糖果磨砂 ----------
+ * 奶白磨砂玻璃（真 backdrop-filter）＋按属性色着色的马卡龙柔光；属性色全部粉彩化（色相保留）。
+ * 浅色主题（2026-10-01 二修）：原配方把深色属性墨当半透明「膜」盖在卡上（attr 13%＋近黑墨 9%），
+ * 浅色下渲成灰米色薄膜＝用户指的「太深太脏」；浅色改把属性墨调进白玻璃粉彩化
+ * （attr 26% × --node-glass-base），渐变落到纯玻璃白，边线整体调浅。
+ * 2026-10-01 三/四调：用户两轮要求更亮——粉彩配比 26%→10%，模块描边 72/85%→45/56%，边线/投影再调浅。
+ * ★ 含 var(--node-attr) 的变量不能定义在根上：自定义属性里的 var() 在「定义处」求值，
+ *   而根上没有 --node-attr（渲染层只写在每个节点身上）→ 定义在根＝求值失败＝
+ *   引用它的 background 整条失效变透明（2026-10-01 真机踩中）。含属性色的变量一律下沉到
+ *   .graph-node 上定义（见下方两个节点级块），根上只放主题令牌类的变量。 */
+[data-node-skin="candy"] {
+  --cd-line: color-mix(in srgb, var(--text-primary) 40%, transparent);
+  --cd-line-strong: color-mix(in srgb, var(--text-primary) 65%, transparent);
+  --cd-accent: color-mix(in srgb, var(--text-primary) 70%, transparent);
+  --cd-shadow: color-mix(in srgb, var(--overlay-bg) 42%, transparent);
+}
+/* 2026-11-15 糖果浅色重做：卡面底从暖白纸 #fffcf6 改奶糖粉（--bg-panel 同源），底色与墨色
+ * 一并跟族；属性色比例 20%→26%。
+ * ★ 卡面透明度 62%→86% 是这一版的关键：浅色壁纸是亮粉彩云，卡片只有 62% 不透明时亮度与
+ *   壁纸几乎相同，读数＝「糊在白背景上的一张白纸」（深色卡之所以立得住，是因为它比壁纸暗）。
+ *   抬到 86% 让卡片成为「实心奶糖块」，靠粉调弥散影浮起来——这比加深投影更有效，也不动属性色义。 */
+[data-theme="light"][data-node-skin="candy"] {
+  /* 2026-11-15 第二拍：奶糖白抬到 97%（原 94%）——浅色「雾蒙蒙」的一半来自卡面半透，
+   * 壁纸的柔焦云透过 6% 也是糊的；抬到 97% 后 blur(16px) 实际已看不出，卡面读作实底。 */
+  --node-glass-base: rgba(255, 252, 254, 0.97);
+}
+/* 2026-10-01 三/四调：用户两轮要求更亮——边线 28/44/46%→14/24/28%，投影 12%→10%。
+ * 2026-11-15：投影改 accent 派生（粉调）——原 text-primary 10%（紫褐）在亮底上读成灰边。 */
+[data-theme="light"][data-node-skin="candy"] {
+  --cd-line: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  --cd-line-strong: color-mix(in srgb, var(--text-primary) 24%, transparent);
+  --cd-accent: color-mix(in srgb, var(--text-primary) 28%, transparent);
+  --cd-shadow: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+/* 含属性色的变量下沉到节点级：浅色改半透明白纱（2026-10-01 五调）——
+ * 磨砂感＝半透明卡面＋backdrop blur 透出背景；此前 94% 不透明白底把磨砂糊死＝用户指「看不出磨砂」。
+ * 亮度不受影响：浅色画布底本就亮，白纱透出的仍是亮背景；属性色调改挂纯半透明（与深色同构造）。 */
+[data-theme="light"][data-node-skin="candy"] .graph-node {
+  /* 属性色 26%→42%→36%（2026-11-15 两拍）：42% 有糖果色但整卡偏暗，用户报「亮度不够」；
+   * 36% 保住淡紫蓝/淡杏的识别度，卡面亮度回到 213（原 206）。 */
+  --cd-face-a: color-mix(in srgb, var(--node-attr) 36%, transparent);
+  --cd-face-b: color-mix(in srgb, color-mix(in srgb, var(--bg-panel) 93%, var(--accent)) 96%, transparent);
+  --cd-module-line: color-mix(in srgb, var(--node-attr) 45%, var(--node-glass-base));
+  --cd-module-line-hover: color-mix(in srgb, var(--node-attr) 56%, var(--node-glass-base));
+}
+[data-node-skin="candy"] .graph-node {
+  --cd-face-a: color-mix(in srgb, var(--node-attr) 13%, transparent);
+  --cd-face-b: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --cd-module-line: color-mix(in srgb, var(--node-attr) 68%, var(--text-primary) 32%);
+  --cd-module-line-hover: color-mix(in srgb, var(--node-attr) 45%, var(--text-primary) 55%);
+  background: linear-gradient(170deg, var(--cd-face-a), var(--cd-face-b)) !important;
+  border-color: var(--cd-line) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  backdrop-filter: blur(16px) !important;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--node-attr) 12%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+[data-node-skin="candy"] .graph-node:hover {
+  border-color: var(--cd-line-strong) !important;
+  box-shadow:
+    0 0 28px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+[data-node-skin="candy"] .graph-node.selected {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 34%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 14%, transparent),
+    0 14px 40px var(--cd-shadow) !important;
+}
+[data-node-skin="candy"] .graph-node-user,
+[data-node-skin="candy"] .graph-node-answer,
+[data-node-skin="candy"] .graph-node-hub,
+[data-node-skin="candy"] .graph-node-summary,
+[data-node-skin="candy"] .graph-node-note {
+  border-left-color: color-mix(in srgb, var(--node-attr) 72%, var(--text-primary)) !important;
+}
+[data-node-skin="candy"] .graph-node-root {
+  border-color: var(--cd-accent) !important;
+}
+[data-node-skin="candy"] .graph-node-branch {
+  border-color: var(--cd-accent) !important;
+}
+[data-node-skin="candy"] .graph-node.graph-node-module {
+  /* 2026-10-01 四调补：此处原写死深色配方（attr 13%＋text-primary 9% 半透明深膜），
+   * 浅色下渲成灰膜＝用户指「发灰、看不出变化」的根因（浅色覆盖块调的变量管不到写死的卡面）。
+   * 改引节点级变量：深色取值与原式逐字等值（深色零变化），浅色自动跟白玻璃粉彩配方。 */
+  background: linear-gradient(170deg, var(--cd-face-a), var(--cd-face-b)) !important;
+  border-color: var(--cd-module-line) !important;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--node-attr) 12%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+[data-node-skin="candy"] .graph-node.graph-node-module:hover {
+  border-color: var(--cd-module-line-hover) !important;
+  box-shadow:
+    0 0 28px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+[data-node-skin="candy"] .graph-node.graph-node-module.selected {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 34%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 14%, transparent),
+    0 14px 40px var(--cd-shadow) !important;
+}
+/* 糖霜光泽（2026-11-15 仅浅色）：软糖表面的那层反光——左上 120° 对角白反光 + 顶部 1px 白内高光。
+ * 深色卡不需要它：深色靠「比壁纸暗 + 属性色柔光」立住；浅色卡与亮壁纸同亮，没有表面就没有体积。
+ * ★ :not(:hover):not(.selected) 是必须的：本块特异性 (0,5,0)/(0,6,0) 高于 hover/selected，
+ *   不加排除会把选中光圈和悬停柔光一起吃掉。 */
+[data-theme="light"][data-node-skin="candy"] .graph-node:not(:hover):not(.selected),
+[data-theme="light"][data-node-skin="candy"] .graph-node.graph-node-module:not(:hover):not(.selected) {
+  background:
+    linear-gradient(120deg, rgba(255, 255, 255, 0.50), rgba(255, 255, 255, 0) 26%),
+    linear-gradient(170deg, var(--cd-face-a), var(--cd-face-b)) !important;
+  box-shadow:
+    0 0 30px color-mix(in srgb, var(--node-attr) 22%, transparent),
+    0 22px 40px -16px var(--cd-shadow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
+}
+[data-node-skin="candy"] .graph-node textarea,
+[data-node-skin="candy"] .graph-node input {
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent) !important;
+  border-color: color-mix(in srgb, var(--text-primary) 30%, transparent) !important;
+}
+[data-node-skin="candy"] .graph-node textarea:focus,
+[data-node-skin="candy"] .graph-node input:focus {
+  border-color: var(--cd-line-strong) !important;
+}
+/* 人工家族浅色锁皮补丁（写法见 blueprint 同名块） */
+[data-node-skin="candy"] .graph-node.graph-attr-manual,
+[data-node-skin="candy"] .graph-node.graph-node-human-note,
+[data-node-skin="candy"] .graph-node.graph-node-note {
+  background: linear-gradient(170deg, var(--cd-face-a), var(--cd-face-b)) !important;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--node-attr) 12%, transparent),
+    0 14px 38px var(--cd-shadow) !important;
+}
+
+/* ---------- 皮肤 4：inkstone 砚石·墨韵（2026-10-02，山影主题默认族） ----------
+ * 青黑哑光石面：低饱和、零发光——材质靠「顶面斜光（sheen）＋细石纹描边＋收敛投影」，
+ * 与面板 inkstone 族同一语言。属性语义色保留：模块粗边/左条/选中环照走 var(--node-attr)，
+ * 卡面保持中性石色不做粉彩化（石面吃色会脏）。浅色＝淡青灰石面，从 --node-glass-base
+ * （白玻璃）起混、墨青配比 20% 保色相（避开「暖米底吃冷墨」老坑）；浅色 sheen 比 face
+ * 更浅（12% vs 20%），顶部受光、向下略沉——旧版反着来（38% 比 28% 更深），整块读成一块
+ * 均匀的苔绿板。投影换深墨派生。2026-11-15：墨色改走本皮肤的 --is-ink（石板青），
+ * 描边配比同时压淡（40%→26%），淡墨卡面不再被一条深绿粗边框住。 */
+[data-node-skin="inkstone"] {
+  /* 2026-11-15：砚石材质单独一支墨（--is-ink），不再借用户配方色板的 --ink-teal。
+     旧借法把「配方调色板里那个薄荷青」当成砚石本身的墨色，导致卡面发苔绿、根节点描边
+     是薄荷色，与换上的朱砂强调色互相打架（截图对比见 docs/日志/2026-11-15.md）。
+     新值石板青（色相 ~195°，低彩度）＝面板石墨 tint 的同族色，两者现在是一块料。
+     --ink-teal 本身不动：那是 graph-recipes.js 给用户挑的配方色。 */
+  --is-ink: #79a9b3;
+  --is-face: color-mix(in srgb, var(--bg-panel) 78%, var(--is-ink) 22%);
+  --is-sheen: color-mix(in srgb, var(--is-face) 86%, var(--text-primary) 14%);
+  --is-line: color-mix(in srgb, var(--is-ink) 38%, transparent);
+  --is-line-hover: color-mix(in srgb, var(--is-ink) 68%, transparent);
+  --is-line-soft: color-mix(in srgb, var(--is-ink) 28%, transparent);
+  --is-accent: color-mix(in srgb, var(--is-ink) 50%, var(--text-primary));
+  --is-shadow: color-mix(in srgb, var(--overlay-bg) 62%, transparent);
+  --is-shadow-deep: color-mix(in srgb, var(--overlay-bg) 70%, transparent);
+  --is-edge: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+[data-theme="light"][data-node-skin="inkstone"] {
+  --is-ink: #35626b;
+  --is-face: color-mix(in srgb, var(--node-glass-base) 80%, var(--is-ink) 20%);
+  --is-sheen: color-mix(in srgb, var(--node-glass-base) 88%, var(--is-ink) 12%);
+  --is-line: color-mix(in srgb, var(--is-ink) 26%, transparent);
+  --is-line-hover: color-mix(in srgb, var(--is-ink) 46%, transparent);
+  --is-line-soft: color-mix(in srgb, var(--is-ink) 18%, transparent);
+  --is-accent: color-mix(in srgb, var(--is-ink) 58%, var(--text-primary));
+  --is-shadow: color-mix(in srgb, var(--text-primary) 15%, transparent);
+  --is-shadow-deep: color-mix(in srgb, var(--text-primary) 18%, transparent);
+  --is-edge: color-mix(in srgb, var(--text-primary) 26%, transparent);
+}
+[data-node-skin="inkstone"] .graph-node {
+  background: linear-gradient(172deg, var(--is-sheen), var(--is-face) 58%) !important;
+  border-color: var(--is-line) !important;
+  border-style: solid !important;
+  box-shadow:
+    inset 0 0 0 1px var(--is-edge),
+    0 10px 28px var(--is-shadow) !important;
+}
+[data-node-skin="inkstone"] .graph-node:hover {
+  border-color: var(--is-line-hover) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--is-edge),
+    0 14px 34px var(--is-shadow-deep) !important;
+}
+[data-node-skin="inkstone"] .graph-node.selected {
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 42%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 40px var(--is-shadow-deep) !important;
+}
+[data-node-skin="inkstone"] .graph-node-user,
+[data-node-skin="inkstone"] .graph-node-answer,
+[data-node-skin="inkstone"] .graph-node-hub,
+[data-node-skin="inkstone"] .graph-node-summary,
+[data-node-skin="inkstone"] .graph-node-note {
+  border-left-color: var(--node-attr) !important;
+}
+[data-node-skin="inkstone"] .graph-node-root {
+  border-color: var(--is-accent) !important;
+  border-style: solid !important;
+}
+[data-node-skin="inkstone"] .graph-node-branch {
+  border-color: var(--is-accent) !important;
+  border-style: solid !important;
+}
+[data-node-skin="inkstone"] .graph-node.graph-node-module {
+  background: linear-gradient(172deg, var(--is-sheen), var(--is-face) 58%) !important;
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    inset 0 0 0 1px var(--is-edge),
+    0 10px 28px var(--is-shadow) !important;
+}
+[data-node-skin="inkstone"] .graph-node.graph-node-module:hover {
+  border-color: var(--node-attr) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--is-edge),
+    0 14px 34px var(--is-shadow-deep) !important;
+}
+[data-node-skin="inkstone"] .graph-node.graph-node-module.selected {
+  border-color: var(--node-attr) !important;
+  border-style: solid !important;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--node-attr) 42%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--node-attr) 18%, transparent),
+    0 14px 40px var(--is-shadow-deep) !important;
+}
+[data-node-skin="inkstone"] .graph-node textarea,
+[data-node-skin="inkstone"] .graph-node input {
+  background: var(--is-face) !important;
+  border-color: var(--is-line-soft) !important;
+}
+[data-node-skin="inkstone"] .graph-node textarea:focus,
+[data-node-skin="inkstone"] .graph-node input:focus {
+  border-color: var(--is-line-hover) !important;
+}
+/* 人工家族浅色锁皮补丁（写法见 blueprint 同名块） */
+[data-node-skin="inkstone"] .graph-node.graph-attr-manual,
+[data-node-skin="inkstone"] .graph-node.graph-node-human-note,
+[data-node-skin="inkstone"] .graph-node.graph-node-note {
+  background: linear-gradient(172deg, var(--is-sheen), var(--is-face) 58%) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--is-edge),
+    0 10px 28px var(--is-shadow) !important;
+}
+
+/* ===== 阶段1（2026-10-19 Φ 继续建设计划）：复述确认卡＋分段清单 ===== */
+
+/* 复述确认卡（先对齐、再动手）：替代操作清单渲染在最新待处理气泡内。
+   头部一行手势标题，复述正文按模型原样保留换行，两钮并排。 */
+.graph-harness-confirm-card {
+  gap: 8px;
+}
+.graph-harness-confirm-head {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+.graph-harness-confirm-text {
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  white-space: pre-line;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border-radius: var(--r-sm);
+}
+.graph-harness-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+.graph-harness-confirm-actions button {
+  flex: 1;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--panel, var(--bg));
+  color: var(--text-primary, inherit);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.graph-harness-confirm-actions .graph-harness-confirm-accept {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.graph-harness-confirm-actions button:hover {
+  filter: brightness(1.1);
+}
+
+/* 分段清单（大批拆段）：每段一块，段头带序号与条数，段内操作行与原清单同款。 */
+.graph-harness-oplist-segmented {
+  gap: 10px;
+}
+.graph-harness-segment {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.graph-harness-segment .graph-harness-op-group-title {
+  color: var(--accent);
+}
+.graph-harness-segment-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.graph-harness-segment-actions button {
+  padding: 4px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.graph-harness-segment-actions button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+/* 分段应用过的行：不可勾、标「已应用」（防二次应用的可视面） */
+.graph-harness-op-applied {
+  opacity: .7;
+}
+.graph-harness-op-applied-tag {
+  font-style: normal;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  padding: 0 4px;
+  margin-right: 6px;
+}
+
+/* T250（2026-10-19）：配方目标下拉的过滤框——与下拉同行，窄输入不抢面板宽度 */
+.graph-harness-recipe-target-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.graph-harness-recipe-target-row input {
+  width: 96px;
+  padding: 3px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-xs);
+}
+.graph-harness-recipe-target-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ===== 输入节点（素材篮，2026-10-22 重做）=====
+   条目行列表：每行 = 类型图标 + 名字 + 元信息 + 操作 + 行内条目口（out-i ↔ items[i]，
+   端口绝对定位贴右边缘，边锚点/拖拽命中只认 data-node-id/data-port-id）。
+   节点右 padding 留够 18px 给行内端口外探，端口定位规则必须带 !important
+   （.graph-port 的 position:relative!important 先加载，同特异性下后者胜）。 */
+.graph-source-ocr-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.graph-source-ocr-toggle input {
+  accent-color: var(--accent, #22d3ee);
+  margin: 0;
+}
+
+.graph-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.graph-source-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 24px 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: var(--fs-sm);
+}
+
+.graph-source-row-icon {
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.graph-source-row-name {
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 42%;
+  flex-shrink: 1;
+}
+
+.graph-source-row-meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.graph-source-row-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.graph-source-row-actions button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  padding: 2px 4px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+.graph-source-row-actions button:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.graph-source-row-ocr-failed .graph-source-row-meta {
+  color: var(--warn);
+}
+
+/* 行内条目口只露圆点：素材名已在行内明示，端口 label 再来一份只会与
+   「查看/改名/删除」按钮重叠（真机几何断言实锤）；完整名挂 title 上。
+   2026-10-22 修复：首版 right:-18px 把圆点摆到行框之外，而行的祖先是
+   .graph-source-list（overflow-y:auto）——按 CSS 规范另一轴 visible 计算成
+   auto，它就是个滚动容器，在 padding box 处裁剪；条目口整颗落在裁剪区外，
+   于是「DOM 里有口、屏幕上看不见也点不到」（真机 elementFromPoint 命中的
+   是节点本体），用户看到的就是「输入节点没有输出端口」。改贴行内右缘：
+   行右 padding 24px 本就是给口留的位，任何滚动条也不会压到口上。 */
+.graph-source-row-port {
+  position: absolute !important;
+  right: 3px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  padding-right: 0 !important;
+  width: 14px !important;
+}
+
+.graph-source-row-port .graph-port-label {
+  display: none !important;
+}
+
+.graph-source-empty {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  text-align: center;
+  padding: 10px 4px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+}
+
+.graph-source-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.graph-source-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.graph-source-add-btn {
+  border: none;
+  border-radius: var(--r-md);
+  background: var(--accent, #22d3ee);
+  color: #06121f;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+
+.graph-source-add-btn:hover {
+  filter: brightness(1.08);
+}
+
+.graph-source-add .graph-source-file-btn {
+  padding: 6px 10px;
+}
+
+.graph-source-drop-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  text-align: center;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.graph-source-legacy {
+  gap: 6px;
+}
+
+.graph-source-legacy-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  opacity: 0.8;
+}
+
+.graph-source-item-meta {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  padding: 2px 0 8px;
+  word-break: break-all;
+}
+
+/* 截断素材的全文查看区（backlog 543）：按需展开，只读，不挤占可编辑正文框 */
+.graph-source-fulltext {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-container, rgba(255, 255, 255, 0.06));
+}
+
+.graph-source-fulltext[hidden] {
+  display: none;
+}
+
+.graph-source-fulltext-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.graph-source-fulltext-head button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.graph-source-fulltext-head button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+#sourceItemFulltextBody {
+  margin: 0;
+  max-height: 300px;
+  overflow: auto;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.graph-network-modal-actions .graph-source-fulltext-btn {
+  margin-right: auto;
+}
+
+#sourceItemText {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-container, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary);
+  padding: 8px 10px;
+  font-size: var(--fs-sm);
+  font-family: inherit;
+}
+
+.graph-source-ocr-retry {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.graph-source-ocr-retry:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ===== Φ 主动体检芯片（2026-10-26，DSH 对照·方向 4 第 1 档）=====
+   开面板时本地零模型体检（POST /api/harness/graph/health）发现孤立节点/断链，挂在
+   Φ 对话流顶部的建议卡：点「拟整理指令」只预填输入框不发送（模型调用发生在用户
+   点发送之后）；✕ 收起后同画布同款问题不再自动出现。不弹模态；结果为空零打扰。
+   配色走 2026-10-16 Φ 面板口径（var(--accent) 派生，深色/浅色/风格家族自动跟随，
+   禁止两主题同色硬编码）；圆角只用 --r-lg（卡体）与 --r-pill（两颗钮）。 */
+.graph-harness-health-chip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.graph-harness-health-chip-icon {
+  flex: 0 0 auto;
+  font-size: var(--fs-lg);
+}
+.graph-harness-health-chip-text {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.graph-harness-health-chip-text strong {
+  display: block;
+}
+.graph-harness-health-chip-text em {
+  display: block;
+  font-style: normal;
+  opacity: .75;
+  font-size: var(--fs-xs);
+}
+.graph-harness-health-chip-act {
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  border-radius: var(--r-pill);
+  padding: 5px 12px;
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  transition: background 0.15s ease;
+}
+.graph-harness-health-chip-act:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.graph-harness-health-chip-close {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: .55;
+  border-radius: var(--r-pill);
+  padding: 4px 8px;
+  cursor: pointer;
+  font-size: var(--fs-xs);
+}
+.graph-harness-health-chip-close:hover {
+  opacity: 1;
+}
+
+/* ============================================================
+   素纸·炭纸（blueprint）· Φ 面板去蓝收尾（2026-11-12）
+   ------------------------------------------------------------
+   素纸改暖把 accent 从蓝图蓝换成暖赭 #c9963f 之后，Φ 面板里还剩一小簇
+   2026-10 时期硬编码的「深蓝→天蓝」（#1d4ed8/#38bdf8/#2563eb）没跟上：
+   浅色版在同一次改暖里已经换成赭金（#8b6914/#d9a520），只剩深色这一半还
+   在发蓝——用户指着面板头徽标和「发送」报「这些蓝色有些刺眼」。
+   取色沿用同族调色板：黄铜 #c9963f（accent）/ #dfae5c（hover）/ 朱砂
+   #d9704f（hue-3，与思考滑块同源）。实测对比度：徽标墨字 8.3:1、
+   发送白字 4.6–6.9:1（原 #38bdf8 一端仅 2.1:1，白字本来就不够看）。
+   只挂 blueprint：其余四族的 accent 不是暖色，蓝色按钮在那边仍成立，
+   不跟着改（同「浅色只收窄要收窄的那一个属性」的级联原则）。
+   选择器比被覆盖的规则多一级特异性，且位于文件末尾，不靠 !important。
+   ============================================================ */
+html[data-panel-skin="blueprint"] .graph-harness-window .graph-harness-head::before {
+  background: linear-gradient(135deg, #d8a94e, #a5762a);
+  color: #1b1206;
+  box-shadow: 0 2px 8px color-mix(in srgb, #c9963f 30%, transparent);
+}
+html[data-panel-skin="blueprint"] .graph-harness-composer textarea:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, #c9963f 20%, transparent);
+}
+html[data-panel-skin="blueprint"] #graphHarnessSendBtn,
+html[data-panel-skin="blueprint"] .graph-harness-apply-actions button:first-child {
+  background: linear-gradient(135deg, #9a6d26, #74511a);
+  color: var(--white);
+  box-shadow: 0 3px 12px color-mix(in srgb, #c9963f 26%, transparent);
+}

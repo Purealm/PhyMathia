@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 7458–7597 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export async function run() {
 // ===== 串行边界追加：知识检测出题优化（2026-10-01）=====
@@ -133,7 +133,7 @@ export async function run() {
   await qcheck('quiz：弹窗 ✕ 直接关闭（T46）＋盲答协议/掌握规则单源同步（静态断言）', () => {
     const html = fs.readFileSync('src/static/index.html', 'utf8');
     if (!/class="quiz-close-icon"[^>]*onclick="closeQuiz\(\)"/.test(html)) throw new Error('quiz 弹窗缺 ✕ 关闭按钮（T46）');
-    const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+    const css = readCss('src/static/css/styles-panels.css');
     if (!css.includes('.quiz-local-score-badge')) throw new Error('缺本地评分徽标样式');
     if (!css.includes('.quiz-close-icon')) throw new Error('缺 ✕ 按钮样式');
     const md = fs.readFileSync('src/static/quiz-prompt.md', 'utf8');

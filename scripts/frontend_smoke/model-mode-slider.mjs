@@ -5,10 +5,10 @@
 // 排在 models-viz 与 serial-models-sync 之后（models 域既有段先跑完），自播自收、
 // 收尾清掉本轮写的 localStorage 键并把 activeModels 复位为空对象，不污染后续域。
 import fs from 'node:fs';
-import { check, sandbox } from './_runner.mjs';
+import { readCss, check, sandbox } from './_runner.mjs';
 
 const html = fs.readFileSync('src/static/index.html', 'utf8');
-const cssPanels = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+const cssPanels = readCss('src/static/css/styles-panels.css');
 const modelsSrc = fs.readFileSync('src/static/js/models.js', 'utf8');
 const buildSrc = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
 const sliderSrc = fs.readFileSync('src/static/js/thinking-slider.js', 'utf8');

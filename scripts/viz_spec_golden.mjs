@@ -57,7 +57,7 @@ const MODE = process.argv.includes('--record') ? 'record'
 
 // ---------- 从源码装载渲染器（不跑整包 app.js，避免环境噪声） ----------
 function loadRenderer() {
-  const files = ['src/static/js/viz-theme.js', 'src/static/js/viz-labels.js', 'src/static/js/viz-spec.js'];
+  const files = ['src/static/js/viz-theme.js', 'src/static/js/viz-labels.js', 'src/static/js/viz-spec-validate.js', 'src/static/js/viz-spec-runtime-base.js', 'src/static/js/viz-spec-runtime-osc.js', 'src/static/js/viz-spec-runtime-vector.js', 'src/static/js/viz-spec-runtime-mech.js', 'src/static/js/viz-spec.js'];
   const code = files.map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n;\n');
   const storage = {};
   const sandbox = {

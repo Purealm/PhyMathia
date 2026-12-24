@@ -3,14 +3,14 @@
 // 落盘键 phymathia_graph_text_scale、右键复位项。
 // 全部同步用例——行为断言把 documentElement 换成记录桩，不触碰真 DOM
 // （requestAnimationFrame 在沙箱里是空桩，_afterGraphTextScaleChange 的重测不会跑）。
-import { check, sandbox, fs, storageData } from './_runner.mjs';
+import { readCss, check, sandbox, fs, storageData, readJs } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 const KEY = 'phymathia_graph_text_scale';
 
 export function run() {
   check('canvas-text-scale: 五档序列最小 100%、顶端 145%，A− / A+ 接在工具条上、顶层读盘即应用', () => {
-    const src = readSrc('src/static/js/graph-interact.js');
+    const src = readJs('src/static/js/graph-interact.js');
     // 档位序列是拍板值：100/110/120/132/145%。2026-11-15 用户二拍——85%、92% 两档「看不清」
     // 已删（缩字对阅读无意义，最小档就是默认 100%），顶端补 145%
     if (!/GRAPH_TEXT_SCALES = \[1, 1\.1, 1\.2, 1\.32, 1\.45\]/.test(src)) {
@@ -26,7 +26,7 @@ export function run() {
   });
 
   check('canvas-text-scale: 标题/正文/编辑框/全屏层统一乘 --graph-text-scale，:root 默认 1', () => {
-    const css = readSrc('src/static/css/graph-override.css');
+    const css = readCss('src/static/css/graph-override.css');
     const rootIdx = css.indexOf(':root {');
     if (rootIdx < 0) throw new Error('找不到 :root 变量区');
     if (!/--graph-text-scale:\s*1;/.test(css.slice(rootIdx, rootIdx + 400))) {

@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 122–688 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 check('buildHarnessSnapshot 可调用且回结构（回归：rawCount 未定义事故）', () => {
@@ -187,7 +187,7 @@ check('取色器 UI 契约：表单有自定义档、取色器画布与三套数
   // 混进去会被 recipeColorConfirm 的「清空预设选中」顺手抹掉自己的高亮
   if (!/\.recipe-palette-swatch\[data-palette\]/.test(editSrc)) throw new Error('预设选中态没限定在 data-palette 按钮上');
   // 主题锚点必须在 CSS 两个主题里都有值，否则 color-mix 整条作废
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!/:root\s*\{[^}]*--recipe-ink-anchor:\s*#ffffff/s.test(css)) throw new Error('缺深色主题锚点');
   if (!/\[data-theme="light"\]\s*\{[^}]*--recipe-ink-anchor:\s*#000000/s.test(css)) throw new Error('缺浅色主题锚点');
   return true;
@@ -249,7 +249,7 @@ check('配方拖出路由（P1）：drag_creates 表驱动（user 预填 / conne
   // 静态断言 + 行为断言各一半：行为上 user 路由走 _createQuestionNodeFromPort，
   // connected 走 _createConnectedManualNode——沙箱里真调会牵动图状态，这里验路由分支
   // 的判据函数与端口 meta 的下发链（渲染层 data-port-drag → linkDrag.portMeta.dragCreates）。
-  const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interactSrc = readJs('src/static/js/graph-interact.js');
   if (!interactSrc.includes("dragForm === 'user'")) throw new Error('user 路由分支缺失');
   if (!interactSrc.includes('_createConnectedManualNode(dragForm.slice') || !interactSrc.includes('/^connected:[a-z_]+$/')) throw new Error('connected 路由分支缺失');
   if (!interactSrc.includes('dragCreates: portEl.dataset.portDrag')) throw new Error('linkDrag 未携带 dragCreates');
@@ -274,7 +274,7 @@ check('配方 P1 边界（P1）：relation 配方节点走 AI 生成、内置仍
     if (html !== '<div class="graph-custom-node-render"><b>加粗不该解析</b></div>') throw new Error('plain 载体应原样输出，实际：' + html);
   } finally { sandbox.escapeHtml = realEsc; }
   // answer→module 连线口径：2026-10-10 连线自由化后属性匹配旁路整体退役——_canConnect 只保留自连拦截（配方模块接受任意 answer 出口是其子集）
-  const renderSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const renderSrc = readJs('src/static/js/graph-render.js');
   if (renderSrc.includes('fromAttr === toAttr')) throw new Error('连线矩阵应已移除：answer→module 不再需要属性匹配旁路');
   if (!renderSrc.includes('fromNode.id !== toNode.id')) throw new Error('_canConnect 应只保留自连拦截（任意互联）');
   return true;
@@ -485,7 +485,7 @@ check('配方 on_generated 编排（P2）：建链＋补链＋只跑一次＋链
 });
 
 check('draftAskAi 空问题提示（T56②）：兜底端口点「直接问AI」不再静默', () => {
-  const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interactSrc = readJs('src/static/js/graph-interact.js');
   if (!/function draftAskAi[\s\S]{0,400}toastMsg\(/.test(interactSrc)) throw new Error('draftAskAi 空问题分支未接 toastMsg');
   return true;
 });
@@ -746,7 +746,7 @@ check('已落库配方行挂「微调/放上画布」入口（T242 配套）：D
   // 入口只在配方确在库里时渲染
   if (!/getUserRecipes\(\)\.some\(item => item\.id === rid\)/.test(previewSrc)) throw new Error('入口缺库里存在判据');
   // CSS：令牌复用，零新色值零新字号
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   for (const sel of ['.graph-harness-op-recipe-actions {', '.graph-harness-op-recipe-btn {']) {
     if (!css.includes(sel)) throw new Error('缺样式 ' + sel);
   }
@@ -1518,7 +1518,7 @@ check('请求模式/目标锁定（创造模式优化）：opts 优先、空目�
 // ===== 配方节点卡片配色（2026-10-09 用户验收：与内置节点只差颜色）=====
 // 静态是唯一可行口径：冒烟沙箱执行 app.js 但不跑 CSS，与「设计尺子」「玻璃载体」同法读源。
 check('配方节点卡片配色：与内置模块同款 4px 彩框＋彩色渐变＋彩色辉光，颜色取 --node-attr', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   const m = css.match(/\[data-theme="dark"\] (\.graph-node\.graph-attr-recipe[^{]*)\{([^}]*)\}/);
   if (!m) throw new Error('配方节点卡片配色规则缺失（graph-attr-recipe）——配方卡会退回 1px 白描边的近黑卡');
   const [, selector, block] = m;
@@ -1570,7 +1570,7 @@ check('配方端口分类 v2：输入端口 normalize/校验/出口类型推导/
     throw new Error('_recipeInputPorts 快照读取口径错误（无声明应回落空表）');
   }
   // 画布源码契约：连线全放开（任意互联、仅禁自连；配方/知识点任意来源是其子集）与具名输入口渲染/喂料分路的插点在位
-  const renderSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const renderSrc = readJs('src/static/js/graph-render.js');
   if (!renderSrc.includes('fromNode.id !== toNode.id')) throw new Error('_canConnect 应只保留自连拦截（任意互联）');
   if (!renderSrc.includes('graph-port-type')) throw new Error('输入口缺类型徽标 DOM');
   if (!renderSrc.includes('_adoptedOutputPortMeta') || !renderSrc.includes('graphView.edges.find')) {
@@ -1861,12 +1861,12 @@ check('T321 拖线类型点亮：带内容类型的拖拽点亮对口端口、�
 });
 
 check('T266/T321 静态契约：改名插点/喂料读取/删口平移/viewer 只读桩/点亮挂钩与 CSS 在位', () => {
-  const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interactSrc = readJs('src/static/js/graph-interact.js');
   if (!interactSrc.includes('function graphRenameInputPort')) throw new Error('graphRenameInputPort 函数缺失');
   if (!interactSrc.includes('_applyLinkDragTypeHighlight();')) throw new Error('_startLinkDrag 应挂类型点亮');
   if (!interactSrc.includes('_clearLinkDragTypeHighlight();')) throw new Error('拖拽收尾应清类型点亮');
   if (!interactSrc.includes('手动名随口下标平移')) throw new Error('删口应平移手动名');
-  const renderSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const renderSrc = readJs('src/static/js/graph-render.js');
   if (!renderSrc.includes('function _manualInputPortName')) throw new Error('手动名读取口缺失');
   if (!renderSrc.includes('graphRenameInputPort')) throw new Error('输入口渲染缺双击改名插点');
   const promptSrc = fs.readFileSync('src/static/js/graph-workflow-prompt.js', 'utf8');
@@ -1875,7 +1875,7 @@ check('T266/T321 静态契约：改名插点/喂料读取/删口平移/viewer �
   if ((applySrc.match(/delete state\.inputPortNames\[id\]/g) || []).length !== 3) throw new Error('harness 删节点三路应同清 inputPortNames');
   const viewerSrc = fs.readFileSync('src/static/js/viewer-main.js', 'utf8');
   if (!viewerSrc.includes("graphRenameInputPort: '只读快照：不能增删端口'")) throw new Error('viewer 只读桩缺 graphRenameInputPort');
-  const cssSrc = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const cssSrc = readCss('src/static/css/graph-override.css');
   if (!cssSrc.includes('.graph-port.graph-port-type-match .graph-port-dot')) throw new Error('类型点亮 CSS 缺失');
   const onboardingSrc = fs.readFileSync('src/static/js/ui-onboarding.js', 'utf8');
   if (!onboardingSrc.includes('双击端口也可以手动起名')) throw new Error('引导文案未提手动命名');
@@ -1956,20 +1956,20 @@ check('待命名口拖空改道的静态契约＋具名口不进菜单分支（2
   // 静态契约：菜单分支认「待命名 OR 基础口表外的附加口（269 已采纳名也算）OR junction
   //（T272：单出口是基础口但无拖出目标，拖空同样开面板）」且先于 knowledge fallback；
   // 附加口身份现场按基础口表重算（不信 dataset 显示名）；挂起连线三件套插点在位
-  const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const interactSrc = readJs('src/static/js/graph-interact.js');
   const menuIdx = interactSrc.indexOf("if (label === '待命名' || isAdditionalPort || sourceNode.kind === 'junction')");
   if (menuIdx < 0) throw new Error('待命名菜单分支应存在');
   if (interactSrc.includes("if (type === 'knowledge')")) throw new Error('知识点 fallback 分支应随节点退役删除');
   if (!interactSrc.includes('const isAdditionalPort = Array.isArray(basePorts) && portIndex >= basePorts.length')) {
     throw new Error('269 附加口身份应现场按基础出口表重算（portIndex 落表外＝附加口）');
   }
-  const customSrc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const customSrc = readJs('src/static/js/graph-custom.js');
   if (!customSrc.includes('function _consumePendingPortLink')) throw new Error('挂起连线消费函数缺失');
   const hooks = customSrc.split('_consumePendingPortLink(state, nodeId);').length - 1;
   if (hooks !== 2) throw new Error('createManualNode/createRecipeNode 应各消费一次挂起连线，实际 ' + hooks + ' 处');
   if (!customSrc.includes('addBlankNodePendingLink = null')) throw new Error('关面板应清挂起连线');
   if (!fs.readFileSync('src/static/js/graph.js', 'utf8').includes('let addBlankNodePendingLink = null')) throw new Error('挂起连线全局声明缺失');
-  if (!fs.readFileSync('src/static/js/graph-render.js', 'utf8').includes('拖到空处打开节点菜单')) throw new Error('待命名口 tooltip 未同步新行为');
+  if (!readJs('src/static/js/graph-render.js').includes('拖到空处打开节点菜单')) throw new Error('待命名口 tooltip 未同步新行为');
   return true;
 });
 
@@ -2081,10 +2081,10 @@ check('端口机制统一（2026-10-10）：常驻节点两侧开放加口、sum
     const graphSrc = fs.readFileSync('src/static/js/graph.js', 'utf8');
     if (!graphSrc.includes('_nodeCanAddInputPorts') || !graphSrc.includes('_nodeCanAddOutputPorts')) throw new Error('统一权限门缺失');
     if (graphSrc.includes('_moduleCanExpandOutputs')) throw new Error('旧模块白名单应已删除');
-    const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+    const interactSrc = readJs('src/static/js/graph-interact.js');
     if (!interactSrc.includes('Math.max(state.portCounts[nodeId] || 0, base) + 1')) throw new Error('加口公式未统一为绝对口径');
     if (interactSrc.includes('function _baseOutputPortCount')) throw new Error('旧镜像链 _baseOutputPortCount 应已删除');
-    const renderSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+    const renderSrc = readJs('src/static/js/graph-render.js');
     if (!renderSrc.includes('function _nodeBaseOutputPorts')) throw new Error('基础出口表 _nodeBaseOutputPorts 缺失');
     const viewerSrc = fs.readFileSync('src/static/js/viewer-main.js', 'utf8');
     if (!viewerSrc.includes('graphRemoveOutputPort') || !viewerSrc.includes('graphRemoveInputPort')) throw new Error('viewer 只读桩应补删口函数');
@@ -2161,7 +2161,7 @@ check('直接回答（2026-10-24）：问题第三出口＋direct 卡端口/渲�
     dn.requirements = '换个讲法';
     if (!sandbox._workflowItemNeedsProgress(dn)) throw new Error('要求变了 direct 卡应重跑');
     // ⑥ 静态契约：建点 depth 把 direct 当同级；空输入守卫在版本账之前
-    const interactSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+    const interactSrc = readJs('src/static/js/graph-interact.js');
     if (!interactSrc.includes("option.kind === 'answer' || option.kind === 'direct'")) throw new Error('拖出口建点 depth 没把 direct 当同级');
     const workflowSrc = fs.readFileSync('src/static/js/graph-workflow-generate.js', 'utf8');
     const genBody = workflowSrc.slice(workflowSrc.indexOf('async function _generateCustomNode'));
@@ -2296,7 +2296,7 @@ check('附加输入口「待命名」态（2026-10-10 统一）：加出来的�
     if (!html.includes('>AI 总结</span>')) throw new Error('接附加口的匿名输出口应回落宿主「AI 总结」');
 
     // 5. 静态契约：输入口继承与输出口身份读取函数在位（与 _adoptedOutputPortMeta 对称）
-    const renderSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+    const renderSrc = readJs('src/static/js/graph-render.js');
     if (!renderSrc.includes('function _adoptedInputPortMeta') || !renderSrc.includes('function _nodeOutputPortMeta')) {
       throw new Error('附加输入口继承函数缺失');
     }
@@ -2342,7 +2342,7 @@ check('统一吸附/自动长口（2026-10-10 ②）：连线对任意可加口�
     edges = (mem.connections || []).filter(c => c.from === 'p1' && c.fromPort === 'out-1');
     if (edges.length !== 1) throw new Error('同一输出口重连应撤旧线只留一条');
     // 5. 静态契约：松手分支与悬停高亮在位（行为级 pointerup 事件不在沙盒模拟范围）
-    const iaSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+    const iaSrc = readJs('src/static/js/graph-interact.js');
     if (!iaSrc.includes('function _updateLinkDragHover') || !iaSrc.includes('function _linkDragNodeEl')) throw new Error('吸附悬停高亮函数缺失');
     if (!iaSrc.includes('_nodeCanAddInputPorts(toNode)')) throw new Error('连线吸附未走统一加口门');
   } finally {
@@ -2405,7 +2405,7 @@ check('ComfyUI 式输入口搬移（2026-11-21）：拖已连线输入口改写�
     sandbox._finishInputLinkDrag('q1', 'out-0', { nodeId: 'q1', portId: 'in-0', movedEdge: { from: 'soc1', fromPort: 'out-1', to: 'q1', toPort: 'in-0', custom: true } });
     if ((mem.connections || []).length !== 0) throw new Error('自连不应写边');
     // 6. 静态契约：起拖捕获 movedEdge、松手两分支（落输出口/落节点身）都走搬移收口
-    const iaSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+    const iaSrc = readJs('src/static/js/graph-interact.js');
     if (!iaSrc.includes('graphView.linkDrag.movedEdge')) throw new Error('起拖 movedEdge 捕获缺失');
     if (!iaSrc.includes('function _finishInputLinkDrag')) throw new Error('搬移收口函数缺失');
     if ((iaSrc.match(/_finishInputLinkDrag\(/g) || []).length < 3) throw new Error('松手两分支应都走搬移收口');
@@ -2477,7 +2477,7 @@ check('节点标题（2026-10-10 ③）：副标题与喂料标签有标题用�
     vm.runInContext('graphView.nodes = []; graphView.edges = []; graphView.nodeById = {}; graphView.defaultEdges = [];', sandbox);
   }
   // 3. 静态契约：建点带 title 字段（新节点不用等编辑就落形状）
-  const customSrc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const customSrc = readJs('src/static/js/graph-custom.js');
   if (!/title: '',/.test(customSrc)) throw new Error('createManualNode 未落 title 字段');
   return true;
 });
@@ -2781,7 +2781,7 @@ check('笔记本编辑模式（2026-10-10 ①）：总结类编辑升级全屏�
     if (sandbox._notebookSourceLabel({ kind: 'direct' }) !== '直接回答') throw new Error('direct 条目无标题应回落品类名');
     // 5. 静态契约：浮层必须自带文字色——body 默认色是黑（应用各组件各自上色），
     //    参考正文是原生 markdown 元素不挂组件类，漏了 text-primary 整片黑字不可读
-    const cssSrc = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+    const cssSrc = readCss('src/static/css/graph-override.css');
     if (!/\.graph-notebook-overlay\s*\{[^}]*color:\s*var\(--text-primary\)/s.test(cssSrc)) {
       throw new Error('笔记本浮层未自带 text-primary 文字色（深色下参考正文黑字不可读）');
     }
@@ -2798,12 +2798,12 @@ check('笔记本编辑模式（2026-10-10 ①）：总结类编辑升级全屏�
 
 check('节点全屏阅读（2026-10-10 ⑦）：内容节点头部纯图标双全屏钮＋本页全屏层＋新窗口交接', () => {
   // 1. 静态契约：渲染侧注入点在位（共享头部＋内联头部各一处）
-  const grSrc = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const grSrc = readJs('src/static/js/graph-render.js');
   if (!grSrc.includes("typeof _nodeFsTogglesHtml === 'function' ? _nodeFsTogglesHtml(node, message) : ''")) throw new Error('内联头部缺全屏钮注入');
   if (!grSrc.includes("typeof _nodeFsTogglesHtml === 'function' ? _nodeFsTogglesHtml(node) : ''")) throw new Error('共享头部（知识点等卡）缺全屏钮注入');
   // 2. viz 工具栏纯图标：按钮不再拼中文文字（title 兜底提示保留）；
   //    「没看懂」钮已随 T335 整体退役（2026-10-17），工具栏余三钮。
-  const rSrc = fs.readFileSync('src/static/js/render.js', 'utf8');
+  const rSrc = readJs('src/static/js/render.js');
   for (const tail of [' 全屏</button>', ' 复制</button>', ' 新窗口</button>']) {
     if (rSrc.includes(tail)) throw new Error('viz 工具栏按钮仍带中文文字：' + JSON.stringify(tail));
   }
@@ -2882,7 +2882,7 @@ check('节点全屏阅读（2026-10-10 ⑦）：内容节点头部纯图标双�
     }
     if (!page.includes('<!DOCTYPE html>') || !page.includes('角动量守恒的直观理解') || !page.includes('/vendor/katex/katex.min.css')) throw new Error('预览文档缺内容/katex 样式链');
     // 6. CSS 契约：全屏层必须自带 text-primary 文字色（同笔记本，深色下黑字不可读的教训）
-    const cssSrc = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+    const cssSrc = readCss('src/static/css/graph-override.css');
     if (!/\.graph-node-fs-overlay\s*\{[^}]*color:\s*var\(--text-primary\)/s.test(cssSrc)) {
       throw new Error('节点全屏层未自带 text-primary 文字色');
     }
@@ -3113,7 +3113,7 @@ check('官方配方包（P4）：条目全过校验器＋覆盖面＋添加落�
     if (sandbox.window.getUserRecipes().length !== 2) throw new Error('重加后库应回到 2 条');
     if (!addedNamesFn().has('费曼复述')) throw new Error('重加后「已添加」应恢复');
     // 入口与弹窗契约：添加面板有入口；勾选框默认全不勾（D-R7）；已添加条目禁勾
-    const customSrc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+    const customSrc = readJs('src/static/js/graph-custom.js');
     if (!customSrc.includes('openRecipePackModal()')) throw new Error('添加面板缺官方配方包入口');
     const packSrc = fs.readFileSync('src/static/js/graph-recipe-pack.js', 'utf8');
     // 模板字面量必须是裸 <input type="checkbox">＋disabledAttr 拼接——默认档无 checked 属性

@@ -1,6 +1,6 @@
 // 交互可视化内容单（2026-12-13，模板化第 1 步）：解析/校验/求值/渲染/开关。
 // 纯同步用例；不换任何全局桩，接在 viz-phi / viz-preview-theme 之后执行。
-import { check, sandbox, bundleChunk, fs } from './_runner.mjs';
+import { check, sandbox, bundleChunk, fs, readJs } from './_runner.mjs';
 
 const VALID_SPEC = {
   schema_version: 1,
@@ -274,7 +274,7 @@ export function run() {
     if ((cf.match(/_vizSpecSectionHtml\(sections\)/g) || []).length < 2) {
       throw new Error('前台与后台补生成必须共用同一判定');
     }
-    const gi = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+    const gi = readJs('src/static/js/graph-interact.js');
     if (!gi.includes("vizSpecHas('<viz-spec>\\n' + specInner")) {
       throw new Error('工作流 viz 幂等闸没把 inner 补成整段');
     }
@@ -690,7 +690,7 @@ export function run() {
   check('viz-spec：查看器/单文件 bundle 也载内容单渲染链', () => {
     const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
     if (!bv.includes("'viz-spec.js'")) throw new Error('查看器 bundle 没载 viz-spec.js');
-    const rj = fs.readFileSync('src/static/js/render.js', 'utf8');
+    const rj = readJs('src/static/js/render.js');
     if (!rj.includes('vizSpecCardHtml') || !rj.includes('vizSpecRegisterCard')) {
       throw new Error('render.js 没接内容单卡片/登记');
     }

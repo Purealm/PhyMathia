@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 2338–2582 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== M1 可视化数值实验自动校验 =====
@@ -28,7 +28,7 @@ check('viz-check：角标三态文案与重生成意图', () => {
 // loading 期不上报 / DOMContentLoaded 后认出 body 末尾函数 / 静态 data-theme 直接放行 /
 // 全无机制才报 has:false（父侧才挂兜底滤镜）。
 check('viz-theme（T258）：桥接检测延后 DOMContentLoaded＋静态 data-theme 放行', () => {
-  const src = fs.readFileSync(new URL('../../src/static/js/render.js', import.meta.url), 'utf8');
+  const src = readJs('../../src/static/js/render.js');
   const start = src.indexOf('const _VIZ_THEME_BRIDGE = ');
   const end = src.indexOf("';", start);
   if (start < 0 || end < 0) throw new Error('render.js 源码里找不到 _VIZ_THEME_BRIDGE 赋值');
@@ -485,11 +485,11 @@ check('models-sync（T284）：_adoptModelsConfig 采纳服务端 blob 并镜像
 // 跑挂载段真码：观察器模式下未进视口只挂壳、进视口才写 srcdoc 并摘两属性；
 // force（离屏序列化）与无 IO 环境立即挂载。
 check('viz-mount（T375）：进视口才写 srcdoc＋force/无IO 立即挂载', () => {
-  const src = fs.readFileSync(new URL('../../src/static/js/render.js', import.meta.url), 'utf8');
+  const src = readJs('../../src/static/js/render.js');
   const em = src.match(/'<iframe class="viz-iframe[\s\S]*?iframe>'/);
   if (!em) throw new Error('找不到 viz iframe 发射串（buildVizCard 结构变了？）');
   if (/loading=/.test(em[0])) throw new Error('iframe 发射串仍带 loading=——该属性拦不住 srcdoc，留着只会误导');
-  const gcSrc = fs.readFileSync(new URL('../../src/static/js/graph-custom.js', import.meta.url), 'utf8');
+  const gcSrc = readJs('../../src/static/js/graph-custom.js');
   if (!gcSrc.includes('_initVizIframes(holder, { force: true })')) {
     throw new Error('离屏序列化路径未走 force——holder 永不进视口，srcdoc 会永不落定');
   }
@@ -548,7 +548,7 @@ check('viz-mount（T375）：进视口才写 srcdoc＋force/无IO 立即挂载',
   vm.runInContext('_initVizIframes(holder)', b);
   if (fC.srcdoc !== '<html>A</html>') throw new Error('无 IO 环境应回退立即挂载');
   // 待载态提示样式在位（:has 不可用的老内核自动退化为空壳，可接受）
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   if (!css.includes('.viz-card:has(iframe[data-viz-pending])::after')) throw new Error('缺待载态提示样式');
   return true;
 });
@@ -577,7 +577,7 @@ check('模型向导：接线（一屏三步 markup＋models.js 向导段＋ui.js
 });
 
 check('模型向导：样式契约', () => {
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const css = readCss('src/static/css/styles.css');
   for (const frag of ['.model-wizard', '.mw-provider-grid', '.mw-provider-card.active', '.mw-status.error']) {
     if (!css.includes(frag)) throw new Error('styles.css 缺: ' + frag);
   }

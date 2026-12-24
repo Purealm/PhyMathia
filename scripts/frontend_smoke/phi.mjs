@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 690–1024 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 // ===== Φ 基础修复（2026-09-30）：相位转换放宽 / 面板内会话切换器 / T51 让位正解 =====
@@ -130,7 +130,7 @@ check('Φ 下拉菜单（会话/模式）：磨砂材质归 aurora-glass＋hidde
   const src = fs.readFileSync('src/static/js/harness.js', 'utf8');
   if (!src.includes('class="graph-harness-session-menu aurora-glass"')) throw new Error('会话菜单未挂 aurora-glass（透明底压聊天记录）');
   if (!src.includes('class="graph-harness-mode-menu aurora-glass"')) throw new Error('模式菜单未挂 aurora-glass（透明底压输入区提示）');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!/\.graph-harness-window \.graph-harness-session-menu\[hidden\],\s*\n\s*\.graph-harness-window \.graph-harness-mode-menu\[hidden\]\s*\{\s*\n\s*display:\s*none;/.test(css)) {
     throw new Error('下拉菜单缺 [hidden]{display:none} 守卫（须带 .graph-harness-window 前缀抬到 (0,3,0)——模式菜单自身规则也是 (0,2,0)，同优先级源序在后会赢）');
   }
@@ -170,7 +170,7 @@ check('T51 桌宠让位正解：按需重叠让位 + body.harness-open + 内联�
   if (overlap({ left: 0, top: 0, right: 10, bottom: 10 }, { left: 20, top: 20, right: 30, bottom: 30 })) {
     throw new Error('矩形分离误判为重叠');
   }
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('body.harness-open .phi-pet-root')) throw new Error('CSS 未接 harness-open 选择器');
   if (!css.includes('body:has(> .graph-harness-window:not([hidden])) .phi-pet-root')) {
     throw new Error(':has() 兜网被移除——应保留双保险');
@@ -179,7 +179,7 @@ check('T51 桌宠让位正解：按需重叠让位 + body.harness-open + 内联�
 });
 
 check('设置抽屉开着时 Φ 桌宠/聊天窗口退到抽屉之后（2026-11-14 用户实报拖桌宠误关抽屉）', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('body:has(.settings-overlay.show) .phi-pet-root')) {
     throw new Error('桌宠退位选择器缺失——桌宠 9800 会压住抽屉遮罩 9000 并吃外点关闭');
   }
@@ -206,7 +206,7 @@ check('T453 Φ 设置页补信息：显示 Φ 槽位现状＋思考挡位独立�
 });
 
 check('T125 面板高度预算自洽：height 与 bottom 同一条预算、矮视口兜底仍在', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   // 行首锚（2026-11-14）：限定选择器（如 body:has(...) .graph-harness-window）同样含
   // 「.graph-harness-window {」子串，裸 indexOf 会被劫持到别处、切块混入桌面宠物段。
   const start = css.indexOf('\n.graph-harness-window {');
@@ -399,7 +399,7 @@ check('步骤4 范围提示：文案只管有选中，且接线在选中变化/�
   const hSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
   if (!hSrc.includes('id="graphHarnessScopeHint"')) throw new Error('面板缺范围提示条载体');
   if (!/function _refreshHarnessScopeHint\(\)/.test(hSrc)) throw new Error('缺提示条刷新函数');
-  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  const giSrc = readJs('src/static/js/graph-interact.js');
   if (!giSrc.includes('refreshHarnessScopeHint()')) throw new Error('选中变化未触发提示条刷新');
   const hsSrc = fs.readFileSync('src/static/js/harness-sessions.js', 'utf8');
   if (!hsSrc.includes('refreshHarnessScopeHint')) throw new Error('换绑/切会话未刷新范围提示');
@@ -516,7 +516,7 @@ check('T95 备用模型列表：排除当前＋限 2 条＋字段齐全＋hy3 �
   }
   const hSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
   if (!hSrc.includes('graphHarnessFallbackBtn') || !hSrc.includes('toggleHarnessFallback(event)')) throw new Error('模式菜单缺兜底开关行');
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('.graph-harness-mode-toggle') || !css.includes('.graph-harness-mode-sep')) throw new Error('新增两行缺样式');
   return true;
 });
@@ -586,7 +586,7 @@ check('T124 更早批次灰化：stale 卡带灰化类与标注、无勾选框/�
 });
 
 check('T124 灰化与标注样式进源 CSS（.graph-harness-opcard-stale/-note）', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   if (!css.includes('.graph-harness-opcard-stale .graph-harness-oplist')) throw new Error('清单灰化规则缺失');
   if (!css.includes('.graph-harness-opcard-note')) throw new Error('标注样式缺失');
   return true;

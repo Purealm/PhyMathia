@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 7707–7964 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export function run() {
 // ====== 壁纸库（成对主题背景＋挑选器，2026-10-02） ======
@@ -141,7 +141,7 @@ export function run() {
   const cfgSrc = fs.readFileSync('src/static/js/config.js', 'utf8');
   const uiSrc = fs.readFileSync('src/static/js/ui.js', 'utf8');
   const idxSrc = fs.readFileSync('src/static/index.html', 'utf8');
-  const cssSrc = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const cssSrc = readCss('src/static/css/styles.css');
   const viewerSrc = fs.readFileSync('src/static/viewer.html', 'utf8');
 
   qcheck('风格家族：注册表五族齐全＝皮肤超集，主题默认搭配覆盖全部壁纸套', () => {
@@ -247,7 +247,7 @@ export function run() {
 // ===== 壁纸遮罩分档（2026-10-04 用户拍板）：深色全保留；浅色默认裸壁纸、仅星夜 20% 纱 =====
 // 全部为静态源断言（同步、不碰共享键），追加在文件末尾安全。
 {
-  const stylesCss = fs.readFileSync('src/static/css/styles.css', 'utf8');
+  const stylesCss = readCss('src/static/css/styles.css');
   const uiSrc = fs.readFileSync('src/static/js/ui.js', 'utf8');
   const expSrc = fs.readFileSync('src/static/js/graph-export.js', 'utf8');
   const utopiaSrc = fs.readFileSync('src/static/js/utopia-html.js', 'utf8');

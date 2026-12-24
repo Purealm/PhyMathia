@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 5158–5292 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export function run() {
 // ===== 记忆功能 v2：可感知性 + 确定性信号采集（2026-09-17） =====
@@ -17,7 +17,7 @@ check('memory-v2：红点/休眠/归档容器与角标、信号回传的前后�
   ]) {
     if (!html.includes(token)) throw new Error(name + ' 缺失');
   }
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   for (const token of ['.memory-dot {', '.memory-badge-btn {', '.memory-badge-detail {']) {
     if (!css.includes(token)) throw new Error('记忆样式缺失：' + token);
   }

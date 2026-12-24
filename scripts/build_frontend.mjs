@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCssEntrySync } from './lib/css_entry.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const jsDir = resolve(root, 'src', 'static', 'js');
@@ -35,13 +36,24 @@ const entries = [
   // （冒烟用 bundleChunk 验这两文件相邻；注释里别写带引号的 .js，会被本数组正则当条目）。
   'viz-theme.js',
   'viz-labels.js',
+  'viz-spec-validate.js',
+  'viz-spec-runtime-base.js',
+  'viz-spec-runtime-osc.js',
+  'viz-spec-runtime-vector.js',
+  'viz-spec-runtime-mech.js',
   'viz-spec.js',
   'viz-selection-bridge.js',
+  'render-viz.js',
   'render.js',
   // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。
   // 只运行期调用 render.js 的 _vizMountSrcdoc / parseXmlSections 与 models.js 的
   // proxyChatWithModel（函数提升/运行期取用），加载期只注册 message 监听与 window 导出。
   // viewer 子集不载——render.js 用 typeof window.vizPhiMountWithin 守卫挂载。
+  'viz-phi-core.js',
+  'viz-phi-edit.js',
+  'viz-phi-ui.js',
+  'viz-phi-capture.js',
+  'viz-phi-longshot.js',
   'viz-phi.js',
   // 进度胶囊的「工作中」粒子图标（2026-11-18）：105 点在球面 ↔ Φ 之间 morph 的 SVG 小图标，
   // 自带 DOMContentLoaded 初始化＋观察胶囊 .active，加载期零依赖；紧跟 chat.js（胶囊行为都在那）。
@@ -59,6 +71,7 @@ const entries = [
   'graph-data.js',
   'graph-consistency.js',
   'graph-search.js',
+  'graph-render-nodes.js',
   'graph-render.js',
   // 版本对比高亮与自动布局（2026-10-10 自 graph-render.js 拆出，T261 纯搬家）：
   // 两件只被运行期调用（typeof 守卫/裸调用均可），紧跟本体保持族内顺序。
@@ -67,7 +80,9 @@ const entries = [
   // Φ 预览画布层（同日拆出）：不进 stage0/f3b 的 harness 沙箱清单、不进 viewer——
   // 两处都靠 typeof 守卫把画布侧函数当可缺席项（沙箱无 graph.js，viewer 无 Φ）
   'graph-render-preview.js',
+  'graph-interact-actions.js',
   'graph-interact.js',
+  'graph-custom-nodes.js',
   'graph-custom.js',
   // 节点全屏划词快捷工具（2026-10-25）：选区/消息监听自带、画布函数运行期 typeof
   // 守卫调用，加载期零副作用；放 graph-custom 之后取其全屏/预览页挂接点
@@ -136,6 +151,7 @@ const entries = [
   // 节点工坊（2026-10-20，创造模式重做 P0–P4）：只按需调用（模式菜单/配方管理/
   // 右键入口），依赖 graph-recipes.js 的归一化校验与 graph-workflow-prompt.js 的
   // 配方提示词组装——两者都在此之前加载；不进 viewer（查看器没有配方库）。
+  'graph-workshop-ui.js',
   'graph-workshop.js',
   'ui.js',
   // 数据备份与首次引导（2026-10-10 自 ui.js 拆出，T261 纯搬家）：两件都只按需调用
@@ -227,7 +243,7 @@ await writeFile(resolve(distDir, 'app.js.map'), JSON.stringify(mapObj), 'utf8');
 // Markdown/KaTeX 渲染。三件都不依赖 app 主包的 DOM（加载期零副作用）。
 // 第 3 步起加入主题/词表/内容单三件：预览页也要能“改内容单 → 本地重渲染”，
 // 与主应用同一套 vizSpecRenderHtml，不另写一份模板。
-const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec.js', 'viz-selection-bridge.js', 'viz-phi.js', 'viz-preview-phi.js'];
+const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js', 'viz-selection-bridge.js', 'viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js', 'viz-preview-phi.js'];
 const previewJoined = [];
 for (const file of previewEntries) {
   previewJoined.push(banner(file) + await readFile(resolve(jsDir, file), 'utf8'));
@@ -311,7 +327,7 @@ try {
   const html = await readFile(indexFile, 'utf8');
   let updated = html;
   for (const [relPath, minRel, pattern] of cssAssets) {
-    const source = await readFile(resolve(root, 'src', 'static', relPath), 'utf8');
+    const source = readCssEntrySync(resolve(root, 'src', 'static', relPath));
     const result = await transform(source, { loader: 'css', minify: true, charset: 'utf8' });
     await writeFile(resolve(root, 'src', 'static', minRel), result.code, 'utf8');
     const version = createHash('sha256').update(result.code).digest('hex').slice(0, 8);
@@ -328,7 +344,7 @@ try {
     ['css/muya-skin.css', 'dist/muya-skin.min.css'],
   ];
   for (const [relPath, minRel] of lazyCssAssets) {
-    const source = await readFile(resolve(root, 'src', 'static', relPath), 'utf8');
+    const source = readCssEntrySync(resolve(root, 'src', 'static', relPath));
     const result = await transform(source, { loader: 'css', minify: true, charset: 'utf8' });
     await writeFile(resolve(root, 'src', 'static', minRel), result.code, 'utf8');
     console.log(`[build_frontend] lazy css ${relPath} -> ${minRel} ${Buffer.byteLength(result.code)} bytes`);

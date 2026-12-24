@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { readCssEntrySync } from './lib/css_entry.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 // 版本号从 config.js 读（2026-11-25）：原先写死常量，版本进位后夹具永远落后。
@@ -569,7 +570,7 @@ try {
   const nfsSrc = readFileSync(ROOT + 'src/static/js/node-fs-toolbar.js', 'utf8');
   nfsSrc.includes('if (!_nodeFsSelectionMasterOn() || !_nodeFsScopeFullscreenOn()) { _nodeFsHideBar(); return; }')
     ? ok('node-fs-toolbar：本页全屏吃总开关∧位置闸') : bad('划词助手门控', '缺闸');
-  const css = readFileSync(ROOT + 'src/static/css/styles-panels.css', 'utf8');
+  const css = readCssEntrySync(ROOT + 'src/static/css/styles-panels.css');
   css.includes('.settings-model-switch input:checked + .settings-switch-track')
     ? ok('开关样式复用抽屉轨道与 --accent 令牌') : bad('开关样式', '缺选中态规则');
   // 四轮：原面板节点仍在页面原位（只是抽屉打开时临时挂进来），旧入口没删。

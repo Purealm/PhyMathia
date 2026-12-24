@@ -1,0 +1,1537 @@
+/* ===== 知识大陆（大陆计划 v1 投影 + v2 簇间边 + v3 边界城市）=====
+   分层口径：大陆是盖在画布上的整层视图（层级离散、整层切换）。
+   workspace 被.graph-override.css 固定为全屏（fixed inset:0 !important），
+   应用头栏（0-55px，z60）浮在其上——大陆的浮层一律从 68px 起，别顶到头栏底下。
+   层底透明：全局壁纸（.bg-layer）与星轨粒子从画布一直透到大陆（用户拍板保留），
+   大陆自己的可读性交给簇底板/节点/浮层的小面积底色。 */
+/* 全屏不再元素化（2026-10-16）：层底透明，元素全屏露黑 ::backdrop（原 T49 的
+   两条「元素全屏钉满视口」规则已随 ⤢ 按钮退役），全屏只走全局 F11 整页一条路。 */
+.continent-layer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-toolbar);
+  overflow: hidden;
+  background: transparent;
+  /* 与 JS 的 CONTINENT_WARP_MS / CONTINENT_WARP_EASE 同源（420ms 同一条曲线）。
+   * JS 在转场窗口内也会写内联值，两侧同值，所以谁先落地都一样。 */
+  transition: opacity 420ms cubic-bezier(.22,.75,.3,1);
+}
+/* v9：交叉淡化的「隐藏」端。continent-diving / continent-surfacing 是 v8 的两个语义
+ * （下钻推进 / 打开落定），v9 合并成一个 continent-warp-fade——两个方向的淡化已经
+ * 由同一条 _continentRunWarp 驱动，不再需要区分是往哪边走。三个类名都留着，
+ * 因为 enterContinentSession 仍用 continent-diving 标记「正在下钻」这个状态。 */
+.continent-layer.continent-warp-fade,
+.continent-layer.continent-diving,
+.continent-layer.continent-surfacing {
+  opacity: 0;
+  pointer-events: none;
+}
+.continent-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+.continent-viewport:active { cursor: grabbing; }
+.continent-topbar {
+  position: absolute;
+  left: 16px;
+  top: 68px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* T142 窄屏不再撑破：按钮折行 + 整体限宽（右缘留 16px 呼吸） */
+  flex-wrap: wrap;
+  row-gap: 6px;
+  max-width: calc(100% - 32px);
+  padding: 7px 8px 7px 14px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-dark);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.15);
+}
+.continent-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.continent-brand svg { color: var(--accent); }
+.continent-sub {
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-secondary);
+  margin-left: 2px;
+}
+/* T135 开图加载态：投影没到之前顶栏给转圈＋文案（_continentRender 到达后整段被覆盖） */
+.continent-loading-spin {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: continent-spin 0.8s linear infinite;
+}
+@keyframes continent-spin { to { transform: rotate(360deg); } }
+/* v2 工具条：连接 / 撤销 / 清理断线（胶囊内小按钮，不做逐钮磨砂） */
+.continent-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;  /* T142：工具比顶栏更挤，先折行的是它 */
+}
+.continent-tool {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.continent-tool:hover { border-color: var(--accent); color: var(--text-primary); }
+/* v8.1 画风钮的非默认态：网格画风亮着，提醒「现在不是默认那张脸」 */
+.continent-tool.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.continent-tool.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.continent-tool.is-warn { color: var(--warn-fg); border-color: var(--warn-border); }
+[data-theme="light"] .continent-tool.is-warn { color: #96702a; border-color: rgba(150, 112, 42, 0.4); }
+/* v4 弱证据清单入口：比常规工具更轻（它是「折叠了什么」的说明，不是行动号召） */
+.continent-tool.is-quiet { border-style: dashed; opacity: 0.82; }
+.continent-tool[hidden] { display: none; }
+.continent-hint {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continent-hint[hidden] { display: none; }
+/* 连接模式：十字光标 + 首选端点高亮
+ * v8.1：这几条都整条重写 box-shadow，基类那层「浮起投影」会被冲掉——发光挂在
+ * 落影之上，缺了落影卡片反而比常态更平。逐条把落影补回来。 */
+.continent-layer.is-linking .continent-viewport { cursor: crosshair; }
+.continent-node.is-link-source {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 14px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.30);
+}
+[data-theme="light"] .continent-node.is-link-source {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 14px color-mix(in srgb, var(--accent) 30%, transparent),
+    0 3px 9px rgba(90, 70, 30, 0.14);
+}
+.continent-close {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.continent-close:hover { background: var(--border); color: var(--text-primary); }
+.continent-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+/* v8.1 噪点层：一整片极淡的颗粒盖在大陆上，给渐变与阴影一个「纸面」质地，
+ * 消掉大面积半透明色块的塑料感。三个刻意的取舍：
+ *   ① **一个元素顶一片**，不给每张卡挂滤镜——几十张卡的混合模式会把重绘翻几倍；
+ *   ② 挂 viewport 不挂 world——挂 world 会随缩放一起缩放，缩到 0.15 时 180px 的
+ *      颗粒在屏上只剩 27px，近看是一片大噪点；挂视口则永远是屏幕尺度的细颗粒；
+ *   ③ **不用 mix-blend-mode**——它在未知 GPU 上的合成开销与降级行为不可控，
+ *      4.5% 不透明度的中性灰已经够用。要更脏一点再评估开 overlay。
+ * pointer-events:none：命中与拖拽一个不少。 */
+.continent-grain {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.045;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='g'><feTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/><feColorMatrix type='saturate' values='0'/></filter><rect width='180' height='180' filter='url(%23g)'/></svg>");
+  background-repeat: repeat;
+}
+[data-theme="light"] .continent-grain { opacity: 0.03; }
+
+/* v8.1 有机质感：岛底板从「一块平色」变成「有厚度的一块地」。
+ * 病根是纯平色 + 只描边不投影——十几座岛并排时整张图就是一张方格纸。
+ * 三件事叠起来才立得住：① 竖向渐变（上亮下暗，中间最透）给出体积；
+ * ② 顶边 1px 内高光把「描边」读成「崖沿」；③ 落地投影把岛从底图上托起来。
+ * 渐变形状只写这一遍，档位（solid / light / pending / 无归属）只改 --fill-* 四件套
+ * ——以前每档各写一遍 background，加质感时四份渐变要同步改，必漏。
+ *
+ * v8.6 填色（backlog T26）：**这三条质感全都只作用在那条 1px 描边上**，所以陆块的
+ * 形状仍然 100% 靠「描了个边」传达 —— 5a 的圆角和 5b 的真海岸线两次尝试都栽在这里
+ * （换形状不解决「没有实体」）。真正的病根是填充只有 5%~15% 不透明度。
+ * 这一版补三件事：① --fill-* 整体抬到约 1.45 倍，让陆块不透底图；
+ * ② **岸带** `inset 0 0 0 5px`——沿内侧一圈的实色带（零模糊 = 硬边，跟着 border-radius
+ *    走）。这一手是让形状脱离「描边读法」最有效的：描边是**线**，岸带是**面**，
+ *    线画出来永远是框，面才读成地。③ 向内衰减 `inset 0 0 26px`——边缘亮、中心沉，
+ *    给出「近岸浅、内陆深」的纵深。两条 inset 阴影都必须写在顶边高光**之后**
+ *    （box-shadow 是「先写的盖在后面」，顺序反了顶边高光会被埋掉）。
+ *
+ * v8.9/v8.10（backlog T24 三/四试）：岛色微差 --tn-h/s/l（JS 按 sessionId 哈希，calc 回落
+ * 0 时逐像素等于旧值）让同海域的岛不再一个模子；整图缩放下要读成「地貌」靠的是剪影，
+ * 所以有机态把地皮整个搬进 SVG（.is-coast 关掉这里的背景/边框/盒阴影，岸线/岸带/地貌斑
+ * 由 SVG path 传达，drop-shadow 跟实际剪影走）。网格态不加 is-coast＝下面这条老规则原样
+ * 生效。--coast-band/--coast-line 是 SVG 地皮的岸带/岸线颜色（浅色主题反过来用暗色）。 */
+.continent-cluster {
+  --fill-h: calc(var(--region-h, 225) + var(--tn-h, 0));
+  --fill-s: calc(50% + var(--tn-s, 0%));
+  --fill-l: calc(62% + var(--tn-l, 0%));
+  --coast-band: hsla(var(--fill-h), 46%, 76%, 0.32);
+  --coast-line: hsla(var(--fill-h), 50%, 72%, 0.85);
+  --fill-1: 0.22;
+  --fill-2: 0.085;
+  --fill-3: 0.13;
+  /* v8.12 矩形外观总闸（病根与口径见下面 .is-coast 上方的「有机态收口」注释）：
+   * **画矩形外观的声明只许出现在这一条基类里**，档位（has-region / r-light）与浅色主题
+   * 一律改 --plate-line / --plate-glow 变量，不再直接写 border-color / box-shadow ——
+   * 它们后写、特异性还高（0,3,0 甚至 0,4,0），会把 .is-coast（0,2,0）的「关掉矩形」
+   * 顶回去：海岸线画在框里、外面还留一圈矩形（2026-10-07 用户照这个框报的 bug）。 */
+  --plate-line: var(--border);
+  --plate-glow:
+    0 12px 32px rgba(0, 0, 0, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.20),
+    inset 0 1px 0 hsla(var(--region-h, 225), 60%, 82%, 0.14),
+    inset 0 0 0 5px hsla(var(--fill-h), 46%, 76%, 0.13),
+    inset 0 0 26px hsla(var(--fill-h), 50%, 70%, 0.12);
+  position: absolute;
+  /* v8.4 海岸线：--r-coast 由 JS 按 sessionId 哈希出 8 值椭圆角，没设时回落到今天的定值。
+   * 只动圆角，位置与尺寸一个像素没改——所以下面的投影/描边/hover 全部原样工作。 */
+  border-radius: var(--r-coast, var(--r-xl));
+  border: 1px solid var(--plate-line);
+  background: linear-gradient(180deg,
+    hsla(var(--fill-h), var(--fill-s), var(--fill-l), var(--fill-1)) 0%,
+    hsla(var(--fill-h), var(--fill-s), var(--fill-l), var(--fill-2)) 62%,
+    hsla(var(--fill-h), var(--fill-s), var(--fill-l), var(--fill-3)) 100%);
+  box-shadow: var(--plate-glow);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+[data-theme="light"] .continent-cluster {
+  --fill-h: calc(var(--region-h, 30) + var(--tn-h, 0));
+  --fill-s: calc(52% + var(--tn-s, 0%));
+  --fill-l: calc(55% + var(--tn-l, 0%));
+  --coast-band: hsla(var(--fill-h), 45%, 38%, 0.26);
+  --coast-line: hsla(var(--fill-h), 45%, 32%, 0.75);
+  --fill-1: 0.24;
+  --fill-2: 0.09;
+  --fill-3: 0.15;
+  /* 浅底上深色投影会显脏：压到几乎不可见，改用「描边加重 + 极浅的落影」立形。
+   * 岸带在浅底上要**反过来用暗色**——深底上岸是「亮的一圈」，浅底上就该是「暗的一圈」，
+   * 同样是「近岸浅内陆深」，只是明度极性反过来。 */
+  --plate-glow:
+    0 6px 18px rgba(90, 70, 30, 0.13),
+    0 1px 3px rgba(90, 70, 30, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 0 0 5px hsla(var(--fill-h), 45%, 38%, 0.10),
+    inset 0 0 24px hsla(var(--fill-h), 45%, 44%, 0.11);
+}
+.continent-cluster:hover { border-color: var(--accent); }
+/* v8.10 真海岸线（有机态）：地皮搬进 SVG 后，底盘不再画任何矩形外观——背景/边框/
+ * 盒阴影全关，改用 drop-shadow 滤镜（跟 SVG 剪影走，盒阴影只会跟着矩形走）。网格态
+ * 不加 is-coast，上面那条老规则原样生效。hover 通过 --coast-line 变量染岸线。
+ *
+ * v8.12 有机态收口：这条规则**靠特异性赢**，不许再靠「写在后面」——矩形外观的三件
+ * （background / border-color / box-shadow / border-radius）在整份表里只有两条基类
+ * （.continent-cluster / .continent-region）在写，档位与浅色主题只喂 --plate-* /
+ * --region-* 变量，所以 (0,2,0) 的这里必然压得住 (0,1,0) 的基类；反过来，谁要是把
+ * background/border-color/box-shadow 直接写进档位或主题规则（0,3,0 起），这层就废了
+ * ——冒烟里有一条静态契约专门扫这个（「大陆底盘矩形外观只许基类与状态规则写」）。 */
+.continent-cluster.is-coast {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.34)) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.20));
+}
+[data-theme="light"] .continent-cluster.is-coast {
+  filter: drop-shadow(0 6px 18px rgba(90, 70, 30, 0.13)) drop-shadow(0 1px 3px rgba(90, 70, 30, 0.10));
+}
+.continent-cluster.is-coast:hover { --coast-line: var(--accent); }
+.continent-ground {
+  position: absolute;
+  inset: 0;
+  overflow: visible;   /* 岸线 stroke 一半在剪影外，不许被 svg 视口裁掉 */
+  pointer-events: none;
+}
+/* v5.4 岛牌两行：标题行（画布名 + 概念数）+ 副行（前 3 个概念名 + 最近更新）——
+ * 看懂岛是看懂联系的前提 */
+/* T140「另有 k 张」展开钮：head 整体 pointer-events:none，按钮要自己接住点击 */
+.continent-cluster-more {
+  pointer-events: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.continent-cluster-more:hover { text-decoration: underline; }
+.continent-cluster-head {
+  position: absolute;
+  left: 10px;
+  top: 9px;
+  right: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.continent-cluster-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.continent-cluster-title {
+  flex: 0 1 auto;   /* 岛名是行里唯一可收缩件：再窄也是省略号，不许拦腰裁字 */
+  min-width: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continent-cluster-count {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.continent-cluster-sub {
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.continent-node {
+  position: absolute;
+  width: 160px;
+  height: 46px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--bg-dark);
+  /* v8.1 浮起：卡从「印在底图上」变成「放在底图上」——投影 + 顶边内高光。
+   * --jr 是 JS 抖动层写进来的微转角（默认 0deg，grid 画风下压根不写）。
+   * 写 transform 而不是让 JS 写内联 transform：hover 抬升要在这行之上叠加，
+   * 内联 transform 会把 :hover 那一层整个盖掉。 */
+  box-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.30),
+    0 1px 2px rgba(0, 0, 0, 0.20),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transform: rotate(var(--jr, 0deg));
+  transform-origin: 50% 50%;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+[data-theme="light"] .continent-node {
+  box-shadow:
+    0 3px 9px rgba(90, 70, 30, 0.14),
+    0 1px 2px rgba(90, 70, 30, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.continent-node:hover {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 8px 20px rgba(0, 0, 0, 0.38);
+  transform: rotate(var(--jr, 0deg)) translateY(-2px);
+}
+[data-theme="light"] .continent-node:hover {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 6px 16px rgba(90, 70, 30, 0.18);
+}
+/* v3 边界城市：共享概念的端点——学科相通的视觉具象（徽标 + 描边微光），
+ * 与自动检出的共享连线同色系（accent），一眼能看出「线连到哪两座城」 */
+.continent-node--boundary {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, transparent), var(--bg-dark) 55%);
+}
+[data-theme="light"] .continent-node--boundary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 10%, transparent), var(--bg-dark) 55%);
+}
+.continent-node--boundary:hover {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 28%, transparent),
+    0 8px 20px rgba(0, 0, 0, 0.38);
+}
+[data-theme="light"] .continent-node--boundary:hover {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 25%, transparent),
+    0 6px 16px rgba(90, 70, 30, 0.18);
+}
+.continent-node-badge {
+  position: absolute;
+  right: 6px;
+  top: 4px;
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  color: var(--accent);
+  opacity: 0.85;
+  pointer-events: none;
+}
+/* 悬停共享标签时点亮两端节点（连线找得到头） */
+.continent-node.is-hot {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 10px color-mix(in srgb, var(--accent) 30%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.30);
+}
+[data-theme="light"] .continent-node.is-hot {
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 10px color-mix(in srgb, var(--accent) 25%, transparent),
+    0 3px 9px rgba(90, 70, 30, 0.14);
+}
+.continent-node-title {
+  padding: 0 10px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 公式一行小字 KaTeX：淡化为第二行纹理，溢出裁剪——地图要简略，不是公式列表 */
+.continent-node-formula {
+  padding: 1px 10px 0;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  opacity: 0.75;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.continent-node-formula .katex { font-size: 1em; }
+.continent-links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+/* v5.1 边界城市：共享概念在地图上的「地点」——摆在它所连的岛之间的走廊里，
+ * 辐条连到各岛代表卡。比概念卡更小更亮（是路标不是卡片），点击弹重逢清单 */
+/* v9.x 掌握度热力图：三档灯只经 --mastery-c 一个变量喂色（v8.12 口径——档位规则
+ * 只准喂变量），未挂档位类的联运港保持 accent 原色；档位类见下方三行 */
+.continent-city {
+  position: absolute;
+  width: 112px;
+  height: 32px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--mastery-c, var(--accent));
+  background: var(--bg-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 8px;
+  cursor: pointer;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mastery-c, var(--accent)) 10%, transparent);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+[data-theme="light"] .continent-city {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mastery-c, var(--accent)) 10%, transparent);
+}
+/* v9.x2 亮灯的三档才起晕：未测港保持 accent 原色、不发光——满图发光＝没有灯
+ * （放在 hover 规则之前，悬停的提亮仍按下面的规则覆盖它） */
+.continent-city.is-mastery-good,
+.continent-city.is-mastery-medium,
+.continent-city.is-mastery-weak {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mastery-c) 18%, transparent),
+              0 0 12px color-mix(in srgb, var(--mastery-c) 26%, transparent);
+}
+.continent-city:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mastery-c, var(--accent)) 22%, transparent), 0 0 14px color-mix(in srgb, var(--mastery-c, var(--accent)) 30%, transparent);
+}
+[data-theme="light"] .continent-city:hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mastery-c, var(--accent)) 20%, transparent), 0 0 14px color-mix(in srgb, var(--mastery-c, var(--accent)) 25%, transparent);
+}
+.continent-city.is-mastery-good { --mastery-c: var(--success); }
+.continent-city.is-mastery-medium { --mastery-c: var(--warn); }
+.continent-city.is-mastery-weak { --mastery-c: var(--danger); }
+/* T143 键盘可达：大陆所有可聚焦控件统一焦点环（_kact 补 tabindex 的件 + 原生按钮） */
+.continent-open [tabindex="0"]:focus-visible,
+.continent-open button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.continent-city-name {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--mastery-c, var(--accent));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* v9.x 掌握度热力图：弹层里的档位小字（分条目 % 与图例色样共用语义色令牌） */
+.continent-pop-when.is-mastery-good { color: var(--success); }
+.continent-pop-when.is-mastery-medium { color: var(--warn); }
+.continent-pop-when.is-mastery-weak { color: var(--danger); }
+/* v9.x2 掌握度灯珠：图例里的灯键与联运港上的灯是同一颗（底色 + 2px 光圈 + 外晕一份配方），
+ * 图例才敢当承诺用。颜色只经 --lamp-c 喂；港上的灯不挂 is-*，直接吃父级 --mastery-c */
+.continent-lamp {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lamp-c, var(--mastery-c, var(--accent)));
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--lamp-c, var(--mastery-c, var(--accent))) 16%, transparent),
+    0 0 7px color-mix(in srgb, var(--lamp-c, var(--mastery-c, var(--accent))) 55%, transparent);
+}
+.continent-lamp.is-good { --lamp-c: var(--success); }
+.continent-lamp.is-medium { --lamp-c: var(--warn); }
+.continent-lamp.is-weak { --lamp-c: var(--danger); }
+/* 未测＝灯座空着：只留一圈暗边，不发光（「未测不染」落到画面上就是这颗空灯座） */
+.continent-lamp.is-none {
+  box-sizing: border-box;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-secondary) 55%, transparent);
+}
+.continent-city .continent-lamp { margin-right: 5px; }
+.continent-legend-heat {
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  padding: 1px 5px;
+  font-size: var(--fs-2xs);
+  color: var(--accent);
+  cursor: pointer;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+/* 灯键里的小灯泡：灭＝灰描边空泡，亮＝暖黄灌泡 + 外晕（与四颗灯的「看见灯」同一口径） */
+.continent-heat-bulb { width: 13px; height: 13px; }
+.continent-heat-bulb path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.continent-legend-heat.is-on { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+.continent-legend-heat.is-on .bulb-glass {
+  fill: color-mix(in srgb, var(--warn) 45%, transparent);
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--warn) 85%, transparent));
+}
+.continent-legend-heat:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+/* 辐条：城市 → 岛代表卡。两端被节点盖住，露出来的正是走廊那一段 */
+.continent-spoke {
+  stroke: var(--accent);
+  stroke-opacity: 0.45;
+  stroke-width: 1.5;
+}
+/* v2 我的大陆边 → v7.2 航线：端点从岛框边缘出发、绕行不穿岛；颜色/线型/粗细逐条
+ * 可调（stroke 属性由 JS 按 style 写入），这里只管结构态（hover/悬停隔离/锚点短接） */
+.continent-user-link,
+.continent-route {
+  fill: none;
+  stroke: #e0a83e;
+  stroke-opacity: 0.85;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+[data-theme="light"] .continent-user-link,
+[data-theme="light"] .continent-route { stroke: #bf5b1b; }
+.continent-user-link:hover,
+.continent-route:hover { stroke-opacity: 1; filter: drop-shadow(0 0 3px rgba(224, 168, 62, 0.6)); }
+/* 「我画的路」观感（09-20）：航线三件套与机器线（辐条/断桥）拉开——核心线圆线帽、
+ * 底下垫一条宽而淡的同色光晕（路基）、两端岛框外各一颗圆珠（站点，JS 外推 3px 防
+ * 被岛牌盖掉半截）。光晕/圆珠本身不接鼠标事件——命中交给专用的透明层
+ * （.continent-route-hit，2026-11-27：核心线太细点不中，加宽命中带）；悬停岛时随核心线
+ * 一起淡出/提亮，收尾不残留亮着的路基 */
+.continent-route-casing {
+  fill: none;
+  stroke-opacity: 0.26;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.continent-route-casing.is-dim { stroke-opacity: 0; }
+.continent-route-casing.is-lit { stroke-opacity: 0.45; }
+/* 命中层（2026-11-27）：核心线只有 1.2–3.2 世界 px，远景档更细，用户实测「点不到
+ * 那条线」——垫一条透明宽 stroke 专收指针事件（视觉仍由核心线出）。宽度不写死：
+ * JS 按 14 屏幕 px 反算 zoom 后写入 stroke-width（纯函数 _continentRouteHitWidth），
+ * 这里 20 只是首帧前的兜底。 */
+.continent-route-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 20;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+/* 指针落在核心线外那圈命中带时，由 JS 给核心线挂 is-hover——与 :hover 同一观感 */
+.continent-route.is-hover { stroke-opacity: 1; filter: drop-shadow(0 0 3px rgba(224, 168, 62, 0.6)); }
+.continent-route-end { pointer-events: none; }
+.continent-route-end.is-dim { opacity: 0.06; }
+/* v7.2 锚点短接：锚点卡到出岛点的虚线小段——只在细节档（lod-detail）显示 */
+.continent-route-stub {
+  stroke: var(--text-secondary);
+  stroke-opacity: 0.4;
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+  pointer-events: none;
+}
+.continent-world:not(.lod-detail) .continent-route-stub { display: none; }
+/* v7.2 悬停隔离：悬停岛时无关航线淡出、相关航线提亮 */
+.continent-route.is-dim { stroke-opacity: 0.08; }
+.continent-route.is-lit { stroke-opacity: 1; filter: drop-shadow(0 0 4px rgba(224, 168, 62, 0.5)); }
+/* v7.2 航线调整面板（单条可调） */
+.continent-route-form { display: flex; flex-direction: column; gap: 6px; }
+.continent-route-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+}
+.continent-route-grid label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.continent-route-grid select {
+  max-width: 110px;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: rgba(10, 15, 35, 0.46);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+}
+[data-theme="light"] .continent-route-grid select { background: var(--field-bg); }
+.continent-route-grid select option { background: var(--bg-panel); color: var(--text-primary); }
+.continent-route-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+/* v2 断桥：一端已不在的边——灰色虚线残段 + ✕ 断口，安静但不装没事 */
+.continent-dangle-link {
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-opacity: 0.45;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 6;
+}
+.continent-dangle-mark {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  color: var(--text-secondary);
+  opacity: 0.7;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  pointer-events: none;
+}
+.continent-user-link-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid rgba(224, 168, 62, 0.5);
+  background: var(--bg-dark);
+  color: #e0a83e;
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-theme="light"] .continent-user-link-label {
+  border-color: rgba(163, 114, 47, 0.45);
+  color: #96702a;
+}
+
+.continent-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: var(--fs-lg);
+}
+/* 类选择器的 display 会压掉 hidden 属性的 UA 样式，必须显式收回 */
+.continent-empty[hidden] { display: none; }
+/* v2/v3/v5.1 弹层：重逢清单 + 折叠清单 + 我的边操作，单例。
+ * max-height + 滚动：一座城市可能列出好几座岛 × 每岛好几张卡 */
+.continent-popover {
+  position: absolute;
+  z-index: 40;
+  max-width: 300px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  /* 底色/磨砂/阴影交给 .aurora-glass（本规则再写 background/backdrop-filter 会盖掉极光层） */
+}
+.continent-pop-title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 4px;
+}
+.continent-pop-line {
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+  margin-bottom: 6px;
+  line-height: 1.5;
+}
+.continent-pop-desc {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  margin-bottom: 8px;
+}/* v4：一枚标签可对多条链路（同词跨 N 会话）——逐行列出、逐行落笔；弱证据清单同款行 */
+.continent-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+}
+.continent-pop-row:first-of-type { border-top: none; }
+.continent-pop-row-text {
+  flex: 1;
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+  line-height: 1.5;
+}/* v5.1 重逢清单：一行 = 一座岛（画布名 · 卡片名 时间 + 去看）；同岛多卡走 is-sub 次行 */
+.continent-pop-row.is-sub { border-top: none; padding-top: 0; }
+.continent-pop-row.is-sub .continent-pop-row-text { font-size: var(--fs-xs); color: var(--text-secondary); }
+.continent-pop-place { color: var(--text-primary); font-weight: 600; }
+.continent-pop-when { margin-left: 6px; font-size: var(--fs-2xs); color: var(--text-secondary); white-space: nowrap; }
+.continent-pop-sub {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 6px;
+}
+/* 落笔芯片：一枚 = 一条链路（两块画布之间），窄面板里要能换行 */
+.continent-pop-actions.is-wrap { flex-wrap: wrap; }
+.continent-pop-btn.is-quiet {
+  border-color: var(--border);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  padding: var(--sp-1) var(--sp-4);
+}
+.continent-pop-btn.is-quiet:hover { background: var(--border); color: var(--text-primary); }
+.continent-pop-reason {
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 6px;
+  margin-left: 4px;
+}
+/* v5.3 问 Φ：折叠行下方的判断块——Φ 只出一句人话，落笔芯片跟在判断后面 */
+.continent-pop-phi {
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.continent-pop-phi-badge {
+  display: inline-block;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  border-radius: var(--r-pill);
+  padding: 0 8px;
+  margin-right: 2px;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  vertical-align: 1px;
+}
+.continent-pop-phi-badge.is-worth { border-color: var(--accent); color: var(--accent); }
+.continent-pop-phi-badge.is-not { opacity: 0.85; }
+.continent-pop-phi-text { color: var(--text-primary); }
+.continent-pop-phi .continent-pop-actions { margin-top: 6px; }
+/* 判断在途/已答的按钮不再可点（pointer-events 一并掐掉 hover 反馈） */
+.continent-pop-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  pointer-events: none;
+}
+.continent-pop-row .continent-pop-btn { flex: none; padding: var(--sp-1) var(--sp-4); font-size: var(--fs-xs); }
+.continent-pop-note-inline { flex: none; font-size: var(--fs-xs); color: var(--text-secondary); }
+.continent-pop-count { font-size: var(--fs-xs); font-weight: 400; color: var(--text-secondary); margin-left: 6px; }
+.continent-pop-actions {
+  display: flex;
+  gap: 8px;
+}
+/* 海域改名弹层：次操作（还原默认名）在左、主操作（保存）顶到行尾。auto 外边距而不是
+ * 写死 order/row-reverse——外边距在只剩「保存」一个按钮时也生效，于是主操作的位置
+ * 不随「有没有改过名」而漂移。作用域用 [data-rename-save]：这个属性只存在于改名弹层，
+ * 不会波及其它弹层的按钮行（它们另有自己的排布） */
+.continent-pop-actions [data-rename-save],
+.continent-pop-actions [data-color-done] { margin-left: auto; }
+.continent-pop-btn {
+  padding: var(--sp-1) var(--sp-5);
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.continent-pop-btn:hover { background: var(--accent); color: var(--bg-panel); }
+.continent-pop-btn.is-danger { border-color: var(--danger-border); color: var(--danger-fg); }
+.continent-pop-btn.is-danger:hover { background: var(--danger); color: var(--white); }
+/* 面包屑：既是回程路牌也是入口（top 与大陆顶栏同规：让开 55px 的应用头栏）；
+   大陆打开时与画布工具栏一起让位 */
+.continent-breadcrumb {
+  position: absolute;
+  left: 16px;
+  top: 68px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-dark);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+}
+.continent-breadcrumb[hidden] { display: none; }
+.continent-breadcrumb:hover { color: var(--text-primary); border-color: var(--accent); }
+/* graph-override.css 对工具栏整排 !important（含 display:flex），让位必须同权重 */
+.graph-workspace.continent-open .graph-canvas-toolbar {
+  display: none !important;
+}
+.graph-workspace.continent-open .continent-breadcrumb {
+  display: none;
+}
+/* 大陆层底透明（透出全局壁纸与星轨粒子），但下层**会话图**不能跟着透出来——
+ * 大陆打开时藏掉画布内容，只留壁纸做底，否则两张图叠在一起读不了
+ *
+ * v9 跨层转场：转场窗口内两张图**就是要叠着**的（会话图缩到 0.5 淡出、大陆从 0.35
+ * 倍长上来），所以 .continent-warp 让这条规则让位。转场结束/被打断时 _continentRunWarp
+ * 的收尾必定摘掉 continent-warp —— 漏摘的后果就是「大陆开着却看得见底下的会话图」，
+ * 也就是这条规则当初要防的那件事，smoke 里有静态断言钉住收尾会摘。
+ */
+.graph-workspace.continent-open:not(.continent-warp) .graph-canvas {
+  visibility: hidden;
+}
+/* 会话图的退场态：缩到 0.5 倍的同时淡出。缩放挂在 .graph-canvas 自身（内层
+ * .graph-canvas-inner 已经有自己的 translate+scale，两者复合互不覆盖；graph-canvas
+ * 平时不写任何 inline style，所以这里加类不会和会话图自己的缩放打架）。
+ * 不加圆角/阴影：透明度一路降到 0，四缘露出来的背景根本来不及被看见。 */
+.graph-canvas {
+  transform-origin: 50% 50%;
+}
+.graph-canvas.is-continent-retreat {
+  transform: scale(0.5);
+  opacity: 0;
+}
+/* ===== v7.1a 海域层：学科地盘（领域配色 / 海域板 / 图例 / 聚焦淡化） ===== */
+/* 颜色只上两层（海域板 + 岛底板），卡片保持原样——三层都上色会与 ◈ 边界卡/城市的
+ * accent 打架。色相由领域名确定性分配（_continentRegionHue），同领域永远同色。 */
+/* v8.1 海域板读成「海岸线」而不是「一个描了边的方框」：外扩辉光让这片海域
+ * 像是自己在发光（它是更大的一级地貌），内侧的柔光把板心压暗一点，岛浮在
+ * 中间就不会和板糊成一片。描边 alpha 从 .34 降到 .28 —— 有了辉光，边不再
+ * 需要那么重，否则远看是一圈铁丝网。 */
+.continent-region {
+  /* v8.10：--coast-band/--coast-line 供 SVG 地皮的岸带/岸线用（is-coast 有机态） */
+  --coast-band: hsla(var(--region-h, 220), 55%, 62%, 0.28);
+  --coast-line: hsla(var(--region-h, 220), 46%, 60%, 0.5);
+  /* v8.12 矩形外观总闸（与 .continent-cluster 同款，注释见那条）：矩形三件只在这里读
+   * 变量画，浅色主题与灰档改 --region-line/--region-fill/--region-glow，不直接写
+   * border-color/background/box-shadow —— 浅色主题那条原先后写又同特异性，把 is-coast
+   * 的「关掉矩形」顶回去，海域就成了「海岸线画在框里、外面留一圈矩形」。 */
+  --region-line: hsla(var(--region-h, 220), 46%, 60%, 0.28);
+  --region-fill: hsla(var(--region-h, 220), 52%, 58%, 0.08);
+  --region-glow:
+    0 0 70px hsla(var(--region-h, 220), 60%, 60%, 0.10),
+    inset 0 0 46px hsla(var(--region-h, 220), 55%, 60%, 0.09);
+  position: absolute;
+  /* v8.4 海岸线：--r-coast 由 JS 按 regionKey 哈希出 8 值椭圆角，没设时回落到今天的定值 */
+  border-radius: var(--r-coast, var(--r-xl));
+  border: 1.5px solid var(--region-line);
+  background: var(--region-fill);
+  box-shadow: var(--region-glow);
+  transition: opacity 0.25s ease;
+  /* 板身不接指针（2026-11-27 补上）：注释一直说「板身不拦画布拖拽」，但这条规则
+   * 从来没写——海域板是覆盖面积最大的 div、又压在世界层最底的 SVG 连线层之上，
+   * 于是整条航线都被它吞掉，用户「点不到那条线」。板头（名字/折叠钮）才是唯一
+   * 交互件，单独放行 pointer-events。 */
+  pointer-events: none;
+}
+/* v8.10 有机态海域板：矩形外观全关（含外辉光），drop-shadow 跟 SVG 剪影走。
+ * 外辉光 0 0 70px 用 drop-shadow 复刻——比盒辉光柔，远看不糊。 */
+.continent-region.is-coast {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  filter: drop-shadow(0 0 70px hsla(var(--region-h, 220), 60%, 60%, 0.10));
+}
+[data-theme="light"] .continent-region.is-coast {
+  filter: drop-shadow(0 0 34px hsla(var(--region-h, 30), 60%, 55%, 0.10));
+}
+[data-theme="light"] .continent-region {
+  --region-line: hsla(var(--region-h, 30), 48%, 45%, 0.34);
+  --region-fill: hsla(var(--region-h, 30), 55%, 55%, 0.12);
+  /* 浅底上大面积外辉光会糊成一片黄雾：改成向内的柔边，把「海岸」读成纸边 */
+  --region-glow:
+    0 0 34px hsla(var(--region-h, 30), 60%, 55%, 0.10),
+    inset 0 0 40px hsla(var(--region-h, 30), 60%, 50%, 0.07);
+}
+/* 并「其他」的尾片：中性灰（色盘不硬造第 13 色） */
+.continent-region.is-gray {
+  --region-line: rgba(128, 132, 148, 0.28);
+  --region-fill: rgba(128, 132, 148, 0.05);
+  --region-glow: none;
+}
+/* v8.10：灰档 + 有机态——岸带/岸线换中性灰（灰板无 --region-h，上面的 hue 变量全走
+ * 220 回落会串色），灰板也不发光（filter:none）。
+ * v8.12：矩形外观那三行（background/border-color/box-shadow）不必再关一次了——灰档
+ * 现在只喂 --region-* 变量，矩形外观只有基类在画，.is-coast 靠特异性就能关掉；
+ * 这条留下的都是「灰板独有」的东西。 */
+.continent-region.is-gray.is-coast {
+  --coast-band: rgba(128, 132, 148, 0.22);
+  --coast-line: rgba(128, 132, 148, 0.45);
+  filter: none;
+}
+.continent-region-head {
+  position: absolute;
+  left: 22px;
+  top: 8px;
+  right: 22px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+  pointer-events: auto;   /* 父级整块放行指针，板头是聚焦/折叠按钮，单独接住 */
+}
+.continent-region-name {
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: hsla(var(--region-h, 220), 62%, 72%, 0.95);
+}
+[data-theme="light"] .continent-region-name {
+  color: hsla(var(--region-h, 30), 55%, 34%, 0.95);
+}
+.continent-region.is-gray .continent-region-name { color: var(--text-secondary); }
+.continent-region-count { font-size: var(--fs-xs); color: var(--text-secondary); }
+.continent-region-src {
+  margin-left: auto;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  opacity: 0.85;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 8px;
+}
+.continent-region-head:hover .continent-region-name { text-decoration: underline dotted; }
+
+/* 岛底板跟海域走：solid 实色、light 更淡、pending 中性灰不划地盘（「不确定也要可见」）
+ * v8.1：档位只改 --fill-* 与描边，渐变与投影由基类统一给（见 .continent-cluster）
+ * v8.12：描边也改成喂变量（--plate-line），不再直接写 border-color —— 直接写的话
+ * 它比 .is-coast 后写又同/更高特异性，有机态会留下矩形框（详见基类注释） */
+.continent-cluster.has-region {
+  --fill-1: 0.26;
+  --fill-2: 0.10;
+  --fill-3: 0.16;
+  --plate-line: hsla(var(--region-h, 220), 46%, 62%, 0.42);
+}
+.continent-cluster.has-region.r-light {
+  --fill-1: 0.15;
+  --fill-2: 0.058;
+  --fill-3: 0.095;
+  --plate-line: hsla(var(--region-h, 220), 40%, 62%, 0.3);
+}
+.continent-cluster.r-pending {
+  --fill-h: 220;
+  --fill-s: 12%;
+  --fill-l: 58%;
+  --fill-1: 0.15;
+  --fill-2: 0.058;
+  --fill-3: 0.088;
+  border-style: dashed;
+}
+[data-theme="light"] .continent-cluster.has-region {
+  --fill-1: 0.29;
+  --fill-2: 0.115;
+  --fill-3: 0.175;
+  --plate-line: hsla(var(--region-h, 30), 46%, 45%, 0.45);
+}
+[data-theme="light"] .continent-cluster.has-region.r-light {
+  --fill-1: 0.175;
+  --fill-2: 0.072;
+  --fill-3: 0.115;
+  --plate-line: hsla(var(--region-h, 30), 40%, 45%, 0.34);
+}
+[data-theme="light"] .continent-cluster.r-pending {
+  --fill-h: 34;
+  --fill-s: 14%;
+  --fill-l: 52%;
+  --fill-1: 0.175;
+  --fill-2: 0.072;
+  --fill-3: 0.115;
+}
+
+/* 领域徽标（岛牌上的归类入口）与次领域色点 */
+.continent-domain-badge {
+  flex: 0 0 auto;
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid hsla(var(--region-h, 220), 50%, 62%, 0.5);
+  color: hsla(var(--region-h, 220), 60%, 74%, 0.98);
+  background: hsla(var(--region-h, 220), 55%, 55%, 0.13);
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.continent-domain-badge:hover {
+  background: hsla(var(--region-h, 220), 60%, 55%, 0.26);
+}
+.continent-domain-badge.is-unsure { border-style: dashed; }
+[data-theme="light"] .continent-domain-badge {
+  border-color: hsla(var(--region-h, 30), 48%, 42%, 0.5);
+  color: hsla(var(--region-h, 30), 52%, 30%, 0.96);
+  background: hsla(var(--region-h, 30), 55%, 55%, 0.15);
+}
+[data-theme="light"] .continent-domain-badge:hover {
+  background: hsla(var(--region-h, 30), 60%, 55%, 0.28);
+}
+.continent-cluster.r-pending .continent-domain-badge {
+  border-color: rgba(128, 132, 148, 0.5);
+  color: var(--text-secondary);
+  background: rgba(128, 132, 148, 0.1);
+}
+/* L1（2026-10-23）未归类徽标：无归属/弃权岛的中性灰——不挂任何海域色相 */
+.continent-domain-badge.is-neutral {
+  border-color: rgba(128, 132, 148, 0.45);
+  color: var(--text-secondary);
+  background: rgba(128, 132, 148, 0.08);
+}
+.continent-domain-badge.is-neutral:hover { background: rgba(128, 132, 148, 0.18); }
+[data-theme="light"] .continent-domain-badge.is-neutral {
+  border-color: rgba(100, 104, 120, 0.4);
+  background: rgba(100, 104, 120, 0.08);
+}
+.continent-domain-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  align-self: center;
+  background: hsla(var(--region-h, 220), 60%, 62%, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+/* 图例（视口左下角的玻璃胶囊）：每个颜色是什么、谁说的、点一下聚焦 */
+.continent-legend {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 24;
+  max-width: 300px;
+  /* 482：海域多时图例不许顶出视口——上下各留 14px，超出在框内滚动。
+     overscroll-behavior 挡住滚到尽头后的滚动链，免得带动整页/画布。 */
+  max-height: calc(100% - 28px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-lg);
+  padding: 8px 10px;
+  font-size: var(--fs-xs);
+  color: var(--text-primary);
+}
+.continent-legend[hidden] { display: none; }
+.continent-legend-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-secondary);
+}
+.continent-legend-title { font-weight: 600; }
+.continent-legend-pending {
+  border: 1px dashed var(--border);
+  border-radius: var(--r-pill);
+  padding: 1px 8px;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+  background: transparent;
+}
+.continent-legend-pending:hover { color: var(--accent); border-color: var(--accent); }
+/* T286：图例头「海域在哪」——滚到散岛区误读「海域没分出来」的答案面，比「待确认」
+   更该被看见：accent 实线边（灰虚线读作附属信息，这条读作出路） */
+.continent-legend-locate {
+  border: 1px solid var(--accent);
+  border-radius: var(--r-pill);
+  padding: 1px 8px;
+  font-size: var(--fs-2xs);
+  color: var(--accent);
+  cursor: pointer;
+  background: transparent;
+}
+.continent-legend-locate:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+/* T286：一片海都没有时的并海规则说明（图例唯一内容时也要把话说全） */
+.continent-legend-note {
+  margin-top: 6px;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+}
+.continent-legend-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.continent-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.continent-legend-item:hover { background: rgba(127, 150, 220, 0.1); }
+[data-theme="light"] .continent-legend-item:hover { background: rgba(150, 120, 60, 0.1); }
+.continent-legend-item.is-active { background: rgba(127, 150, 220, 0.18); }
+[data-theme="light"] .continent-legend-item.is-active { background: rgba(150, 120, 60, 0.16); }
+.continent-legend-chip {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: var(--r-sm);
+  background: hsla(var(--region-h, 220), 58%, 60%, 0.85);
+}
+.continent-legend-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.continent-legend-count { color: var(--text-secondary); font-size: var(--fs-2xs); }
+.continent-legend-src { color: var(--text-secondary); font-size: var(--fs-2xs); opacity: 0.85; }
+/* v8.13：图例行尾的「改名 / 换色」小按钮同一副长相（换色的位置与 hover 跟改名一致，
+   差异只在文字——两个都是「就地改这片海」的入口，不该长成两种控件） */
+.continent-legend-rename,
+.continent-legend-color {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+  padding: 0 2px;
+  opacity: 0.7;
+}
+.continent-legend-rename:hover,
+.continent-legend-color:hover { color: var(--accent); opacity: 1; }
+/* T139 符号说明：教三种前缀/三种线/布局语义，跟脚注同一档字号 */
+.continent-legend-syms {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+}
+.continent-legend-foot {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+}
+/* v9.x2 掌握度灯行：四颗灯（扎实/巩固/薄弱/未测）+ 开关 + 出处。虚线把它和上面三条
+   符号说明分两段——灯是「看图的眼睛」，不是又一条文字规矩 */
+.continent-legend-lamps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.continent-lamp-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.continent-legend-lamps .continent-legend-heat { margin-left: auto; }
+.continent-legend-lampsrc {
+  flex: 1 0 100%;
+  opacity: 0.8;
+}
+
+/* v8.13 海域换色弹层：12 槽色盘（与自动配色同一份色盘）+ 任意色相滑块。
+   色块本身只读 --cell-h 一个变量——和海域板/图例色块同一套写法（hsla(色相, 58%, 60%)），
+   预览色与地图上的最终色是同一族色，不会「选的色和落的色不是一回事」 */
+.continent-color-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  margin: 8px 0 0;
+}
+.continent-color-cell {
+  position: relative;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: hsla(var(--cell-h, 220), 58%, 60%, 0.85);
+  cursor: pointer;
+}
+.continent-color-cell:hover { border-color: var(--accent); }
+.continent-color-cell.is-cur { outline: 2px solid var(--text-primary); outline-offset: 1px; }
+/* 已被别片海占用的槽：右上角一枚小点——撞色允许（用户自己定），但先告知 */
+.continent-color-cell.is-taken::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  opacity: 0.55;
+}
+.continent-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+/* 不显示的主操作（如未改过色时的「还原默认色」）在 flex 行里要真的不占位 */
+.continent-pop-actions [hidden] { display: none; }
+.continent-color-range { flex: 1; min-width: 120px; accent-color: var(--accent); cursor: pointer; }
+.continent-color-preview {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: hsla(var(--cell-h, 220), 58%, 60%, 0.85);
+}
+.continent-color-val {
+  flex: 0 0 auto;
+  min-width: 34px;
+  text-align: right;
+  color: var(--text-secondary);
+  font-size: var(--fs-2xs);
+}
+
+/* 聚焦：只淡化不删不重排（空间记忆是资产） */
+.continent-region.is-dim,
+.continent-cluster.is-dim,
+.continent-node.is-dim,
+.continent-city.is-dim { opacity: 0.16; }
+.continent-spoke.is-dim { opacity: 0.05; }
+.continent-region,
+.continent-cluster,
+.continent-node,
+.continent-city { transition: opacity 0.25s ease; }
+
+/* 归类菜单/改名表单的当前项与输入框（复用大陆弹层玻璃容器） */
+.continent-pop-btn.is-current { border-style: dashed; opacity: 0.9; }
+.continent-pop-input {
+  flex: 1;
+  min-width: 120px;
+  padding: 5px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: rgba(10, 15, 35, 0.46);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+[data-theme="light"] .continent-pop-input { background: var(--field-bg); }
+
+/* ===== v7.3 渐进披露：四档细节只切 CSS 类（零重建 DOM） =====
+ * 远景档（zoom<0.22）：只画海域板+岛牌+城市+航线，地名放大居中；
+ * 世界档（0.22~0.35）：概念卡仍整档隐藏，改在陆地内部铺词流；
+ * 区域档（0.35~1.1）：加卡片标题；细节档（≥1.1）：加公式行与锚点短接。
+ * 缩小是「变简略」不是「变糊」；后代选择器显隐，DOM 契约不动 */
+
+/* 词流（v8.8）：岛内铺这座岛的概念名，把世界档的空盒子填成一片有内容的地。
+ * 字号走 calc(var(--fs-md) * var(--cloud-k))：--cloud-k 由 JS 按 1/zoom 写入世界层
+ * （_continentApplyTransform），于是**屏幕字号恒定在 13px 可读档**——直接写死世界单位
+ * 字号的话，0.35 倍下只剩 4.5px，铺进去的是一片糊影，等于没填。推导见 graph-continent.js
+ * 的 CONTINENT_CLOUD_SCALE_MAX。越远看得见的字越少：放不下就裁，这是地图标注的正确行为。 */
+.continent-cloud {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;   /* 词是岛的说明文字，不许挡岛的点击下钻 */
+  font-size: calc(var(--fs-md) * var(--cloud-k, 1));
+  line-height: 1.32;
+  color: var(--text-primary);
+  opacity: 0.78;
+  /* 底部渐隐：裁切边界不能是一刀切的硬边（读成「这里没内容了」），要和岛牌
+   * 「另有 k 张」对得上——确实还有词被裁掉了，不是词说完了 */
+  -webkit-mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.25) 100%);
+  mask-image: linear-gradient(180deg, #000 62%, rgba(0, 0, 0, 0.25) 100%);
+}
+[data-theme="light"] .continent-cloud { color: var(--text-primary); opacity: 0.72; }
+.continent-cloud-word {
+  display: inline-block;
+  margin: 0 0.5em 0.18em 0;
+  white-space: nowrap;
+}
+.continent-world.lod-world .continent-node { display: none; }
+.continent-world.lod-region .continent-node-formula { display: none; }
+/* 有 LOD 兜底，缩放下限才敢放到 0.15（修「≥43 岛一屏装不下」） */
+
+/* 远景档（lod-horizon）：它比世界档更远，概念卡同样整档隐藏。⚠️ 这两条与上面那条
+ * 同为 0,2,0 权重，靠**书写顺序**压过——顺序反了卡片就会在远景档冒出来 */
+.continent-world.lod-horizon .continent-node { display: none; }
+/* 词流只在世界档亮。收起态的岛不铺词：那块地只剩一枚岛牌，铺字是铺到空气上。
+ * 同样靠顺序压住上面那条 lod-world 的开启规则 */
+.continent-world.lod-world .continent-cloud { display: block; }
+.continent-cluster.is-collapsed .continent-cloud,
+.continent-world.lod-horizon .continent-cloud { display: none; }
+
+/* 远景档的头部：词流收起来之后，岛牌就是这块地唯一的说明，于是升格成「大地名」——
+ * 副行/计数/徽标这些在这个尺寸下既看不清也点不中，一律收掉。head 是绝对定位的子元素
+ * （不是 .continent-cluster 本身），给它加 transform 不会碰节点的微转角 --jr。
+ *
+ * ⚠️ **大地名也必须乘 var(--cloud-k)**：这里最容易犯的错是把「放大 2.2 倍」当成放大字号——
+ * 放大的量是世界单位，而整张图自己正缩在 0.22 倍上，28.6px × 0.22 到屏幕上还是 6px，
+ * 等于什么都没做（真机截图才发现的）。乘上同一个反缩放系数，屏幕字号才真的提上来
+ * （实测 0.218 倍下岛名 11.3px、海域名 10.7px）。overflow 保持默认 hidden：放大后的
+ * 长岛名宁可省略号截断，也不许淌到隔壁岛上。 */
+.continent-world.lod-horizon .continent-cluster-head {
+  top: 50%;
+  transform: translateY(-50%);
+  align-items: center;
+}
+/* ⚠️ 这条 max-width 是「居中 + 省略号」能同时成立的前提：列向 flex 居中时子元素按内容宽度
+ * 撑开（fit-content），长岛名会**两端同时**溢出、被 head 的 overflow:hidden 各切一半，
+ * 于是读成「梯度与旋」「大值推导梯度在」这种无头无尾的半截词（真机截图才发现）。把宽度
+ * 夹回容器内，title 的 flex 收缩才生效，省略号才重新从词尾出现。 */
+.continent-world.lod-horizon .continent-cluster-headline { max-width: 100%; }
+.continent-world.lod-horizon .continent-cluster-title { font-size: calc(var(--fs-md) * var(--cloud-k, 1) * 1.6); }
+/* T32 远景短名：全名/短名两份都进 DOM（切档只切 CSS 不动 DOM），远景档换短名上——
+ * 字号放大后长名必然省略号截断，短名按岛内净宽预算裁字（JS 侧
+ * CONTINENT_HORIZON_NAME_CHAR_W，与本行字号公式同源），悬停 title 仍有全名。
+ * 非远景档短名不显示。 */
+.continent-cluster-title-short { display: none; }
+.continent-world.lod-horizon .continent-cluster-title-full { display: none; }
+.continent-world.lod-horizon .continent-cluster-title-short { display: block; }
+.continent-world.lod-horizon .continent-cluster-sub,
+.continent-world.lod-horizon .continent-cluster-count,
+.continent-world.lod-horizon .continent-domain-badge,
+/* T32：次要领域色点在远景档是亚像素噪点，还占掉 ~13px（8px 点 + 5px flex gap）名宽
+ * ——隐藏清单此前收了徽标却漏了它，岛名预算一直被挤 */
+.continent-world.lod-horizon .continent-domain-dot { display: none; }
+/* 折叠钮在远景档是 16px 世界单位 × 0.22 ≈ 3.5px 屏幕——既看不清也点不中，纯噪点 */
+.continent-world.lod-horizon .continent-cluster-fold,
+.continent-world.lod-horizon .continent-region-fold { display: none; }
+.continent-world.lod-horizon .continent-region-head { align-items: center; justify-content: center; }
+.continent-world.lod-horizon .continent-region-name { font-size: calc(var(--fs-lg) * var(--cloud-k, 1) * 1.4); }
+.continent-world.lod-horizon .continent-region-count,
+.continent-world.lod-horizon .continent-region-src { display: none; }
+
+/* 岛/海域折叠钮（▾/▸）：小而不抢，悬停才亮 */
+.continent-cluster-fold,
+.continent-region-fold {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  line-height: 15px;
+  text-align: center;
+  border-radius: var(--r-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--fs-2xs);
+  pointer-events: auto;
+}
+.continent-cluster-fold:hover,
+.continent-region-fold:hover { color: var(--accent); background: rgba(127, 150, 220, 0.14); }
+/* 收起的岛：只剩岛牌一行（尺寸由布局量好），虚线边表示「还有货」 */
+.continent-cluster.is-collapsed { border-style: dashed; }
+/* 收起的海域＝一枚印章：板自己缩成小胶囊（尺寸由布局量好），名字+岛数 */
+/* 收成印章的海域也要自己的海岸线：靠 --r-coast 回落 --r-lg，短边装不下时浏览器
+ * 会把 8 个角等比缩小，形状不会失真 */
+.continent-region.is-stamp { border-radius: var(--r-coast, var(--r-lg)); }
+.continent-region.is-stamp .continent-region-head { top: 50%; transform: translateY(-50%); }
+.continent-region.is-stamp .continent-region-src { display: none; }
+
+/* ===== v8 顶栏搜索（找岛与概念卡）：输入 + 结果下拉 + 命中高亮 ===== */
+.continent-search-wrap { position: relative; display: flex; align-items: center; }
+.continent-search {
+  width: 148px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+.continent-search:focus { border-color: var(--accent); }
+.continent-search::placeholder { color: var(--text-secondary); opacity: 0.7; }
+/* 自建浮层必须补这条：类选择器的 display 会压掉 hidden 属性（v5.6 踩过的坑） */
+.continent-search-pop[hidden] { display: none; }
+.continent-search-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 236px;
+  max-width: 320px;
+  max-height: 46vh;
+  overflow-y: auto;
+  z-index: 8;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg-dark);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.2);
+}
+.continent-search-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.continent-search-row:hover { background: var(--border); }
+.continent-search-row-title { font-size: var(--fs-sm); }
+.continent-search-row-sub { font-size: var(--fs-2xs); color: var(--text-secondary); }
+.continent-search-foot {
+  padding: 6px 8px 4px;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border);
+}
+.continent-node.is-search-hit {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.continent-cluster.is-search-hit { border-color: var(--accent); }
+
+/* ===== v8 概念族表编辑（顶栏「族表」弹层）+ 纠正记录 ===== */
+.continent-family-list {
+  max-height: 38vh;
+  overflow-y: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  margin-bottom: 6px;
+}
+.continent-family-row { padding: 6px 0; border-top: 1px solid var(--border); }
+.continent-family-row:first-child { border-top: none; }
+.continent-family-line { display: flex; align-items: baseline; gap: 6px; }
+.continent-family-name { flex: none; font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
+.continent-family-src {
+  flex: none;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 0 6px;
+}
+.continent-family-terms {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* v10 语义找亲（补词建议）：建议行是「待确认」气质——虚线分隔、词条带 ＋ 号，
+   与上面确定态的族行一眼分开；证据行小字弱化，被拒再提的提示用暖色提醒 */
+.continent-family-suggest { border-top: 1px dashed var(--border); }
+.continent-family-suggest .continent-family-name { color: var(--accent); }
+.continent-suggest-evidence { margin-top: 2px; }
+.continent-suggest-note { flex: none; font-size: var(--fs-2xs); color: var(--warning, #d9a13c); margin-right: 8px; }
+.continent-family-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.continent-family-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--fs-2xs);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  padding: 1px 4px 1px 8px;
+}
+.continent-family-chip button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  padding: 0 2px;
+}
+.continent-family-chip button:hover { color: var(--danger-fg); }
+.continent-family-editor .continent-pop-input { width: 100%; margin: 4px 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .continent-layer,
+  .continent-world,
+  .continent-node,
+  .graph-canvas {
+    transition: none !important;
+  }
+  /* 会话图的退场缩放同理：状态照翻（缩小 + 透明），但不补间 */
+  .graph-canvas.is-continent-retreat {
+    transform: none;
+  }
+  /* T135 加载 spinner 的降级也并进这一块——v9 的 smoke 断言取**第一个**
+     reduced-motion 块并要求覆盖 .graph-canvas，别再另开 @media 抢在它前面 */
+  .continent-loading-spin {
+    animation: none;
+  }
+}
+

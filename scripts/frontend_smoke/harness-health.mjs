@@ -5,7 +5,7 @@
 // 行为链是单个 async check 串行跑完：期间独占 fetch 与 document.getElementById 两个
 // 全局桩，finally 立即还原；域尾 await drain() 收口——入口对本域整体 await，桩窗口
 // 不与后续域（workshop 也换 fetch 桩）交叠。
-import { check, drain, sandbox, vm, fs, localStorage } from './_runner.mjs';
+import { readCss, check, drain, sandbox, vm, fs, localStorage } from './_runner.mjs';
 
 export async function run() {
 
@@ -47,7 +47,7 @@ check('体检芯片红线：点芯片只预填不发送＋info 级不进芯片�
 });
 
 check('体检芯片样式契约：accent 派生无硬编码 rgba＋圆角只用 --r-lg/--r-pill', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   const start = css.indexOf('Φ 主动体检芯片');
   if (start < 0) throw new Error('芯片样式段缺失');
   const block = css.slice(start);

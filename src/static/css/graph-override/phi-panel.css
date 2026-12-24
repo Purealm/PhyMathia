@@ -1,0 +1,1703 @@
+/* ============ Φ 网络助手界面美化（兼容深浅主题） ============ */
+/* 第 5 轮磨砂化：底色/阴影归 .aurora-glass（三坑①：散落多层的 background 必须
+   全部拔掉，只改最先看到那处极光会被这里的后手声明整块盖掉） */
+.graph-harness-window {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border);
+}
+[data-theme="light"] .graph-harness-window {
+  /* 浅色只收窄描边（级联坑：覆盖层只收窄它要收窄的那一个属性） */
+  border-color: var(--border);
+}
+
+.graph-harness-window .graph-harness-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--btn-bg), transparent);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.graph-harness-window .graph-harness-head::before {
+  content: 'Φ';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: var(--r-xl);
+  background: linear-gradient(135deg, #1d4ed8, #38bdf8);
+  color: var(--white);
+  font-size: var(--fs-lg);
+  font-weight: 800;
+  box-shadow: 0 2px 8px rgba(56, 189, 248, 0.35);
+}
+[data-theme="light"] .graph-harness-window .graph-harness-head::before {
+  background: linear-gradient(135deg, #8b6914, #d9a520);
+  box-shadow: 0 2px 8px rgba(139, 105, 20, 0.3);
+}
+.graph-harness-window .graph-harness-head button {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+.graph-harness-window .graph-harness-head button:hover {
+  background: var(--btn-bg);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.graph-harness-chat {
+  padding: 14px 14px 10px;
+  gap: 12px;
+}
+.graph-harness-chat::-webkit-scrollbar {
+  width: 8px;
+}
+.graph-harness-chat::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--r-xs);
+}
+
+.graph-harness-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 96%;
+  padding: 10px 12px;
+  border-radius: var(--r-xs) var(--r-lg) var(--r-lg) var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--harness-msg-bg);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+}
+.graph-harness-message-user {
+  flex-direction: row-reverse;
+  align-self: flex-end;
+  border-radius: var(--r-lg) var(--r-xs) var(--r-lg) var(--r-lg);
+  border-color: var(--harness-msg-user-border);
+  background: var(--harness-msg-user-bg);
+}
+.graph-harness-message-assistant {
+  align-self: flex-start;
+}
+.graph-harness-avatar {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-md);
+  font-weight: 800;
+  background: linear-gradient(135deg, #1d4ed8, #38bdf8);
+  color: var(--white);
+  box-shadow: 0 2px 6px rgba(56, 189, 248, 0.35);
+}
+.graph-harness-avatar-user {
+  background: linear-gradient(135deg, #64748b, #94a3b8);
+  box-shadow: 0 2px 6px rgba(100, 116, 139, 0.3);
+}
+[data-theme="light"] .graph-harness-avatar {
+  background: linear-gradient(135deg, #8b6914, #d9a520);
+  box-shadow: 0 2px 6px rgba(139, 105, 20, 0.3);
+}
+.graph-harness-message-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.graph-harness-message-user .graph-harness-message-main {
+  align-items: flex-end;
+}
+.graph-harness-time {
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  color: var(--text-secondary);
+  opacity: 0.75;
+}
+.graph-harness-message-actions {
+  margin-top: 4px;
+}
+
+.graph-harness-composer {
+  padding: 12px 14px 10px;
+  gap: 8px;
+}
+.graph-harness-composer textarea {
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  min-height: 52px;
+  max-height: 120px;
+  font-size: var(--fs-md);
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.graph-harness-composer textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.18);
+}
+[data-theme="light"] .graph-harness-composer textarea:focus {
+  box-shadow: 0 0 0 3px rgba(139, 105, 20, 0.18);
+}
+#graphHarnessSendBtn {
+  border: none;
+  border-radius: var(--r-md);
+  padding: 8px 18px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  background: linear-gradient(135deg, #1d4ed8, #38bdf8);
+  color: var(--white);
+  box-shadow: 0 3px 10px rgba(56, 189, 248, 0.3);
+  cursor: pointer;
+  transition: filter 0.2s, transform 0.1s;
+}
+#graphHarnessSendBtn:hover {
+  filter: brightness(1.12);
+}
+#graphHarnessSendBtn:active {
+  transform: translateY(1px);
+}
+#graphHarnessSendBtn:disabled {
+  filter: saturate(0.4);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+[data-theme="light"] #graphHarnessSendBtn {
+  background: linear-gradient(135deg, #8b6914, #d9a520);
+  box-shadow: 0 3px 10px rgba(139, 105, 20, 0.3);
+}
+#graphHarnessStopBtn {
+  border: none;
+  border-radius: var(--r-md);
+  padding: 8px 14px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  background: linear-gradient(135deg, #dc2626, #f87171);
+  color: var(--white);
+  cursor: pointer;
+}
+
+.graph-harness-status {
+  margin-top: 6px;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.graph-harness-status:empty {
+  display: none;
+}
+.graph-harness-status-running {
+  /* 主题适配：与 ok/error/warning 三兄弟同构——accent 派生一对（底色/文字）。
+     原硬编码 rgba(56,189,248,.14)/#38bdf8 两主题同色：浅色暖米面板里一块发蓝的
+     胶囊、霓虹紫面板里也不搭。深色星夜蓝≈原蓝观感不变。
+     注：本块与 :3487 同名规则并存（后者先写、此块后写故本块生效）。 */
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.graph-harness-status-ok {
+  background: var(--success-bg);
+  color: var(--success-fg);
+}
+.graph-harness-status-error {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+.graph-harness-status-warning {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+[data-theme="light"] .graph-harness-status-running {
+  /* 主题适配（2026-10-16）：与 ok/error/warning 三兄弟的浅色档对齐（全走 token），
+     原硬编码浅蓝 rgba(56,189,248,.16) 让浅色胶囊底在暖米面板里发蓝 */
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+[data-theme="light"] .graph-harness-status-ok {
+  background: var(--success-bg);
+}
+[data-theme="light"] .graph-harness-status-error {
+  background: var(--danger-bg);
+}
+
+.graph-harness-message-actions button {
+  border-radius: var(--r-md);
+  padding: 5px 10px;
+  font-size: var(--fs-sm);
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
+}
+.graph-harness-decision {
+  font-weight: 600;
+}
+
+/* ============================================================
+   Φ 网络助手（harness）面板视觉重设计（叠加层，放在文件末尾覆盖）
+   ============================================================ */
+
+/* ---------- 窗口外壳：玻璃质感 + 顶部装饰条（第 5 轮磨砂化：底色/磨砂/阴影
+   全归 .aurora-glass，本层只留结构与装饰条） ---------- */
+.graph-harness-window {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.graph-harness-window::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #f59e0b, #38bdf8, transparent);
+  opacity: 0.85;
+  pointer-events: none;
+}
+[data-theme="light"] .graph-harness-window {
+  /* 浅色只收窄描边（底色/阴影归 .aurora-glass） */
+  border-color: var(--border);
+}
+
+/* ---------- 标题栏：Φ 金色徽标 ---------- */
+.graph-harness-head {
+  position: relative;
+  padding: 11px 13px;
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), transparent);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: var(--fs-md);
+  letter-spacing: 0.01em;
+  z-index: 1;
+}
+.graph-harness-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  min-width: 0;
+}
+.graph-harness-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+.graph-harness-head-actions button {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.graph-harness-head-actions button:hover {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.22);
+  color: var(--text-primary);
+}
+
+/* ---------- 对话流 ----------
+   T122：这是 Φ 面板里唯一的可滚区（结果区与它的应用按钮行已并入本区的气泡）。
+   flex:1 吃掉 composer 之上的全部剩余高度，min-height 只作病态窄窗的兜底。 */
+.graph-harness-chat {
+  gap: 12px;
+  padding: 14px 12px;
+  scrollbar-width: thin;
+  min-height: 120px;
+}
+
+.graph-harness-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 92%;
+  padding: 9px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(30, 41, 59, 0.55);
+  box-shadow: 0 1px 4px rgba(2, 6, 23, 0.18);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+}
+.graph-harness-message-user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(59, 130, 246, 0.16));
+  border-color: rgba(56, 189, 248, 0.26);
+}
+.graph-harness-message-assistant {
+  align-self: flex-start;
+}
+.graph-harness-message-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.graph-harness-message-content {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.graph-harness-message-content > :first-child {
+  margin-top: 0;
+}
+.graph-harness-message-content > :last-child {
+  margin-bottom: 0;
+}
+.graph-harness-message-content p {
+  margin: 4px 0;
+}
+.graph-harness-message-content ul,
+.graph-harness-message-content ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.graph-harness-message-content li {
+  margin: 2px 0;
+}
+
+/* Φ 头像 */
+.graph-harness-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  font-size: var(--fs-sm);
+  font-weight: 800;
+  line-height: 1;
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #231503;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.3);
+}
+.graph-harness-avatar-user {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+
+/* ---------- 消息内操作/反馈/决定 ---------- */
+.graph-harness-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.graph-harness-message-actions button {
+  padding: 4px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.graph-harness-message-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.graph-harness-feedback-btn {
+  padding: 2px 6px !important;
+  font-size: var(--fs-xs);
+}
+.graph-harness-decision {
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+}
+
+/* ---------- T122：可勾选操作卡片 + 应用按钮（渲染在对话流的助手气泡内）----------
+   旧版这里是「结果区」——.graph-harness-result 作为对话区之下的固定区块，
+   一有内容就长到 max-height 228px，把对话区挤到 min-height 96px 的窄条里，
+   上一条消息只剩操作行、正文被横切，真机读成「两个面板，下面的把上面的挡住」
+   （2026-09-30）。该容器已从 DOM 与样式里整体删除，样式搬进气泡继承。 */
+.graph-harness-summary,
+.graph-harness-empty,
+.graph-harness-error {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+}
+.graph-harness-summary p,
+.graph-harness-empty p {
+  margin: 4px 0;
+}
+
+.graph-harness-op {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 5px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  background: rgba(30, 41, 59, 0.5);
+  transition: border-color 0.15s, background 0.15s;
+}
+.graph-harness-op:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.graph-harness-op input {
+  grid-row: 1;
+  margin: 0;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.graph-harness-apply-actions {
+  /* T122：这一行现在渲染在助手气泡内（随最新一批待处理清单滚动），不再是面板的
+     固定底栏。基础块给的 justify-content:flex-end / margin-top / 0 12px 10px
+     内边距都是为「贴在面板底部」写的，在这里全错——改成左对齐、只留上边距。 */
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+}
+.graph-harness-apply-actions[hidden] {
+  display: none;
+}
+.graph-harness-apply-actions button {
+  padding: 7px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.graph-harness-apply-actions button:first-child {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  border-color: transparent;
+  color: var(--white);
+  box-shadow: 0 2px 8px rgba(56, 189, 248, 0.28);
+}
+.graph-harness-apply-actions button:first-child:hover {
+  filter: brightness(1.08);
+}
+.graph-harness-apply-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* T88：应用成功后两个应用按钮置 disabled（「撤销本次」保持可用）——灰化并去掉手型，
+   否则禁用态与可点态外观一致，用户分不清为什么点了没反应 */
+.graph-harness-apply-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+  pointer-events: none;
+}
+
+/* ---------- 输入区 ---------- */
+.graph-harness-composer {
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  padding: 10px 12px 12px;
+  background: rgba(15, 23, 42, 0.66);
+  gap: 8px;
+}
+[data-theme="light"] .graph-harness-composer {
+  background: rgba(248, 250, 252, 0.92);
+}
+.graph-harness-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 46px;
+  max-height: 120px;
+  padding: 8px 11px;
+  border-radius: var(--r-lg);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  outline: none;
+  box-shadow: inset 0 1px 2px rgba(2, 6, 23, 0.14);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+[data-theme="light"] .graph-harness-composer textarea {
+  background: var(--white);
+}
+.graph-harness-composer textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+[data-theme="light"] .graph-harness-composer textarea:focus {
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+
+.graph-harness-composer .graph-harness-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+/* 三模式切换器（2026-09-30）：三模式统一 accent 令牌描边＋文字＋透明底（用户拍板：
+   不要随模式变装的绿色兜底态，绿规则已整体删除），不引入新色值（同旧创造按钮口径） */
+.graph-harness-composer .graph-harness-actions .graph-harness-mode-btn {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
+.graph-harness-composer .graph-harness-actions .graph-harness-btn-undo {
+  margin-right: auto;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+.graph-harness-composer .graph-harness-actions .graph-harness-btn-undo:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#graphHarnessSendBtn {
+  border: none;
+  border-radius: var(--r-md);
+  padding: 8px 18px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  color: var(--white);
+  box-shadow: 0 3px 12px rgba(56, 189, 248, 0.32);
+  cursor: pointer;
+  transition: filter 0.2s, transform 0.1s, box-shadow 0.2s;
+}
+#graphHarnessSendBtn:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.4);
+}
+#graphHarnessSendBtn:active {
+  transform: translateY(1px);
+}
+[data-theme="light"] #graphHarnessSendBtn {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+}
+
+/* ---------- 内置使用引导：紧凑标题，不喧宾夺主 ---------- */
+.graph-harness-guide {
+  max-width: 100%;
+  align-self: stretch;
+  padding: 2px 2px 8px;
+}
+.graph-harness-guide h1 {
+  font-size: 15px;
+  line-height: 1.3;
+  margin: 0 0 8px;
+  color: var(--text-primary);
+}
+.graph-harness-guide h2 {
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  margin: 12px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--accent);
+}
+.graph-harness-guide p {
+  margin: 4px 0;
+}
+.graph-harness-guide ul,
+.graph-harness-guide ol {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+.graph-harness-guide li {
+  margin: 2px 0;
+}
+.graph-harness-guide .graph-harness-guide-back {
+  margin-top: 14px;
+  text-align: center;
+}
+.graph-harness-guide .graph-harness-guide-back button {
+  padding: 7px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  transition: border-color 0.15s, color 0.15s;
+}
+.graph-harness-guide .graph-harness-guide-back button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 让空结果区完全收拢（去掉基础样式的上下留白） */
+.graph-harness-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+/* ---------- 窗口：跟随主题变量，深浅色平滑过渡（第 5 轮磨砂化：底色/阴影
+   归 .aurora-glass，载体级一条 background 都不能留——transparent 简写也算，
+   本文件后加载会连极光色斑一起重置） ---------- */
+.graph-harness-window {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.graph-harness-window::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), #a78bfa, var(--accent));
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+/* ---------- 标题栏 ---------- */
+.graph-harness-head {
+  position: relative;
+  z-index: 1;
+  padding: 11px 13px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, transparent), transparent);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+/* ---------- 对话气泡：全部用主题变量 ---------- */
+.graph-harness-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 92%;
+  padding: 9px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--harness-msg-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.graph-harness-message-user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+  background: var(--harness-msg-user-bg);
+  border-color: var(--harness-msg-user-border);
+}
+.graph-harness-message-assistant {
+  align-self: flex-start;
+}
+
+/* 头像：跟随主题（助手=紫透明底，我=主题底+主题色字） */
+.graph-harness-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  font-size: var(--fs-sm);
+  font-weight: 800;
+  line-height: 1;
+  background: rgba(139, 92, 246, 0.2);
+  color: #a78bfa;
+}
+.graph-harness-avatar-user {
+  background: var(--user-avatar-bg);
+  color: var(--accent);
+}
+
+/* 消息内操作/反馈 */
+.graph-harness-message-actions button {
+  padding: 4px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  transition: border-color 0.15s, color 0.15s;
+}
+.graph-harness-message-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 澄清卡片嵌进助手气泡（T86）：卡片自带底色/边框是它当年作为聊天区整块占位时的
+   样式，嵌进气泡后与气泡底色叠成双层发脏——这里去掉，只留内容。选择器带
+   .graph-harness-window 前缀，特异性稳定压过上面的 .graph-harness-clarify。 */
+.graph-harness-window .graph-harness-message-clarify .graph-harness-clarify {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+/* 澄清卡片底部的「取消」行：靠右收窄，与候选按钮区分开（只调几何，零新色值）。 */
+.graph-harness-window .graph-harness-message-clarify .graph-harness-clarify-cancel-row {
+  display: flex;
+  justify-content: flex-end;
+}
+.graph-harness-window .graph-harness-message-clarify .graph-harness-clarify-cancel {
+  width: auto;
+  padding: 4px 12px;
+  font-size: var(--fs-sm);
+}
+
+/* 排队标记（T90）：消息已被收下、等本轮结束自动发送。形态对齐
+   .graph-harness-preview-badge 的药丸，颜色取主题变量（零新色值）。 */
+.graph-harness-window .graph-harness-queued-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+/* ---------- 输入区：跟随主题 ---------- */
+.graph-harness-composer {
+  border-top: 1px solid var(--border);
+  padding: 10px 12px 12px;
+  background: transparent;
+  gap: 8px;
+}
+.graph-harness-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 46px;
+  max-height: 120px;
+  padding: 8px 11px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.graph-harness-composer textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.graph-harness-composer .graph-harness-actions .graph-harness-btn-undo {
+  margin-right: auto;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.graph-harness-composer .graph-harness-actions .graph-harness-btn-undo:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ===== T121 composer 按钮行统一（2026-09-30 用户：「emoji 不好看 + 三按钮不协调」）=====
+   改前实测（400px 面板）：模式钮 56px/13px、撤销钮 48px/12px、发送钮 55px/13px——三种
+   高度三种字号并排，视觉参差；且 ↩/🕘 走系统 emoji 字体渲染，与面板其余线性图标不在
+   一套风格里，还会撑宽按钮把整行挤到换行（用户看到的「两行」）。
+   改法：①图标改 UI_ICON_SVG 线性（config.js data-icon 注入）；②四个按钮统一 32px 高、
+   13px 字号、单行不折；③窄面板放不下时按序隐藏次要项而不是换行。
+   全部用既有令牌，零新色值。 */
+.graph-harness-composer .graph-harness-actions {
+  /* 关键：不换行。挤不下时由下面的降级规则隐藏次要按钮，宁可少一个入口也不排成两行 */
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+/* 统一按钮盒模型：四个按钮同一高度（32px）、同一字号（13px）、文字永不折行。
+   选择器抬到 (0,3,0) 压过上面 .graph-harness-actions button（0,2,0）的通用规则 */
+.graph-harness-window .graph-harness-composer .graph-harness-actions button,
+.graph-harness-window .graph-harness-composer .graph-harness-actions .graph-harness-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  margin: 0;
+  font-size: var(--fs-md);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+/* 图标：固定 14px 见方，与 13px 文字的视觉重量匹配；不吃文字基线 */
+.graph-harness-window .graph-harness-composer .graph-harness-btn-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.graph-harness-window .graph-harness-composer .graph-harness-btn-ico svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+/* 发送钮是渐变主按钮，宽度让位给文字即可，但高度同样锁 32px */
+.graph-harness-window .graph-harness-composer #graphHarnessSendBtn {
+  height: 32px;
+  padding: 0 16px;
+  font-size: var(--fs-md);
+}
+/* 「撤销上一条」带 margin-right:auto 把发送钮推到右端——T121 起三个次要按钮
+   统一靠左成组，发送钮右对齐靠 actions 自身的 justify-content 兜底 */
+.graph-harness-window .graph-harness-composer .graph-harness-actions #graphHarnessSendBtn {
+  margin-left: auto;
+}
+/* 模式钮与撤销钮都别再各自 auto（:has 旧规则保留兜底，这里显式压平成 0） */
+.graph-harness-window .graph-harness-composer .graph-harness-actions .graph-harness-btn-undo {
+  margin-right: 0;
+}
+/* 窄面板降级：宽度不够时按「次要优先」逐个隐藏，全程不换行。
+   断点用视口宽度——面板宽是 min(400px, 100vw - 36px)，视口窄于阈值时面板同步变窄。
+   撤销上一条 > 撤销历史 > 模式（模式可从面板内其他入口切换，撤销历史可由上一条进） */
+@media (max-width: 470px) {
+  .graph-harness-window .graph-harness-composer .graph-harness-btn-undo:nth-of-type(2) {
+    display: none;
+  }
+}
+@media (max-width: 400px) {
+  .graph-harness-window .graph-harness-composer .graph-harness-actions .graph-harness-mode {
+    display: none;
+  }
+}
+
+/* 发送按钮：深色天蓝 / 浅色琥珀，跟随主题 */
+#graphHarnessSendBtn {
+  border: none;
+  border-radius: var(--r-md);
+  padding: 8px 18px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  color: var(--white);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 30%, transparent);
+  cursor: pointer;
+  transition: filter 0.2s, transform 0.1s;
+}
+#graphHarnessSendBtn:hover {
+  filter: brightness(1.08);
+}
+#graphHarnessSendBtn:active {
+  transform: translateY(1px);
+}
+[data-theme="light"] #graphHarnessSendBtn {
+  background: linear-gradient(135deg, #8b6914, #d4a030);
+}
+
+/* ---------- 操作卡/应用按钮：跟随主题 ---------- */
+.graph-harness-summary,
+.graph-harness-empty,
+.graph-harness-error {
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  font-size: var(--fs-md);
+  line-height: 1.5;
+  background: var(--harness-summary-bg);
+  border: 1px solid var(--border);
+}
+.graph-harness-op {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 5px 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--harness-op-bg);
+  transition: border-color 0.15s, background 0.15s;
+}
+.graph-harness-op:hover {
+  border-color: var(--accent);
+}
+.graph-harness-op input {
+  grid-row: 1;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.graph-harness-apply-actions[hidden] {
+  display: none;
+}
+.graph-harness-apply-actions {
+  /* T122：这一行现在渲染在助手气泡内（随最新一批待处理清单滚动），不再是面板的
+     固定底栏。基础块给的 justify-content:flex-end / margin-top / 0 12px 10px
+     内边距都是为「贴在面板底部」写的，在这里全错——改成左对齐、只留上边距。 */
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0;
+}
+.graph-harness-apply-actions button {
+  padding: 7px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.graph-harness-apply-actions button:first-child {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+  border-color: transparent;
+  color: var(--white);
+}
+[data-theme="light"] .graph-harness-apply-actions button:first-child {
+  background: linear-gradient(135deg, #8b6914, #d4a030);
+}
+.graph-harness-apply-actions button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ---------- 内置使用引导：标题用主题色 ---------- */
+.graph-harness-guide h1 {
+  font-size: 15px;
+  line-height: 1.3;
+  margin: 0 0 8px;
+  color: var(--text-primary);
+}
+.graph-harness-guide h2 {
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  margin: 12px 0 6px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  color: var(--accent);
+}
+.graph-harness-guide .graph-harness-guide-back button {
+  padding: 7px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.graph-harness-guide .graph-harness-guide-back button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 浅色下也全部跟随主题变量（覆盖本文件更早的硬编码浅色规则）；
+   第 5 轮磨砂化：底色/阴影归 .aurora-glass，载体级不再写任何 background */
+[data-theme="light"] .graph-harness-window {
+  border-color: var(--border);
+}
+[data-theme="light"] .graph-harness-composer {
+  background: transparent;
+}
+
+.graph-harness-window,
+.graph-harness-window * {
+  scrollbar-width: none;        /* Firefox */
+  -ms-overflow-style: none;     /* IE / 旧版 Edge */
+}
+.graph-harness-window ::-webkit-scrollbar,
+.graph-harness-window ::-webkit-scrollbar-track,
+.graph-harness-window ::-webkit-scrollbar-thumb {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+  -webkit-appearance: none;
+}
+
+/* 例外：对话区恢复细滚动条。这块的内容经常超出（长回复、多批操作卡），
+   全局隐藏后文字裁在行中却看不出"下面还有"，读起来像被别的面板压住
+   （2026-09-30 真机：被当成"两个面板遮住"的观感来源之一）。
+   特异性 (0,2,0) 压过上面的 `.graph-harness-window *` (0,1,0) 与
+   `.graph-harness-window ::-webkit-scrollbar*`（同伪元素、源序也在其后）。
+   T122：结果区已取消，它是面板里唯一需要常显滚动条的容器。 */
+.graph-harness-window .graph-harness-chat {
+  scrollbar-width: thin;
+  -ms-overflow-style: auto;
+}
+.graph-harness-window .graph-harness-chat::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+.graph-harness-window .graph-harness-chat::-webkit-scrollbar-track,
+.graph-harness-window .graph-harness-chat::-webkit-scrollbar-thumb {
+  display: block;
+}
+.graph-harness-window .graph-harness-chat::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--r-xs);
+}
+/* 脱离全局基线（styles.css）的「悬停才显形」：这块要常显。--scroll-thumb 供
+   下面那条 `*::-webkit-scrollbar-thumb` 兜底，scrollbar-color 给 Firefox 侧。 */
+.graph-harness-window .graph-harness-chat {
+  --scroll-thumb: var(--border);
+  scrollbar-color: var(--border) transparent;
+}
+
+/* ---------- 性能修复：高倍缩放自动降级 ----------
+   zoom > 2.2 时（JS 在 _applyGraphTransform 中挂 .graph-heavy-zoom），
+   图层纹理面积随 zoom 平方膨胀，重型特效极易耗尽显存 → 灰白瓦片伪影 + 卡顿。
+   此区间临时关闭光晕/投影/过渡，缩回后自动恢复。
+   2026-11-21 缩放闪烁修复后该类多两段语义：①滚轮缩放手势窗内（静默 180ms 前）
+   强制挂上——手势期只做合成，快速来回缩放不再每跨一次阈值就把边层滤镜＋全卡
+   投影拆装一遍（修前探针实测 3.8s 拆 10 次＝Edge 可见闪烁）；②挂/摘走滞回带
+   （>2.2 挂、<2.0 摘），停在阈值附近不再抖。语义落在 _syncGraphHeavyClasses。 */
+.graph-canvas.graph-heavy-zoom .graph-edge-layer {
+  filter: none !important;
+}
+
+.graph-canvas.graph-heavy-zoom .graph-node {
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.graph-canvas.graph-heavy-zoom .graph-node,
+.graph-canvas.graph-heavy-zoom .graph-edge,
+.graph-canvas.graph-heavy-zoom .graph-edge path {
+  transition: none !important;
+}
+
+/* ---------- 性能修复：节点过多自动降级（509，2026-11-19）----------
+   节点数达到 GRAPH_HEAVY_NODES_THRESHOLD（JS 在 _applyGraphTransform/_patchGraphStreaming
+   挂 .graph-heavy-nodes）时，卡片磨砂 backdrop-filter＋box-shadow 在平移每帧重算，
+   合成代价随节点数线性涨（真机量测 80 节点帧间隔中位数 30.6ms＝肉眼高频抖动，
+   全关特效回 19.9ms）。观感口径同 html.node-blur-lite 慢机降级（styles.css）：
+   磨砂改半透明底色直接透出背景。
+   特异性 (0,3,0) 压过卡面 [data-node-skin] .graph-node 的 (0,2,0)（含 candy 的
+   blur(16px) !important）；candy 的 hover/selected 阴影同为 (0,3,0) 但源序在本文件
+   更后面，胜出保留——悬停/选中反馈不丢，选中态另有 accent 描边（border-color）兜底。 */
+.graph-canvas.graph-heavy-nodes .graph-node {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+/* ---------- 节点拉伸跟随填充：内容体/文本框随 customWidth/Height 生长 ----------
+   拖拽把手把高度写到 .graph-node（inline !important），既有 flex 链为
+   .graph-node(fixed h) > .graph-node-main(flex:1) > .graph-node-full-content(flex:1)，
+   但 body 容器与 textarea 缺 flex，导致"我的总结/联系/输入"等节点拉大后
+   文本框原地不动。未拉伸的节点容器高度为 auto，以下规则对它们无副作用。 */
+.graph-node .graph-relation-body,
+.graph-node .graph-source-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+.graph-node .graph-relation-actions {
+  flex-shrink: 0 !important;
+}
+
+.graph-node .graph-relation-body .graph-custom-node-content,
+.graph-node .graph-source-body textarea {
+  flex: 1 1 auto !important;
+  min-height: 64px !important;
+}
+
+/* 通用渲染器：manual 节点（我的总结等）未填写时的编辑框是 full-content 的直接子元素 */
+.graph-node .graph-node-full-content > textarea.graph-custom-node-content {
+  flex: 1 1 auto !important;
+}
+
+/* 已填写内容的展示区（human_note / AI 总结 / 我的总结 / blank 的 markdown）随节点滚动 */
+.graph-node .graph-custom-node-render,
+.graph-node .graph-node-main > .graph-blank-content {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+}
+
+/* 问题节点：拖高节点时问题输入框跟随生长 */
+.graph-node.resized .graph-custom-question-input {
+  flex: 1 1 auto !important;
+}
+
+/* ---------- 隐形滚动条：默认融入底色，悬停浮现细条 ---------- */
+.graph-canvas textarea,
+.graph-node-full-content,
+.graph-blank-content,
+.graph-custom-node-render {
+  scrollbar-width: thin !important;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent !important;
+}
+.graph-canvas textarea:hover,
+.graph-canvas textarea:focus,
+.graph-node:hover > .graph-node-main .graph-node-full-content,
+.graph-node:hover .graph-blank-content {
+  scrollbar-color: var(--border) transparent !important;
+}
+.graph-canvas textarea::-webkit-scrollbar {
+  width: 5px !important;
+  height: 5px !important;
+}
+.graph-canvas textarea::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+.graph-canvas textarea::-webkit-scrollbar-thumb {
+  background: transparent !important;
+  border-radius: var(--r-xs) !important;
+}
+.graph-canvas textarea:hover::-webkit-scrollbar-thumb,
+.graph-canvas textarea:focus::-webkit-scrollbar-thumb {
+  background: var(--border) !important;
+}
+/* 节点内文本框不再显示原生右下角 resize 手柄（尺寸统一由节点拖拽把手控制） */
+.graph-canvas .graph-custom-node-content,
+.graph-canvas .graph-custom-question-input,
+.graph-canvas .graph-blank-input,
+.graph-canvas .graph-source-text-input {
+  resize: none !important;
+}
+
+/* ============ 第 7 轮（2026-09-17）：族别形状标 + 待生成收缩 ============
+   起因：16 个节点入口里 10 种共用 640×512 打底的大卡，6 组配色在 1px 描边尺度上互相认不出
+   （知识图谱↔输入只差 2.9° 色相，数学视角↔问题 5.1°）。颜色本轮不动——改用「形状」当第二线索。
+   面板侧的同一套形状在 graph-custom.js「_nodeFamilyShape」里取，两边改要一起改。 */
+
+/* ---------- 7.1 族别形状标：属性标签前的一枚 7px 族标 ----------
+   圆 = AI 产出（默认，含 6 个视角模块）｜方 = 人工书写｜菱 = 结构（汇聚）｜环 = 原始素材
+   颜色仍取属性色（currentColor 跟着 chip 的内联 color 走），所以只加形状、不碰配色。 */
+.graph-node-attribute::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.graph-attr-manual .graph-node-attribute::before,
+.graph-node-human-note .graph-node-attribute::before,
+.graph-node-note .graph-node-attribute::before {
+  border-radius: 0;
+}
+
+.graph-node-hub .graph-node-attribute::before {
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+
+.graph-node-user .graph-node-attribute::before,
+.graph-node-source .graph-node-attribute::before {
+  background: transparent;
+  border: 1.5px solid currentColor;
+}
+
+/* ---------- 7.2 待生成的大卡按内容收缩 ----------
+   blank / 模块 / 总结 / 汇聚在「还没出内容」时不再占 640×512：
+   一屏摆不下两块空盒子的观感问题出在这里，而不是出在材质上。生成完（pending 类移除）即恢复原尺寸。
+   用户手动拖过尺寸的节点走内联 !important，不受这条影响。 */
+/* 底座那两条已带 :not(.graph-node-pending)，这里只补一个舒适下限（宽度交给内容与 .graph-node 的 320 下限）。
+   min-height 必须 !important：要和 .graph-node 的 min-height: auto 抢。 */
+.graph-node-module.graph-node-pending:not(.minimized) {
+  min-height: 200px !important;
+}
+
+/* ---------- 7.3 添加节点面板：色点带形状 + 单个条目不孤零零占半行 ---------- */
+.graph-add-node-dot.is-round {
+  border-radius: 50%;
+}
+
+.graph-add-node-dot.is-square {
+  border-radius: 0;
+}
+
+.graph-add-node-dot.is-diamond {
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+
+.graph-add-node-dot.is-ring {
+  background: transparent;
+  border: 1.5px solid var(--node-color, var(--accent));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--node-color, var(--accent)) 35%, transparent);
+}
+
+/* 「结构」组只有汇聚一项，旧版它独占一行、右边空掉三分之二 */
+.graph-add-node-group:last-child .graph-add-node-grid > .graph-add-node-item:only-child {
+  grid-column: 1 / -1;
+}
+
+/* ---------- 8. 横屏视觉打磨（2026-09-27）----------
+   只在横屏生效。取证数据见 docs/日志/2026-09-27.md。 */
+
+@media (orientation: landscape) {
+
+  /* 裸图标浮层两枚相邻图标只隔 4px，读成一道栅栏。簇的位置与按钮 38×38
+     是点选热区，不动。 */
+  .app-container .graph-canvas-toolbar {
+    gap: 6px !important;
+  }
+
+  /* Φ 面板的「发送」键被桌宠完整盖住（T51）。窗口开着时把桌宠挪到左侧；
+     right 公式照抄上面 .graph-harness-window 的宽度，改那边要跟着改。
+     2026-09-30 正解：JS 开面板时挂 body.harness-open 并暂存/清掉被拖拽的
+     内联定位（关面板原样归还），拖过桌宠后让位不再失效；
+     :has() 兜网保留，双保险。 */
+  body.harness-open .phi-pet-root,
+  body:has(> .graph-harness-window:not([hidden])) .phi-pet-root {
+    right: calc(18px + min(400px, 100vw - 36px) + var(--sp-6));
+    z-index: var(--z-modal);
+  }
+}
+
+/* ---------- 9. Φ 面板内会话切换器（2026-09-30）----------
+   Φ 对话一直按画布会话隔离存储（harness_history_<sid>），此前整个机制静默：
+   标题不显示绑的哪个画布、面板内无法切换、切换瞬间对话换茬没有解释。
+   本块只让机制露面，切换走 session.js 主路径。全部取令牌，零新色字面量。 */
+.graph-harness-session {
+  position: relative;
+  min-width: 0;
+}
+
+/* 标题栏 28px 图标钮规则（.graph-harness-window .graph-harness-head button，(0,2,1)，
+   为 ↺/?/✕ 三个图标钮而写）会命中本按钮与菜单里每个 <button>——本节选择器一律挂
+   .graph-harness-window 前缀抬到 (0,3,0)+，并显式回声 width/height/margin-left/display，
+   否则被压成 28px 方块居中裁字（真机表现：《画布名》缩成「i画i」、菜单项一字宽竖条）。 */
+.graph-harness-window .graph-harness-head .graph-harness-session-btn {
+  margin-left: 0;
+  width: auto;
+  height: auto;
+  display: inline-block;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  max-width: min(220px, 100%); /* 会话名过长时随头部可用宽收缩，别把「网络助手」标题挤折行 */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.graph-harness-window .graph-harness-head .graph-harness-session-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 长会话名进头部后，标题与右侧图标组不得参与挤压 */
+.graph-harness-title {
+  white-space: nowrap;
+}
+.graph-harness-head-actions {
+  flex-shrink: 0;
+}
+
+/* 材质全归 .aurora-glass（harness.js 创建标记已挂类，blur/tint/描边/阴影/极光色斑都由它出）：
+   本载体只留结构与定位，不写 background/border——写了会盖掉极光层（同面板本体磨砂化分工） */
+.graph-harness-session-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  max-width: 280px;
+  max-height: 240px;
+  /* 滚动在 .graph-harness-session-list 内层做——清空所有画布钮固定在菜单底部，
+     不跟着 31 项名单一起滚没 */
+  overflow: hidden;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  color: var(--text-primary);
+}
+
+/* 菜单滚动层：会话行（或空态）装在这里滚，底部的危险区不被滚走 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* display:flex 会顶掉 UA 的 [hidden]{display:none}——不补这条守卫，两个菜单没点开
+   也常驻渲染（透明底压在聊天记录上），选完模式同样收不回去（✓ 停在旧模式）。
+   必须 (0,3,0)：模式菜单自身规则 .graph-harness-composer .graph-harness-mode-menu
+   也是 (0,2,0)，同优先级下源序在后会赢，守卫抬一档才压得住两个菜单。 */
+.graph-harness-window .graph-harness-session-menu[hidden],
+.graph-harness-window .graph-harness-mode-menu[hidden] {
+  display: none;
+}
+
+.graph-harness-window .graph-harness-head .graph-harness-session-item {
+  margin: 0; /* 4108 的 margin-left:auto 同样命中菜单项——不归零整行会被推到菜单右缘 */
+  flex-shrink: 0; /* 列表容器 max-height:240 + 列方向 flex：不冻结收缩的话 31 项会被压扁塞进视口，overflow-y 滚动失效 */
+  width: auto;
+  height: auto;
+  display: block;
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  text-align: left;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-harness-window .graph-harness-head .graph-harness-session-item:hover {
+  background: var(--surface-2);
+}
+
+.graph-harness-window .graph-harness-head .graph-harness-session-item.current {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.graph-harness-session-menu .graph-harness-session-empty {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  padding: 6px 8px;
+}
+
+/* 会话菜单行（2026-09-30）：画布名 + 删除钮并排。行与删除钮都带 .graph-harness-window
+   前缀抬特异性，压过标题栏 28px 图标钮规则（(0,2,1)，见上方 specificity 手术），
+   并回声 width/height/margin/display/line-height——渗透属性漏一个就被老规则带偏 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0; /* 同菜单项：不冻结收缩会被 max-height 列表压扁，滚动失效 */
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-row .graph-harness-session-item {
+  flex: 1;
+  min-width: 0;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-del {
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-del:hover {
+  color: var(--danger-fg);
+  background: var(--danger-bg);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-del svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 一键清空：菜单底部危险区（2026-09-30）。故意不做 sticky 常驻——破坏性操作
+   沉在列表末尾是有意的摩擦；分隔线＋危险色令牌，零新色值 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-menu-footer {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-clearall {
+  width: 100%;
+  margin: 0;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.4;
+  box-sizing: border-box;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--danger-fg);
+  font-size: var(--fs-md);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-clearall:hover {
+  background: var(--danger-bg);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-clearall svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+/* T92：清空所有 Φ 对话的内联二次确认条（替代原生 confirm）。armed 态只活在菜单 DOM 里，
+   菜单任何重渲染即解除，不需要 JS 层 armed 变量；零新色值、零 z-index。
+   选择器以 .graph-harness-window .graph-harness-session-menu 起步抬到 ≥(0,3,0)——
+   压过标题栏 28px 图标钮规则 (.graph-harness-window .graph-harness-head button，(0,2,1))，
+   该规则会命中菜单里每个 button；按钮显式回声 width/height/margin/display/font-size/
+   border/background，漏一个就被压成 28px 方块居中裁字（同上方会话行的手术）。 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 0;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm span {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm button {
+  flex: 1 1 0;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--btn-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+/* markup 没给按钮类名（确认钮＝第 1 个 button，取消钮＝第 2 个），用结构选择器区分 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm button:first-of-type {
+  color: var(--danger-fg);
+  border-color: var(--danger-border);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm button:first-of-type:hover {
+  background: var(--danger-bg);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-clearall-confirm button:last-of-type:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Φ 独立会话菜单（2026-09-30 解耦）：顶部新建钮、会话行副行（绑定信息）、行内换绑钮。
+   全部沿用 .graph-harness-window 前缀的 specificity 手术（压标题栏 28px 图标钮规则），
+   零新色值——accent 描边 / danger 危险区 / surface-2 悬浮底都取既有令牌 */
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-new {
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  line-height: 1.4;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, border-color 0.15s;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-new:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-new svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.graph-harness-window .graph-harness-head .graph-harness-session-item .graph-harness-session-item-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.graph-harness-window .graph-harness-head .graph-harness-session-item .graph-harness-session-item-bind {
+  display: block;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.graph-harness-window .graph-harness-head .graph-harness-session-item.current .graph-harness-session-item-bind {
+  color: var(--accent);
+  opacity: 0.75;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-bind {
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s, background 0.15s;
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-bind:hover {
+  color: var(--accent);
+  background: var(--surface-2);
+}
+.graph-harness-window .graph-harness-session-menu .graph-harness-session-bind svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- 10. Φ 面板三模式切换器（2026-09-30）----------
+   编辑（默认）/答疑（只读）/创造（配方），显式切换、意图自动识别让位。
+   菜单结构对齐上方会话切换器（第 9 节）；玻璃材质同归 .aurora-glass，
+   [hidden] 守卫见第 9 节，零新色值。 */
+.graph-harness-mode {
+  position: relative;
+}
+
+.graph-harness-composer .graph-harness-mode-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 230px;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  color: var(--text-primary);
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-item {
+  font-size: var(--fs-md);
+  text-align: left;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-item:hover {
+  background: var(--surface-2);
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-item.current {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-hint {
+  margin-left: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+/* T97 深度思考档位 ＋ T95 失败自动换备用模型开关（2026-09-30）：模式菜单底部的
+   两行用户级开关。与模式项同排同字号，但语义是 toggle 不是选中——点击只换自身
+   文案、不收菜单（handler 里 stopPropagation），故用 .graph-harness-mode-toggle
+   给一个比模式项更轻的次要色，避免读成「当前模式」。分隔线走 token，零新色值。 */
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-toggle {
+  color: var(--text-secondary);
+}
+
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-toggle:hover {
+  color: var(--text-primary);
+}
+
+/* 备用模型开关的 repeat 线性图标（2026-10-10 替掉 🔁 emoji）：尺寸与墨色复用
+   .graph-harness-btn-ico（14px 见方、currentColor、hover 跟着变色），这里只补
+   与文字的间距和纵向居中——菜单项是 flex，没有 align-self 图标会被拉满高度。 */
+.graph-harness-composer .graph-harness-mode-menu .graph-harness-mode-icon {
+  align-self: center;
+  margin-right: 6px;
+}
+
+.graph-harness-chat .graph-harness-session-notice {
+  width: fit-content;
+  margin: 6px auto;
+  padding: 5px 12px;
+  font-size: var(--fs-sm);
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--harness-op-bg);
+  color: var(--text-secondary);
+}
+

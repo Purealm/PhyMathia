@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCssEntrySync } from './lib/css_entry.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CSS_FILES = [
@@ -20,7 +21,7 @@ const BASELINE = path.join(ROOT, 'style_debt.json');
 // 独立 !important 棘轮上限（入库事实源，不依赖被 .gitignore 忽略的 style_debt.json）
 const IMPORTANT_CEILING = 1468;
 
-const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const read = (p) => (p.endsWith('.css') ? readCssEntrySync(path.join(ROOT, p)) : fs.readFileSync(path.join(ROOT, p), 'utf8'));
 
 // ---------- 极简 CSS 解析 ----------
 function stripComments(s) {

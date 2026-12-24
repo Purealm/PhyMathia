@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 5293–5493 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export async function run() {
 // ===== 设计尺子（2026-09-17）：新控件必须走令牌，同类载体必须同圆角 =====
@@ -14,7 +14,7 @@ check('设计尺子：圆角一律走 --r-* 令牌（只允许 50%/0/inherit 这
   const allowed = new Set(['50%', '0', 'inherit']);
   const bad = [];
   for (const f of files) {
-    const css = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = readCss(f).replace(/\/\*[\s\S]*?\*\//g, '');
     for (const m of css.matchAll(/border-radius\s*:\s*([^;{}]+);/g)) {
       const parts = m[1].replace(/\s*!important\s*/, '').trim().split(/\s+/);
       for (const v of parts) {
@@ -31,7 +31,7 @@ check('设计尺子：字号走 --fs-* 令牌（≥15px 的图标/标题档暂�
   const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/muya-skin.css'];
   const bad = [];
   for (const f of files) {
-    const css = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = readCss(f).replace(/\/\*[\s\S]*?\*\//g, '');
     for (const m of css.matchAll(/font-size\s*:\s*([^;{}]+);/g)) {
       const v = m[1].replace(/\s*!important\s*/, '').trim();
       if (v.startsWith('var(--fs-')) continue;
@@ -51,7 +51,7 @@ check('设计尺子：状态色只认 --danger/--success/--warn（域色不受�
   const lit = /(#[0-9a-fA-F]{6}|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+[^)]*\))/g;
   const bad = [];
   for (const f of files) {
-    const css = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = readCss(f).replace(/\/\*[\s\S]*?\*\//g, '');
     for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const sel = m[1].replace(/\s+/g, ' ').trim();
       if (!sel || sel.startsWith('@') || !gate.test(sel) || deny.test(sel)) continue;
@@ -82,7 +82,7 @@ check('设计尺子：面板关闭键必须有 aria-label（无障碍 + 统一�
 });
 
 check('设计尺子：同类载体的圆角同档（弹窗 --r-lg / 大浮层 --r-xl / 胶囊 --r-pill）', () => {
-  const css = fs.readFileSync('src/static/css/styles.css', 'utf8') + fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles.css') + readCss('src/static/css/styles-panels.css');
   const want = [
     ['.socratic-modal', '--r-lg', '表单弹窗'],
     ['.memory-dialog', '--r-lg', '确认弹窗'],
@@ -109,8 +109,8 @@ check('设计尺子：同类载体的圆角同档（弹窗 --r-lg / 大浮层 --
 //    task/model/level/data 四个浮层都是它的**兄弟**节点）。所以逐条钉死。
 // 4) 这轮只许动排版与位置，不许顺手回退材质/形状（那两条都是用户拍板过的）
 check('横屏打磨：规则全在 orientation:landscape 内 + 浮层作用域写对 + 不回退材质形状', () => {
-const scss = fs.readFileSync('src/static/css/styles.css', 'utf8');
-const gcss = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+const scss = readCss('src/static/css/styles.css');
+const gcss = readCss('src/static/css/graph-override.css');
 
 // 剥掉注释（**保留字符数**，用等长空格替换，这样后面按下标定位仍然对得上原文件）。
 // 不剥会踩一个很难发现的坑：注释里写的 `@media (orientation: landscape)` 字面量
@@ -208,9 +208,9 @@ return true;
 // 否则 hover/active 会从渐变变瞬切（本轮补丁就漏了 box-shadow / opacity）。
 check('动效收窄：三份样式禁用 transition: all，状态属性全在显式 transition 列表里', () => {
   const files = {
-    'graph-override.css': fs.readFileSync('src/static/css/graph-override.css', 'utf8'),
-    'styles-panels.css': fs.readFileSync('src/static/css/styles-panels.css', 'utf8'),
-    'styles.css': fs.readFileSync('src/static/css/styles.css', 'utf8'),
+    'graph-override.css': readCss('src/static/css/graph-override.css'),
+    'styles-panels.css': readCss('src/static/css/styles-panels.css'),
+    'styles.css': readCss('src/static/css/styles.css'),
   };
   const stripped = {};
   for (const [file, raw] of Object.entries(files)) {

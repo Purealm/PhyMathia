@@ -9,7 +9,7 @@
 //     同异比对只比 state，messageIndex≥0 的模块编辑只写 msg.content（图状态一字未动），
 //     快照会被整个吞掉。反向同样成立：消息编辑之后紧接一次状态编辑也会被吞。
 import fs from 'node:fs';
-import { check, drain, sandbox, vm, storageData, restoreWindowStub } from './_runner.mjs';
+import { readCss, check, drain, sandbox, vm, storageData, restoreWindowStub } from './_runner.mjs';
 
 const FULL_HTML = '<!DOCTYPE html><html><head><title>t</title></head><body>hello viz</body></html>';
 const MERMAID = 'graph TD\n  A[力] --> B[加速度]';
@@ -331,7 +331,7 @@ export async function run() {
       if (node.formula !== twoLines) throw new Error('多行公式没存下：' + JSON.stringify(node.formula));
       const out = String(runCtx('_renderHumanNoteNodeHtml(graphView.nodeById.hn1, graphView)'));
       if (!out.includes(twoLines)) throw new Error('节点渲染丢了公式换行');
-      const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+      const css = readCss('src/static/css/graph-override.css');
       const at = css.indexOf('.graph-human-note-formula {');
       if (at < 0 || !/white-space:\s*pre-wrap/.test(css.slice(at, at + 400))) {
         throw new Error('公式区 CSS 没保留换行，节点上仍会折成一行');

@@ -1,11 +1,11 @@
 // 公式渲染出错自愈（2026-10-12）：验证器/启发式/修复字典/芯片接线/后端契约
 // 纯函数域（无 DOM、无 await 竞态）：芯片化本身跑在真实 DOM 上，这里用源码静态断言
 // 锁接线、用 VM 沙箱＋katex 桩锁启发式与字典行为。新增用例直接往下追加。
-import { check, drain, code, sandbox, vm, fs, localStorage, storageData } from './_runner.mjs';
+import { check, drain, code, sandbox, vm, fs, localStorage, storageData, readJs } from './_runner.mjs';
 
-const RENDER_SRC = fs.readFileSync('src/static/js/render.js', 'utf8');
+const RENDER_SRC = readJs('src/static/js/render.js');
 const CONFIG_SRC = fs.readFileSync('src/static/js/config.js', 'utf8');
-const GRAPH_RENDER_SRC = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+const GRAPH_RENDER_SRC = readJs('src/static/js/graph-render.js');
 const MODELS_ROUTES_SRC = fs.readFileSync('src/server/models_routes.py', 'utf8');
 const PROMPTS_SRC = fs.readFileSync('src/server/prompts.py', 'utf8');
 

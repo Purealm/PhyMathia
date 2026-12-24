@@ -11,9 +11,28 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { readCssEntrySync } from './lib/css_entry.mjs';
 
 const root = new URL('../', import.meta.url);
-const readSrc = rel => fs.readFileSync(new URL(rel, root), 'utf8');
+// 与 scripts/frontend_smoke/_runner.mjs 同源的拆分族表：读入口时要带回它前面拆出的件。
+const SPLIT_JS_GROUPS = {
+  'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js'],
+  'graph-interact.js': ['graph-interact-actions.js', 'graph-interact.js'],
+  'graph-render.js': ['graph-render-nodes.js', 'graph-render.js'],
+  'render.js': ['render-viz.js', 'render.js'],
+  'graph-custom.js': ['graph-custom-nodes.js', 'graph-custom.js'],
+  'viz-phi.js': ['viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js'],
+  'viz-spec.js': ['viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js'],
+};
+const readSrc = rel => {
+  if (rel.endsWith('.css')) return readCssEntrySync(fileURLToPath(new URL(rel, root)));
+  const group = SPLIT_JS_GROUPS[rel.split('/').pop()];
+  if (group) {
+    return group.map(f => fs.readFileSync(new URL('src/static/js/' + f, root), 'utf8')).join('\n');
+  }
+  return fs.readFileSync(new URL(rel, root), 'utf8');
+};
 const tests = [];
 const test = (name, run) => tests.push({ name, run });
 

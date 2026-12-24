@@ -9,7 +9,7 @@
 // 入册（含重名拦）＋源码契约（构建登记与「创造」入口改道）/ C1 Φ 自助调优四条 /
 // C2 副作用三条（Φ 自己落图整链·用户拒绝不重试·keepOpen 默认即关）/
 // C3 内容初筛三条（pass 恰一次·fail 一轮补丁＋复跑·降级不断链）。
-import { check, drain, addFailed, vm, sandbox, localStorage, fs, restoreWindowStub } from './_runner.mjs';
+import { readCss, check, drain, addFailed, vm, sandbox, localStorage, fs, restoreWindowStub, readJs } from './_runner.mjs';
 
 const draftKey = 'phymathia_recipe_draft';
 const state = () => sandbox._recipeWorkshopState();
@@ -290,7 +290,7 @@ export async function run() {
     // 样式契约（2026-10-20 真机踩过）：注释里写了「--text-*/」这种半截注释会把
     // 注释提前闭合，紧跟着的 .rw-overlay 规则被当成垃圾一起吞掉——工作台因此
     // 变成文档流里的普通 div（被画布盖住、点不动），而冒烟全绿。两道闸：
-    const cssSrc = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+    const cssSrc = readCss('src/static/css/styles-panels.css');
     const opens = (cssSrc.match(/\/\*/g) || []).length;
     const closes = (cssSrc.match(/\*\//g) || []).length;
     if (opens !== closes) throw new Error('styles-panels.css 注释开闭不配平（' + opens + ' /* vs ' + closes + ' */），会把后面的规则吞掉');
@@ -354,7 +354,7 @@ export async function run() {
       const filled = String((state().materials || {}).general || '');
       if (!filled.trim()) throw new Error('样例材料没写进 materials.general');
       // 示例源码里的 LaTeX 反斜杠必须是双反斜杠（单反斜杠会被 JS 吞成 Tab/换页/普通字母）
-      const src = fs.readFileSync('src/static/js/graph-workshop.js', 'utf8');
+      const src = readJs('src/static/js/graph-workshop.js');
       if (!src.includes('\\\\frac{1}{2}mv_2^2') || !src.includes('\\\\int_0^1') || !src.includes('\\\\pi')) {
         throw new Error('示例 LaTeX 反斜杠未双写转义');
       }
@@ -408,13 +408,13 @@ export async function run() {
   });
 
   check('节点工坊：外观回归契约——预览卡不进滚动层、中栏不出横向滚动条、一句话档在', () => {
-    const src = fs.readFileSync('src/static/js/graph-workshop.js', 'utf8');
+    const src = readJs('src/static/js/graph-workshop.js');
     // 卡片必须在 rw-scroll 之外（2026-10-22：sticky 卡片把「名字」一行压在底下、字被渐变洗白）
     const cardAt = src.indexOf("'<div class=\"rw-card\" id=\"rwCard\"></div>'");
     const scrollAt = src.indexOf("'<div class=\"rw-scroll\" id=\"rwScroll\">'");
     if (cardAt < 0 || scrollAt < 0) throw new Error('壳结构被改了：找不到 rwCard / rwScroll 的静态片段');
     if (cardAt > scrollAt) throw new Error('预览卡又回到滚动层里了（会盖住字段）');
-    const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+    const css = readCss('src/static/css/styles-panels.css');
     if (/\.rw-card\s*\{[^}]*position:\s*sticky/.test(css)) throw new Error('.rw-card 又写成 sticky 了（会浮在字段上面）');
     if (!/\.rw-scroll\s*\{[^}]*overflow-x:\s*hidden/.test(css)) throw new Error('.rw-scroll 缺 overflow-x: hidden（中栏会长出横向滚动条）');
     if (!/\.rw-smart\s*\{/.test(css)) throw new Error('一句话档的样式丢了（.rw-smart）');
@@ -424,7 +424,7 @@ export async function run() {
   });
 
   check('节点工坊：一句话档带试跑入口，没试跑过的默认路径不再直通画布', () => {
-    const src = fs.readFileSync('src/static/js/graph-workshop.js', 'utf8');
+    const src = readJs('src/static/js/graph-workshop.js');
     if (!/onclick="rwSmartTrial\(\)"/.test(src)) throw new Error('一句话档结果卡上没有「试跑一下」按钮');
     if (!/window\.rwSmartTrial = rwSmartTrial/.test(src)) throw new Error('rwSmartTrial 没导出到 window');
     if (!/recipeId: String\(recipe\.id \|\| ''\)/.test(src)) throw new Error('试跑记录没盖配方 id 章（放到画布软闸会认不出试跑过）');
@@ -439,7 +439,7 @@ export async function run() {
   });
 
   check('节点工坊：手动调对话框回车发送（Shift+Enter 换行、组字回车不发）', () => {
-    const src = fs.readFileSync('src/static/js/graph-workshop.js', 'utf8');
+    const src = readJs('src/static/js/graph-workshop.js');
     if (!src.includes('onkeydown="rwChatKey(event)"')) throw new Error('rwChatInput 没挂回车发送');
     const out = JSON.parse(vm.runInContext(`
       (() => {

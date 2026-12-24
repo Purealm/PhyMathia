@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 1599–1886 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion, readJs } from './_runner.mjs';
 
 export function run() {
 check('utopia: 快照携带完整会话（messages 全量 + messagesComplete + 下标恒等映射）', () => {
@@ -129,7 +129,7 @@ check('utopia: 单文件网页导出（防截断转义 + 大图限流 + 双通�
 });
 
 check('节点皮肤与弹窗：blank/我的理解 玻璃分层 + 双击节点面板走 aurora-glass', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   // 玻璃节点底座深浅两套
   const baseCount = (css.match(/--node-glass-base:/g) || []).length;
   if (baseCount < 2) throw new Error('--node-glass-base 需深浅各一套，实际 ' + baseCount);
@@ -159,7 +159,7 @@ check('节点皮肤与弹窗：blank/我的理解 玻璃分层 + 双击节点面
   // （graph-notebook，左上游右书写）——它是独立全屏载体，不属 graph-network-modal 家族，
   // 玻璃口径由 aurora-glass--panel 档承担（本体 CSS 禁写底色），本契约正则不扫它；
   // 契约反斜在 recipes.mjs 的笔记本用例（overlay 类名＋标题输入框在位）。
-  const gc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const gc = readJs('src/static/js/graph-custom.js');
   if ((gc.match(/graph-network-modal aurora-glass/g) || []).length < 3) {
     throw new Error('节点弹窗未全部挂 aurora-glass');
   }
@@ -188,7 +188,7 @@ check('玻璃载体：本体必须挂 aurora-glass（漏挂＝纯透明玻璃）
   const surfaceName = /(?:^|-)(modal|dialog|panel|popover)$/;
   const surfaces = new Set();
   for (const p of cssFiles) {
-    const css = fs.readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const css = readCss(p).replace(/\/\*[\s\S]*?\*\//g, '');
     // 选择器可能是逗号列表（`.a, .b { }`），逐个单类拆出来
     for (const m of css.matchAll(/(^|[};])\s*([^{}@]+?)\s*\{([^}]*)\}/g)) {
       const body = m[3];
@@ -224,7 +224,7 @@ check('玻璃载体：本体必须挂 aurora-glass（漏挂＝纯透明玻璃）
     throw new Error('这些浮层本体没挂 aurora-glass（无底色，只有 backdrop-filter 就是透明玻璃）：\n  ' + missing.join('\n  '));
   }
   // 反向：本体规则自己写 backdrop-filter 会同特异性盖掉档位，模糊档位形同虚设
-  const cssAll = cssFiles.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
+  const cssAll = cssFiles.map((p) => readCss(p)).join('\n');
   for (const sel of ['.graph-network-modal', '.graph-add-node-dialog']) {
     const at = cssAll.indexOf(sel + ' {');
     if (at < 0) throw new Error('找不到规则 ' + sel);
@@ -236,7 +236,7 @@ check('玻璃载体：本体必须挂 aurora-glass（漏挂＝纯透明玻璃）
 });
 
 check('节点族别：形状当第二线索（圆/方/菱/环）+ 待生成大卡按内容收缩', () => {
-  const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
+  const css = readCss('src/static/css/graph-override.css');
   // 族标挂在属性标签上、取 currentColor（否则与内联属性色脱钩）
   const markStart = css.indexOf('.graph-node-attribute::before {');
   if (markStart < 0) throw new Error('缺属性标签族标（.graph-node-attribute::before）');
@@ -256,11 +256,11 @@ check('节点族别：形状当第二线索（圆/方/菱/环）+ 待生成大�
   if (css.indexOf('.graph-node-module:not(.graph-node-pending) {') < 0) throw new Error('模块底座未让开待生成态（缺 :not(.graph-node-pending)）');
   const pend = css.slice(pendStart, css.indexOf('}', pendStart));
   if (!/min-height:\s*200px\s*!important/.test(pend)) throw new Error('待生成大卡未收缩（仍是 640×512 空盒子）');
-  const gr = fs.readFileSync('src/static/js/graph-render.js', 'utf8');
+  const gr = readJs('src/static/js/graph-render.js');
   if (!/function _graphNodePending/.test(gr)) throw new Error('渲染层缺 _graphNodePending 判定');
   if (!/pendingClass/.test(gr)) throw new Error('渲染层未把 graph-node-pending 挂到节点根');
   // 面板：色点带形状 + 单条目组不空半行
-  const gc = fs.readFileSync('src/static/js/graph-custom.js', 'utf8');
+  const gc = readJs('src/static/js/graph-custom.js');
   if (!/graph-add-node-dot ' \+ _nodeFamilyShape\(option\)/.test(gc)) throw new Error('添加节点面板色点未带族别形状');
   const gj = fs.readFileSync('src/static/js/graph.js', 'utf8');
   if (!/function _nodeFamilyShape/.test(gj)) throw new Error('缺 _nodeFamilyShape 映射（面板色点形状）');
@@ -343,7 +343,7 @@ check('graph-contextmenu: 打包注册与产物符号（静态断言）', () => 
   // 产物含 pointerdown 右键过滤。参数名不能钉死：esbuild 会按新增局部变量重排单字母命名
   // （2026-09-25 滚轮合帧加 4 个局部量后 e→r），断言意图是「过滤存在」，用 \w 通配
   if (!/if\(\w+\.button!==0\)return;/.test(code)) return false;
-  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const css = readCss('src/static/css/styles-panels.css');
   return css.includes('.graph-context-menu');
 });
 

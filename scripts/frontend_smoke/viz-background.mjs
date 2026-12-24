@@ -4,7 +4,7 @@
 // 端到端（viz 后台时新提问秒开、刷新双线续跑、两条停止互不串台）在真机档
 // scripts/review_tasks_e2e.mjs / verify_stream_interrupt_persist.mjs。
 import fs from 'node:fs';
-import { check, sandbox, vm } from './_runner.mjs';
+import { check, sandbox, vm, readJs } from './_runner.mjs';
 
 function _read(path) { return fs.readFileSync('src/static/js/' + path, 'utf8'); }
 
@@ -15,7 +15,7 @@ export async function run() {
     const gen = _read('graph-workflow-generate.js');
     const stream = _read('graph-workflow-stream.js');
     const entry = _read('graph-workflow-entry.js');
-    const interact = _read('graph-interact.js');
+    const interact = readJs('graph-interact.js');
     const tasks = _read('tasks.js');
     const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
 

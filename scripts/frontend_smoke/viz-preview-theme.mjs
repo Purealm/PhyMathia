@@ -1,6 +1,6 @@
 // 预览页外壳深浅跟随可视化（2026-12-13 追加）：初始深浅解析、第五座桥上报道、
 // 父页来源校验、不写 localStorage。纯静态源码断言，全程同步、不碰共享键。
-import { check, fs } from './_runner.mjs';
+import { readCss, check, fs, readJs } from './_runner.mjs';
 
 const read = (p) => fs.readFileSync(p, 'utf8');
 
@@ -47,7 +47,7 @@ export function run() {
   });
 
   check('viz-preview 主题：新窗口跟随主应用当前深浅（打开带参 + 实时同步 + 首帧覆写）', () => {
-    const render = read('src/static/js/render.js');
+    const render = readJs('src/static/js/render.js');
     if (!/\/viz-preview\.html\?theme=/.test(render)) throw new Error('新窗口打开未带当前主题参数');
     const html = read('src/static/viz-preview.html');
     if (!/location\.search\.match\(\/\[\?&\]theme=\(light\|dark\)/.test(html)) {
@@ -73,7 +73,7 @@ export function run() {
   });
 
   check('viz-preview 主题：风格家族（data-vz-skin）跟随主应用当前家族', () => {
-    const render = read('src/static/js/render.js');
+    const render = readJs('src/static/js/render.js');
     if (!/&skin=' \+ encodeURIComponent\(s\)/.test(render)) {
       throw new Error('新窗口打开未带当前风格家族参数');
     }
@@ -123,13 +123,13 @@ export function run() {
       if (!src.includes(needle)) throw new Error('预览页缺深浅兜底：' + needle);
     }
     // 判据必须与主应用桥接脚本同口径，否则同一张图在卡片/新窗口里深浅会不一致
-    const render = read('src/static/js/render.js');
+    const render = readJs('src/static/js/render.js');
     for (const needle of ['typeof window.toggleTheme==="function"', 'if(!has&&st)has=true', '🌙|☀️|深色|浅色|暗色|亮色|dark|light']) {
       if (!render.includes(needle)) throw new Error('主应用桥判据变了，预览页需同步：' + needle);
       if (!src.includes(needle)) throw new Error('预览页桥判据与主应用不一致：' + needle);
     }
     // 滤镜规则本身来自主应用样式（预览页也加载 styles-panels）
-    if (!/html\[data-theme="dark"\] \.viz-iframe\.viz-theme-filtered/.test(read('src/static/css/styles-panels.css'))) {
+    if (!/html\[data-theme="dark"\] \.viz-iframe\.viz-theme-filtered/.test(readCss('src/static/css/styles-panels.css'))) {
       throw new Error('styles-panels 的 viz-theme-filtered 规则不见了');
     }
     return true;
@@ -146,7 +146,7 @@ export function run() {
   check('viz-preview 主题：沙箱不放松，主应用主题桥不受影响', () => {
     const html = read('src/static/viz-preview.html');
     if (!html.includes('sandbox="allow-scripts"')) throw new Error('预览页 iframe 沙箱被放宽');
-    const render = read('src/static/js/render.js');
+    const render = readJs('src/static/js/render.js');
     if (render.includes('phymathia-viz-theme')) throw new Error('主应用主题桥不应接入预览页上报');
     return true;
   });

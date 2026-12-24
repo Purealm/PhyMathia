@@ -1,0 +1,1640 @@
+/* ===== 30. 节点版本历史导航（2026-10-15 T339） =====
+   ‹ 2/5 › ＋删版，挂在 .graph-node-actions 行内、循环箭头之前。观感对齐 .graph-icon-btn
+   （同 --btn-bg/--border 底、26px 高），内部箭头钮更小（18px 宽），计数用 11px 小字。
+   删版钮 hover 才泛红——它是破坏性动作，但默认态要安静。忙态下整段不渲染（render 层）。 */
+.graph-version-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 26px;
+  margin-right: 2px;
+  padding: 0 3px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+}
+
+.graph-version-nav .graph-version-btn {
+  width: 18px !important;
+  height: 20px !important;
+  /* padding/尺寸必须 !important：.graph-node-actions button（456 行段）的
+     6px 12px !important 会把 border-box 内容区挤空，svg 缩成 0 宽（真机实锤） */
+  padding: 0 !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  border: none !important;
+  background: transparent !important;
+  border-radius: var(--r-sm);
+  color: var(--text-secondary) !important;
+  cursor: pointer;
+  font-size: 12px !important;
+}
+
+.graph-version-nav .graph-version-btn svg {
+  width: 12px !important;
+  height: 12px !important;
+  flex-shrink: 0;
+}
+
+.graph-version-nav .graph-version-btn:hover:not(:disabled) {
+  color: var(--text-primary) !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.graph-version-nav .graph-version-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.graph-version-nav .graph-version-count {
+  min-width: 26px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.graph-version-nav .graph-version-del {
+  margin-left: 1px;
+}
+
+.graph-version-nav .graph-version-del:hover:not(:disabled) {
+  color: #ff6b6b !important;
+  background: rgba(255, 107, 107, 0.1) !important;
+}
+
+.graph-node-edit-toggle {
+  margin-left: 2px !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: var(--r-sm) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+}
+
+.graph-node-edit-toggle:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+/* 人工家族（我的回答 / 我的理解 / 我的总结）：同一张「纸」。
+   改前是三套皮——我的回答借 AI 回答的绿玻璃（等于把学生写的东西说成 AI 产出）、
+   我的总结是橙色渐变大盒、我的理解是笔记本卡，「人写的」这条线在画布上没有统一语言。
+   现在三者共用：属性色书脊 + 极淡横格纹 + 顶部光斑 + 无外发光（外发光是 AI 那一侧的语言）。
+   我的理解仍是窄卡（见下方 260–340 规），其余两种按内容宽。 */
+.graph-node.graph-attr-manual,
+.graph-node.graph-node-human-note,
+.graph-node.graph-node-note {
+  /* 家族自己的悬停色。全局悬停规则（`.graph-override.css` 9 段里
+     `[data-theme] .graph-node:hover`）读的是下面这两个变量，而「我的回答」的 kind 是 answer，
+     不补这一组就会继承 `.graph-node-answer` 的翠绿——静止态被本段压住看不出来，一悬停就变绿。
+     「我的理解」同理吃到 :root 的白色描边 + 蓝色光晕。形状与其它家族（.graph-node-user 等）一致。 */
+  --graph-bubble-border: var(--node-attr, var(--ink-human));
+  --graph-bubble-glow: color-mix(in srgb, var(--node-attr, var(--ink-human)) 32%, transparent);
+  border: 1px solid color-mix(in srgb, var(--node-attr, var(--ink-human)) 36%, transparent) !important;
+  border-left: 5px solid var(--node-attr, var(--ink-human)) !important;
+  border-radius: var(--r-xl) !important;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--node-attr, var(--ink-human)) 13%, transparent), transparent 64%),
+    repeating-linear-gradient(180deg, transparent 0 26px, color-mix(in srgb, var(--node-attr, var(--ink-human)) 15%, transparent) 26px 27px),
+    var(--node-glass-base) !important;
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+
+/* 我的理解的窄卡比例。通用 .graph-node 的 min/max-width 带 !important，
+   这里必须同样 !important 且多压一层选择器才生效——旧版 max-width: 340 就是这么被吃掉的
+   （实测渲染 720 宽，横格纹与书脊都糊成了一条线）。 */
+.graph-node.graph-node-human-note {
+  min-width: 260px !important;
+  max-width: 340px !important;
+  opacity: 1;
+  padding-left: 22px !important;
+}
+
+/* 窄卡的头排要让得下「属性 + 人工 + 最小化 + 编辑 + 删除」，否则会折成两行、标题被挤下去。
+   端口列在 260–340 的卡里最占地方（默认可到 116 宽），窄卡里收到 64。
+   按钮保持 26px 见方（与其它节点同档），只收端口与间距。 */
+.graph-node.graph-node-human-note .graph-node-header {
+  gap: 6px !important;
+}
+
+.graph-node.graph-node-human-note .graph-port-col {
+  max-width: 64px !important;
+}
+
+/* 头部动作键包成一组，右对齐；折行时整组一起下去 */
+.graph-node-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+[data-theme="light"] .graph-node.graph-attr-manual,
+[data-theme="light"] .graph-node.graph-node-human-note,
+[data-theme="light"] .graph-node.graph-node-note {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--node-attr, var(--ink-human)) 12%, transparent), transparent 66%),
+    repeating-linear-gradient(180deg, transparent 0 26px, color-mix(in srgb, var(--node-attr, var(--ink-human)) 13%, transparent) 26px 27px),
+    var(--node-glass-base) !important;
+  box-shadow:
+    0 14px 36px rgba(120, 100, 70, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6) !important;
+}
+
+/* 人工家族的角标走属性色（旧版是 accent 蓝/棕，把「人工」标成了系统色） */
+.graph-node.graph-attr-manual .graph-node-badge,
+.graph-node.graph-node-human-note .graph-node-badge,
+.graph-node.graph-node-note .graph-node-badge {
+  background: color-mix(in srgb, var(--node-attr) 82%, transparent) !important;
+}
+
+.graph-node-human-note .graph-node-attribute {
+  color: var(--ink-note) !important;
+  border-color: var(--ink-note) !important;
+}
+
+.graph-human-note-formula {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: rgba(100, 116, 139, 0.12);
+  color: var(--text-primary);
+  font-family: 'KaTeX_Math', Cambria Math, serif;
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.graph-network-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-graph-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--harness-overlay-bg);
+  backdrop-filter: blur(3px);
+}
+
+/* 双击节点/连线打开的节点面板：走 aurora-glass（玻璃语言），并保持内容可读——
+   背景交给 .aurora-glass，这里绝不能再写 background 简写（会连 background-image 一起重置，
+   极光层被整块盖掉，这个坑在进度胶囊上踩过一次）。
+   磨砂同样交给 .aurora-glass--dialog：这条规则早先自己写了 backdrop-filter: blur(20px)，
+   同特异性下会盖掉档位里的 16px，而且**配方那三个弹窗没挂 aurora-glass 时它是唯一的效果**——
+   底色为零 + 只有 backdrop-filter = 纯透明玻璃（2026-09-30 用户实机指认）。
+   backdrop-filter 本身不产生任何背景色，缺底色时它只会把背后的画布原样透过来。 */
+.graph-network-modal {
+  width: min(540px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  border-radius: var(--r-xl);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  color: var(--text-primary);
+  padding: 20px 22px 18px;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.46),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="light"] .graph-network-modal {
+  box-shadow:
+    0 24px 60px rgba(120, 100, 70, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.graph-network-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+
+.graph-network-modal-head button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.graph-network-modal label {
+  display: block;
+  margin: 12px 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+.graph-network-modal input,
+.graph-network-modal textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  outline: none;
+}
+
+.graph-network-modal textarea {
+  resize: vertical;
+}
+
+.graph-network-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.graph-network-modal-actions button {
+  padding: 8px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: var(--fs-md);
+}
+
+.graph-network-modal-actions .graph-network-modal-save {
+  background: #10b981;
+  border-color: #10b981;
+  color: #042f2e;
+}
+
+/* ---------- 总结类节点的笔记本编辑模式（2026-10-10 ①）---------- */
+/* 全屏左右分栏：左上游参考（details 逐路折叠）、右书写区（标题＋正文）。
+   载体＞1200×700 属大面积 chrome → 按玻璃手册三档口径挂 aurora-glass--panel
+   （底色更实、色斑更弱、模糊更浅，长阅读不压可读性）；本体规则**绝不写
+   background/box-shadow**——底色/色斑/磨砂/阴影全由玻璃类给，写了就是盖极光层。
+   遮罩与 .graph-network-modal-overlay 同款：blur(3px) 不抢玻璃自己的模糊。 */
+.graph-notebook-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-graph-modal);
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: clamp(12px, 3vh, 28px) clamp(12px, 4vw, 56px);
+  background: var(--harness-overlay-bg);
+  backdrop-filter: blur(3px);
+  /* body 默认色是黑（应用各组件各自上色），参考正文是原生 markdown 元素不挂组件类——
+     浮层子树必须自带文字色，否则深色下整片黑字不可读（用户实测报过「文字是黑色的」） */
+  color: var(--text-primary);
+}
+
+.graph-notebook {
+  display: flex;
+  flex-direction: column;
+  width: min(1240px, 100%);
+  min-height: 0;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+}
+
+.graph-notebook-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  font-size: 15px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.graph-notebook-head button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.graph-notebook-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 上游参考列：可滚动，条目用原生 details 折叠（零 JS） */
+.graph-notebook-src-col {
+  flex: 1 1 46%;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  border-right: 1px solid var(--border);
+}
+
+.graph-notebook-col-title {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  margin-bottom: 8px;
+}
+
+/* 上游参考条目：浮起面。用 --text-primary 混色而不是实底/实色 accent——
+   深色主题 text-primary 近白→7% 白纱从深玻璃上浮起，浅色近黑→深纱内凹，
+   一条规则双主题自动反向（此前 5% accent 洗涤在深色下≈纯黑看不见，用户实测报过） */
+.graph-notebook-src {
+  border: 1px solid color-mix(in srgb, var(--text-primary) 14%, transparent);
+  border-radius: var(--r-md);
+  margin-bottom: 8px;
+  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
+}
+
+.graph-notebook-src summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.graph-notebook-src summary::-webkit-details-marker {
+  display: none;
+}
+
+.graph-notebook-src summary::before {
+  content: '▸';
+  color: var(--text-secondary);
+  transition: transform 0.15s ease;
+}
+
+.graph-notebook-src[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.graph-notebook-src-body {
+  padding: 2px 12px 10px;
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  overflow-x: auto;
+}
+
+/* 参考正文里的 markdown 元素：全局规则不会伸进这个浮层，链接/行内代码显式上色 */
+.graph-notebook-src-body a {
+  color: var(--accent);
+}
+
+.graph-notebook-src-body code,
+.graph-notebook-src-body pre {
+  color: var(--text-primary);
+}
+
+/* 书写框占位符：默认黑在深色玻璃上不可读 */
+.graph-notebook-edit-col input::placeholder,
+.graph-notebook-edit-col textarea::placeholder {
+  color: color-mix(in srgb, var(--text-primary) 45%, transparent);
+}
+
+.graph-notebook-empty {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  padding: 16px 6px;
+}
+
+/* 书写列：标题＋大书写区，保存条贴底 */
+.graph-notebook-edit-col {
+  flex: 1 1 54%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 18px 16px;
+}
+
+.graph-notebook-edit-col label {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  margin: 0 0 6px;
+}
+
+/* 书写列的标题/正文：同参考条目一样走 --text-primary 亮纱面（深色浮起/浅色内凹），
+   不用 --input-bg 实底——实底在深色玻璃上是黑块，用户实测报过「看不清楚」。
+   书写面比参考面亮一档（10%），聚焦时换 accent 描边给反馈。 */
+.graph-notebook-edit-col input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  margin-bottom: 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  outline: none;
+}
+
+.graph-notebook-edit-col input:focus,
+.graph-notebook-edit-col textarea:focus {
+  border-color: var(--accent);
+}
+
+.graph-notebook-edit-col textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 180px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-primary);
+  font-size: var(--fs-md);
+  font-family: inherit;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+}
+
+.graph-notebook-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  flex: 0 0 auto;
+}
+
+.graph-notebook-actions button {
+  padding: 8px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: var(--fs-md);
+}
+
+.graph-notebook-actions .graph-notebook-save {
+  background: #10b981;
+  border-color: #10b981;
+  color: #042f2e;
+}
+
+/* 窄屏纵排：参考列限高保书写区可见 */
+@media (max-width: 860px) {
+  .graph-notebook-body {
+    flex-direction: column;
+  }
+  .graph-notebook-src-col {
+    flex: 0 0 auto;
+    max-height: 38%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+/* ---------- 节点全屏阅读层（2026-10-10 ⑦；2026-10-14 观感重制）---------- */
+/* 与笔记本同配方：大面积 chrome → aurora-glass--panel 档（本体禁写 background/box-shadow，
+   极光层全归玻璃类）。浮层必须自带文字色 color: var(--text-primary)——
+   body 默认色是黑，正文是不挂组件类的原生 markdown 元素，漏了这行深色下整片黑字
+   （笔记本浮层用户实测报过三次「文字是黑色的」；冒烟静态契约钉死本块 color 行）。
+   2026-10-14 重制三件（用户报「全屏背景丑」）：①遮罩平铺压暗改中心聚光径向纱——
+   平铺死灰把整屏糊成雾板；②面板通高贴边 stretch 改居中画幅，内容矮时收成内容高；
+   ③--panel 档色斑在近千像素宽面板上几乎不可见＝观感死黑平板，按 situational 口径
+   在本层加浓 --aurora-*（浅色只许暖调琥珀/蜜桃/暖陶土，红线同 styles.css 浅色极光）。 */
+/* ===== 节点全屏阅读层（2026-11-15 观感重构：与新窗口阅读页同一副排版骨架）=====
+   遮蔽层＝中心聚光纱＋轻磨砂；浮层宽 1000、正文 760 阅读栏、字号 --fs-xl/行高 1.86；
+   h2 左短棒、引用块/代码块/表格圆角走 --r-*、长公式横向滚动。头部带字数时长与进度细条
+   （进度条由 openNodeFullscreen 绑 .graph-node-fs-body 的 scroll 更新）。 */
+.graph-node-fs-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-graph-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(18px, 4.5vh, 44px) clamp(12px, 4vw, 52px);
+  background:
+    radial-gradient(120% 120% at 50% 40%, rgba(2, 8, 23, 0.26) 0%, rgba(2, 8, 23, 0.68) 100%),
+    var(--harness-overlay-bg);
+  -webkit-backdrop-filter: blur(4px) saturate(112%);
+  backdrop-filter: blur(4px) saturate(112%);
+  color: var(--text-primary);
+  animation: graph-fs-fade 0.18s ease-out;
+}
+
+html[data-theme="light"] .graph-node-fs-overlay,
+[data-theme="light"] .graph-node-fs-overlay {
+  background:
+    radial-gradient(120% 120% at 50% 40%, rgba(96, 78, 48, 0.04) 0%, rgba(96, 78, 48, 0.18) 100%),
+    var(--harness-overlay-bg);
+}
+
+.graph-node-fs {
+  --aurora-1: rgba(14, 116, 233, 0.22);
+  --aurora-2: rgba(109, 40, 217, 0.18);
+  --aurora-3: rgba(15, 118, 110, 0.20);
+  display: flex;
+  flex-direction: column;
+  width: min(1000px, 100%);
+  max-height: 100%;
+  min-height: 0;
+  border-radius: var(--r-xl);
+  overflow: hidden;
+  box-shadow: 0 32px 80px -34px rgba(2, 6, 23, 0.66);
+  animation: graph-fs-sheet 0.26s cubic-bezier(0.22, 0.8, 0.36, 1);
+}
+
+html[data-theme="light"] .graph-node-fs,
+[data-theme="light"] .graph-node-fs {
+  --aurora-1: rgba(251, 191, 36, 0.13);
+  --aurora-2: rgba(249, 168, 132, 0.10);
+  --aurora-3: rgba(214, 148, 96, 0.08);
+  box-shadow: 0 28px 64px -32px rgba(96, 78, 48, 0.34);
+}
+
+@keyframes graph-fs-fade {
+  from { opacity: 0; }
+}
+
+@keyframes graph-fs-sheet {
+  from { opacity: 0; transform: translateY(16px) scale(0.985); }
+}
+
+@keyframes graph-fs-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+.graph-node-fs-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 14px 14px 22px;
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.graph-node-fs-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 标题前 accent 短棒：给纯灰头一个主题色锚点（通灰头是「死板」观感的另一半来源） */
+.graph-node-fs-title::before {
+  content: '';
+  display: inline-block;
+  width: 4px;
+  height: 15px;
+  border-radius: var(--r-pill);
+  margin-right: 10px;
+  vertical-align: -2px;
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 35%, transparent));
+}
+
+/* 字数／预计时长：与新窗口阅读页同口径（≥240 字才挂，空串时 display:none） */
+.graph-node-fs-meta {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.graph-node-fs-meta:empty {
+  display: none;
+}
+
+/* 阅读进度：贴在头部下沿的一条 2px 渐变细条（transform 驱动，不触发布局） */
+.graph-node-fs-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.graph-node-fs-progress > span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 30%, transparent));
+  transition: transform 0.12s linear;
+}
+
+.graph-node-fs-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.graph-node-fs-head-actions button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 5px;
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.graph-node-fs-head-actions button:hover {
+  color: var(--accent);
+  background: var(--btn-hover-bg);
+}
+
+.graph-node-fs-head-actions button svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+/* 编辑态保存/取消：方形图标钮（2026-12-09 用户拍板），不继承图标钮的 20px 大字 */
+.graph-node-fs-head-actions .graph-node-fs-edit-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+}
+
+.graph-node-fs-edit-btn .graph-node-fs-edit-ico {
+  display: inline-flex;
+}
+
+.graph-node-fs-edit-btn .graph-node-fs-edit-ico svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.graph-node-fs-edit-btn.is-busy .graph-node-fs-edit-ico {
+  display: none;
+}
+
+.graph-node-fs-edit-btn.is-busy::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: nfs-edit-spin 0.7s linear infinite;
+}
+
+.graph-node-fs-edit-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@keyframes nfs-edit-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 正文列：可滚动。内表面走 --text-primary 混色亮纱规则的同款口径（不做实底面板） */
+.graph-node-fs-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 34px 30px 42px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.graph-node-fs-body::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.graph-node-fs-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.graph-node-fs-body::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--r-pill);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+
+.graph-node-fs-content {
+  max-width: 760px;
+  margin: 0 auto;
+  /* 全屏阅读层跟随画布字号档：放大字号的人多半就是为了读长文，全屏里打回原尺寸很割裂 */
+  font-size: calc(var(--fs-xl) * var(--graph-text-scale, 1));
+  line-height: 1.86;
+  letter-spacing: 0.008em;
+  color: var(--text-primary);
+  animation: graph-fs-rise 0.4s cubic-bezier(0.22, 0.8, 0.36, 1) both;
+}
+
+.graph-node-fs-content h1,
+.graph-node-fs-content h2,
+.graph-node-fs-content h3,
+.graph-node-fs-content h4,
+.graph-node-fs-content h5,
+.graph-node-fs-content h6 {
+  color: var(--text-primary);
+  font-weight: 650;
+  line-height: 1.38;
+  letter-spacing: -0.008em;
+  margin: 1.75em 0 0.6em;
+}
+
+.graph-node-fs-content h1 {
+  font-size: 1.5em;
+  margin-top: 1.4em;
+}
+
+.graph-node-fs-content h2 {
+  font-size: 1.22em;
+  position: relative;
+  padding-left: 0.62em;
+}
+
+/* h2 左侧 accent 短棒：与新窗口阅读页同一配方，密集小标题才有节奏 */
+.graph-node-fs-content h2::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.18em;
+  bottom: 0.18em;
+  width: 3px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 18%, transparent));
+}
+
+.graph-node-fs-content h3 {
+  font-size: 1.08em;
+}
+
+.graph-node-fs-content h1:first-child,
+.graph-node-fs-content h2:first-child {
+  margin-top: 0;
+}
+
+.graph-node-fs-content p {
+  margin: 0.82em 0;
+}
+
+/* 首段导语：略大一号＋提亮，长回答先给一个落脚点 */
+.graph-node-fs-content > p:first-of-type {
+  font-size: 1.04em;
+  line-height: 1.8;
+}
+
+.graph-node-fs-content strong,
+.graph-node-fs-content b {
+  font-weight: 650;
+}
+
+/* 浮层内 markdown 元素全局规则不伸进来：链接/行内代码显式上色（同笔记本参考正文） */
+.graph-node-fs-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.graph-node-fs-content a:hover {
+  text-decoration-thickness: 2px;
+  text-decoration-color: currentColor;
+}
+
+.graph-node-fs-content ul,
+.graph-node-fs-content ol {
+  margin: 0.7em 0;
+  padding-left: 1.3em;
+}
+
+.graph-node-fs-content li {
+  margin: 0.3em 0;
+}
+
+.graph-node-fs-content li::marker {
+  color: var(--accent);
+}
+
+.graph-node-fs-content blockquote {
+  margin: 1em 0;
+  padding: 10px 16px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  border-radius: 0 var(--r-lg) var(--r-lg) 0;
+  background: var(--btn-bg);
+  color: var(--text-secondary);
+}
+
+.graph-node-fs-content blockquote p {
+  margin: 0.3em 0;
+}
+
+.graph-node-fs-content code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 0.88em;
+  padding: 0.1em 0.36em;
+  border-radius: var(--r-xs);
+  background: var(--btn-bg);
+  color: var(--text-primary);
+}
+
+.graph-node-fs-content pre {
+  margin: 1em 0;
+  padding: 13px 15px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--btn-bg);
+  font-size: 0.86em;
+  line-height: 1.7;
+}
+
+.graph-node-fs-content pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+  color: var(--text-primary);
+}
+
+.graph-node-fs-content table {
+  display: block;
+  width: 100%;
+  margin: 1.05em 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.94em;
+}
+
+.graph-node-fs-content thead th {
+  background: var(--btn-bg);
+  font-weight: 600;
+}
+
+.graph-node-fs-content th,
+.graph-node-fs-content td {
+  padding: 8px 14px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.graph-node-fs-content tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.graph-node-fs-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--r-md);
+}
+
+.graph-node-fs-content hr {
+  margin: 1.9em 0;
+  border: 0;
+  height: 1px;
+  background: var(--border);
+}
+
+.graph-node-fs-content svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* KaTeX 用 <svg> 画根号/分式线等（.katex svg 默认 height:inherit + width:100%）：
+   上面这条通用 svg 兜底把 height 改成 auto，会让 KaTeX 的根号勾高度塌陷，
+   只剩被开方数（\sqrt{3} 渲染成 3，2026-11-18 本页全屏实锤）。
+   恢复 KaTeX 自身口径，只作用于本层，不影响 mermaid 等图表。 */
+.graph-node-fs-content .katex svg {
+  max-width: none;
+  height: inherit;
+}
+
+/* 长公式自身横向滚动：别把整段版面撑歪（同新窗口阅读页） */
+.graph-node-fs-content .katex-display {
+  margin: 1.1em 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+@media (max-width: 720px) {
+  .graph-node-fs-overlay {
+    padding: 0;
+  }
+
+  .graph-node-fs {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 0;
+  }
+
+  .graph-node-fs-head {
+    padding: 12px 10px 12px 16px;
+  }
+
+  .graph-node-fs-meta {
+    display: none;
+  }
+
+  .graph-node-fs-body {
+    padding: 22px 18px 30px;
+  }
+}
+
+/* 头部全屏钮：与编辑/删除钮同规格（26px 方钮＋描边），纯图标无文字 */
+.graph-node-fs-toggle {
+  margin-left: 2px !important;
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: var(--r-sm) !important;
+  border: 1px solid var(--border) !important;
+  background: var(--btn-bg) !important;
+  color: var(--text-secondary) !important;
+  cursor: pointer !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.graph-node-fs-toggle svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.graph-node-fs-toggle:hover {
+  color: var(--accent) !important;
+  border-color: var(--accent) !important;
+}
+
+/* 新窗口取材用离屏渲染容器：visibility 保留布局（mermaid/katex 需要真实排版），
+   位置抛出视口外 */
+.graph-node-fs-offscreen {
+  position: fixed;
+  left: -99999px;
+  top: 0;
+  width: min(880px, 90vw);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* ---------- 节点全屏划词快捷工具（2026-10-25）---------- */
+/* 浮条挂在 .graph-node-fs-overlay 上（fixed 定位，不进正文排版、不遮刚读的一行）。
+   玻璃底/描边/阴影全归 aurora-glass--compact（胶囊档），这里只管布局与字色；
+   新窗口预览页里的同款浮条样式由内嵌脚本自带（深色定版），两处视觉同源。 */
+.node-fs-bar {
+  position: fixed;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  max-width: calc(100vw - 16px);
+}
+
+.node-fs-bar--expanded {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-2);
+  border-radius: var(--r-md);
+  padding: var(--sp-2);
+  min-width: min(420px, calc(100vw - 24px));
+}
+
+.node-fs-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.node-fs-btn:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+
+.node-fs-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* 图标钮收紧成方形（2026-12-09 用户拍板：命令按钮全图标化） */
+.node-fs-btn--icon {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* 主色只给「追问」 */
+.node-fs-btn--primary {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+
+.node-fs-btn--primary:hover {
+  color: var(--on-accent);
+  background: var(--accent);
+  filter: brightness(1.1);
+}
+
+/* 加粗钮的字形（2026-11-17 用户拍板，T507 并回）：按钮不写中文，就是一枚粗衬线 B——所见即
+   「加粗」本身；语义走 aria-label/title。按钮里只放这枚 B，不再叠图标或文字标签。 */
+.node-fs-btn-b {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* 追问输入行：引文 chip 可删（×），输入框留空用默认问句 */
+.node-fs-quote-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.node-fs-quote-chip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  border-radius: var(--r-pill);
+  padding: 3px 10px;
+}
+
+.node-fs-quote-del {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.node-fs-quote-del:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 18%, transparent);
+}
+
+.node-fs-input-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.node-fs-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  color: var(--text-primary);
+  font-size: 13px;
+  padding: 0 10px;
+  outline: none;
+}
+
+.node-fs-input:focus {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.node-fs-trunc {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* 追问输入行的「回答方式」（2026-11-17）：与画布追问卡同一套三档（auto/问题分析/
+   直接回答），单占一行——胶囊不跟输入框抢宽度，窄屏自然换行。选中态用 accent，
+   与画布追问卡 is-current 同语义；预览页同款胶囊色值走 --cp-*，不用这份。 */
+.node-fs-route {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: var(--sp-1);
+}
+
+.node-fs-route-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-right: 2px;
+}
+
+.node-fs-route-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.node-fs-route-btn:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+
+.node-fs-route-btn.is-current {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  font-weight: 700;
+}
+
+.node-fs-route-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+
+/* 命令按钮已全部图标化，旧的「窄屏藏文字、显示 data-icon」兜底随 2026-12-09 改动删除 */
+
+/* ---------- 渲染态直接编辑（2026-11-18，node-fs-edit.js）---------- */
+/* 全屏正文 contenteditable 会话：虚线框＋微弱底色标出「现在是编辑面」，原子块
+   （公式/图/代码）hover 描边提示「整块」——与加粗的拒绝口径同一套视觉语言 */
+.graph-node-fs-content[data-editing="1"] {
+  padding: 14px 18px;
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  caret-color: var(--accent);
+  cursor: text;
+  outline: none;
+}
+
+/* 原子块进不去编辑：hover 打虚线提示这是整块（删就整删，改内容走对应编辑器） */
+.graph-node-fs-content[data-editing="1"] .katex:hover,
+.graph-node-fs-content[data-editing="1"] .katex-display:hover,
+.graph-node-fs-content[data-editing="1"] pre:hover,
+.graph-node-fs-content[data-editing="1"] .mermaid-container:hover,
+.graph-node-fs-content[data-editing="1"] .viz-card:hover,
+.graph-node-fs-content[data-editing="1"] img:hover {
+  outline: 1.5px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+/* 编辑态一行 hint：只说这是什么＋一句怎么用（硬规则 9 口径），随正文列宽对齐 */
+.graph-node-fs-edit-hint {
+  max-width: 760px;
+  margin: 0 auto 10px;
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+/* ---------- 格式工具条（2026-11-25，node-fs-fmt.js，backlog 591①）---------- */
+/* 编辑态吸顶一行：加粗/斜体/删除线/行内代码/链接｜段落类型下拉＋引用｜插入分隔线/表格。
+   DOM 与行为在自包含 kit 里（新窗口预览页嵌同一份源码），类名 nfs-fmt-* 两处同名；
+   这里是全屏层的皮，预览页那份在 node-fs-toolbar.js 的内嵌样式串里（改观感两处同步）。
+   磨砂底由 .aurora-glass 提供（挂载时另加，与 .node-fs-bar 同一套玻璃语言） */
+.nfs-fmt {
+  position: sticky;
+  top: 6px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 760px;
+  margin: 0 auto 12px;
+  padding: 4px;
+  border-radius: var(--r-md);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.nfs-fmt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.nfs-fmt-b {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-ui, inherit);
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.nfs-fmt-b:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+
+.nfs-fmt-b:focus-visible,
+.nfs-fmt-block:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 按下态＝光标所在处已是这种格式（或已在引用里）：主色浅底 */
+.nfs-fmt-b[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* 三个字形钮沿用划词浮条的口径（T507 用户拍板）：不写中文，字形即含义 */
+.nfs-fmt-g {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 14px;
+}
+
+.nfs-fmt-bold { font-weight: 700; }
+.nfs-fmt-italic { font-style: italic; }
+.nfs-fmt-strike { text-decoration: line-through; }
+
+.nfs-fmt-mono {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.nfs-fmt-icon svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* 图标命令钮收成方形（B/I/S/</> 仍是字形钮，不在此列） */
+.nfs-fmt-b.nfs-fmt-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.nfs-fmt-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--border);
+}
+
+.nfs-fmt-block {
+  height: 28px;
+  max-width: 118px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.nfs-fmt-block:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+
+/* 链接地址输入行（点「链接」才展开；[hidden] 要显式压掉 flex） */
+.nfs-fmt-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nfs-fmt-link[hidden] {
+  display: none;
+}
+
+.nfs-fmt-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.nfs-fmt-url:focus {
+  border-color: var(--accent);
+}
+
+/* ---------- 公式编辑行（591②，2026-11-25）---------- */
+/* TeX 输入＋实时预览＋常用符号面板；预览页那份在 node-fs-toolbar.js 的内嵌样式串里
+   （改观感两处同步）。高亮类 nfs-fmt-texing 挂在正被编辑的那条公式上 */
+.nfs-fmt-tex {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nfs-fmt-tex[hidden] {
+  display: none;
+}
+
+.nfs-fmt-tex-in {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 58px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: var(--font-mono, ui-monospace, Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.nfs-fmt-tex-in:focus {
+  border-color: var(--accent);
+}
+
+.nfs-fmt-tex-pv {
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--text-secondary) 10%, transparent);
+  min-height: 22px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.nfs-fmt-tex-pv[hidden] {
+  display: none;
+}
+
+.nfs-fmt-tex-syms {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-height: 118px;
+  overflow-y: auto;
+}
+
+.nfs-fmt-tex-grp {
+  flex: none;
+  width: 100%;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  opacity: 0.75;
+  margin: 3px 0 1px 2px;
+}
+
+.nfs-fmt-tex-sym {
+  height: 24px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.nfs-fmt-tex-sym:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+}
+
+.nfs-fmt-tex-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nfs-fmt-tex-mode {
+  height: 26px;
+  max-width: 96px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.nfs-fmt-tex-note {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.75;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-node-fs-content .nfs-fmt-texing {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+/* ---------- 591③ 结构补全：表格行列行／代码语言行（预览页内嵌串同观感，改观感两处同步）---------- */
+.nfs-fmt-tbl,
+.nfs-fmt-lang {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.nfs-fmt-tbl[hidden],
+.nfs-fmt-lang[hidden] {
+  display: none;
+}
+
+.nfs-fmt-lang-lab {
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.75;
+  padding: 0 4px 0 2px;
+}
+
+.nfs-fmt-lang-in {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--panel-bg) 60%, transparent);
+  color: var(--text-primary);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.nfs-fmt-lang-in:focus {
+  border-color: var(--accent);
+}
+
+/* ---------- 591④ 小修余项：拒存指段闪烁＋关闭三选条 ---------- */
+/* 对不上的那块闪红框（_nodeFsEditFlashBad 打类，2.6s 后自摘） */
+.graph-node-fs-content .nfs-edit-badblock {
+  outline: 2px solid color-mix(in srgb, #e5484d 75%, transparent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+  animation: nfs-badblock-flash 0.9s ease-in-out 2;
+}
+
+@keyframes nfs-badblock-flash {
+  50% {
+    background: color-mix(in srgb, #e5484d 14%, transparent);
+  }
+}
+
+/* 三选条：改动未保存时关编辑给出路（保存并退出／放弃修改／继续编辑），
+   挂在全屏 body 里、吸顶工具条下方；预览页同款在 node-fs-toolbar.js 内嵌串 */
+.graph-node-fs-edit-confirm {
+  position: sticky;
+  top: 96px;
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-width: var(--measure, 748px);
+  margin: 10px auto 0;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--glass-border);
+  background: var(--panel-bg);
+  box-shadow: var(--shadow-l);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.graph-node-fs-edit-confirm-msg {
+  flex: none;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-right: 2px;
+}
+
+.graph-node-fs-edit-confirm button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.graph-node-fs-edit-confirm button:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--text-secondary) 24%, transparent);
+}
+
+/* ---------- 拖线吸附高亮（2026-10-10 ② 统一吸附）---------- */
+/* 拖线悬停在「松手即可连」的节点身上时打虚线描边；与选中态（实线）区分 */
+.graph-node.graph-link-drop-target {
+  outline: 2px dashed color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 3px;
+}
+
+/* T321 拖线类型对口点亮（2026-10-29）：拖拽端口带内容类型时，画布上同类型端口
+   的圆点亮一圈 accent 光环（graph-interact.js _applyLinkDragTypeHighlight 落类）。
+   纯视觉指引——类型绝不拦线（2026-10-10 连线自由化拍板），非对口端口照常可落。
+   光环用 accent 而非 --port-color：port-color 是节点身份色，点亮是「操作指引」
+   语义，两轴分开（同 T270 材质/颜色两轴的口径） */
+.graph-port.graph-port-type-match .graph-port-dot {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 38%, transparent) !important;
+}
+.graph-port.graph-port-type-match .graph-port-type {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent) !important;
+}
+
