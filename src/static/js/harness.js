@@ -230,11 +230,35 @@ let harnessLastAppliedReport = null;
   // 桌宠关面板后回到用户拖放的位置。
   let harnessPetDragBackup = null;
 
+  function _harnessRectsOverlap(a, b) {
+    return !!a && !!b
+      && a.left < b.right && a.right > b.left
+      && a.top < b.bottom && a.bottom > b.top;
+  }
+
+  function _harnessPetOverlapsPanel() {
+    const pet = harnessPet;
+    const panel = harnessPanel;
+    if (!pet || !panel || panel.hidden) return false;
+    if (typeof pet.getBoundingClientRect !== 'function'
+        || typeof panel.getBoundingClientRect !== 'function') return true;
+    const petRect = pet.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    // 量不到有效矩形（无布局沙箱等）时按重叠处理，保持 T51 让位兜底
+    if (!petRect || !panelRect
+        || !(petRect.right > petRect.left && petRect.bottom > petRect.top)
+        || !(panelRect.right > panelRect.left && panelRect.bottom > panelRect.top)) return true;
+    return _harnessRectsOverlap(petRect, panelRect);
+  }
+
   function _setHarnessPetYield(on) {
     const pet = harnessPet;
     if (!pet) return;
     if (on) {
-      if (!harnessPetDragBackup) {
+      // 2026-12-24：按需让位。只有桌宠当前确实压到面板才暂存/清掉内联定位；不重叠时
+      // 保留用户拖放的内联 left/top（仍挂 harness-open 做层级兜底），避免点到面板时
+      // 被 CSS 的 right/bottom 吸回右下角。
+      if (_harnessPetOverlapsPanel() && !harnessPetDragBackup) {
         harnessPetDragBackup = {
           left: pet.style.left || '', top: pet.style.top || '',
           right: pet.style.right || '', bottom: pet.style.bottom || '',
@@ -1383,5 +1407,6 @@ let harnessLastAppliedReport = null;
   window._harnessFallbackEnabled = _harnessFallbackEnabled;
   window._harnessMode = () => harnessMode;
   window.refreshHarnessScopeHint = _refreshHarnessScopeHint;
+  window._harnessRectsOverlap = _harnessRectsOverlap;
   window._harnessScopeHintText = _harnessScopeHintText;
   window.getGraphPetVisible = () => !!(harnessPet && harnessPet.style.display !== 'none');

@@ -147,11 +147,29 @@ check('Φ 下拉菜单（会话/模式）：磨砂材质归 aurora-glass＋hidde
   return true;
 });
 
-check('T51 桌宠让位正解：body.harness-open + 内联定位暂存归还', () => {
+check('T51 桌宠让位正解：按需重叠让位 + body.harness-open + 内联定位暂存归还', () => {
   const src = fs.readFileSync('src/static/js/harness.js', 'utf8');
   if (!src.includes("classList.add('harness-open')")) throw new Error('开面板未挂 harness-open');
   if (!src.includes("classList.remove('harness-open')")) throw new Error('关面板未摘 harness-open');
   if (!src.includes('harnessPetDragBackup')) throw new Error('被拖拽内联定位未暂存归还');
+  // 2026-12-24：只有桌宠确实压到面板才清内联定位；不重叠时保留用户拖放位置，不能无条件让位
+  if (!/_harnessPetOverlapsPanel\(\) && !harnessPetDragBackup/.test(src)) {
+    throw new Error('让位未按面板重叠判定：不挡面板时仍会清掉内联定位');
+  }
+  if (!/petRect\.right > petRect\.left[\s\S]{0,200}panelRect\.right > panelRect\.left/.test(src)) {
+    throw new Error('让位缺少矩形有效性校验（无布局时须保守按重叠处理）');
+  }
+  const overlap = sandbox.window._harnessRectsOverlap;
+  if (typeof overlap !== 'function') throw new Error('_harnessRectsOverlap 未暴露给冒烟');
+  if (!overlap({ left: 0, top: 0, right: 10, bottom: 10 }, { left: 9, top: 9, right: 20, bottom: 20 })) {
+    throw new Error('矩形重叠判定漏掉相交情形');
+  }
+  if (overlap({ left: 0, top: 0, right: 10, bottom: 10 }, { left: 10, top: 0, right: 20, bottom: 10 })) {
+    throw new Error('矩形贴边不应算重叠');
+  }
+  if (overlap({ left: 0, top: 0, right: 10, bottom: 10 }, { left: 20, top: 20, right: 30, bottom: 30 })) {
+    throw new Error('矩形分离误判为重叠');
+  }
   const css = fs.readFileSync('src/static/css/graph-override.css', 'utf8');
   if (!css.includes('body.harness-open .phi-pet-root')) throw new Error('CSS 未接 harness-open 选择器');
   if (!css.includes('body:has(> .graph-harness-window:not([hidden])) .phi-pet-root')) {
