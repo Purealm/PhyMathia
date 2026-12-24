@@ -6,6 +6,10 @@
 
 用例在各分域文件，入口 `frontend_smoke.mjs` 是薄壳、其调用序列＝全局执行顺序（并行改各自域文件不再互避）。
 
+## 拆分文件读取（2026-12-24 B1–B3）
+
+映射见 `docs/dev/canvas-modules.md`「2026-12-24 前端拆分 B1–B3」。用例读源码一律走 `_runner.mjs` 的 `readJs`（JS 族表自动拼接；CSS 用 `readCss` 展开 `@import` 入口），别直接 `readFileSync('src/static/js/graph-render.js')` 只拿半份；新增/改名拆件同步改 `_SPLIT_JS_GROUPS`。
+
 ## 串行边界段
 
 给 smoke 加的用例若共享 localStorage 键且会 await，放对应 `serial-*.mjs`（串行边界段）。
