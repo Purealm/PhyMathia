@@ -135,6 +135,7 @@ function phyGlyphMeta() {
 function phyGlyphTick(now) {
   if (!PHY_GLYPH_RUNNING.size) { PHY_GLYPH_LOOP_ID = 0; return; }
   PHY_GLYPH_LOOP_ID = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame(phyGlyphTick) : 0;
+  if (typeof document !== 'undefined' && document.hidden) return;
   if (now - PHY_GLYPH_LAST_TICK < PHY_GLYPH_FRAME_MS) return;
   PHY_GLYPH_LAST_TICK = now;
   Array.from(PHY_GLYPH_RUNNING).forEach(ctl => ctl._paint(now));
@@ -174,7 +175,7 @@ function phyParticleGlyphMount(container) {
     g.appendChild(c);
     circles[n] = c;
     // never＝任何 s 都不亮（非字形位且不是 n%3===0）：位置照算但不写 DOM，省掉约四成属性写入
-    parts[n] = { never: !mark && n % 3 !== 0, lastOp: -1 };
+    parts[n] = { never: !mark && n % 3 !== 0, lastOp: -1, lastCx: '', lastCy: '' };
   }
   svg.appendChild(g);
   container.appendChild(svg);
@@ -189,11 +190,15 @@ function phyParticleGlyphMount(container) {
       if (part.never) continue;
       const p = frame.pts[n];
       const c = circles[n];
-      c.setAttribute('cx', p[0].toFixed(2));
-      c.setAttribute('cy', p[1].toFixed(2));
-      // 透明度只在不变化时不写（球体态下大半粒子恒 0，写了也是白写）
+      // 透明度与坐标均做脏值跳过：透明粒子与 Φ 保持期（静止帧）不重复写 DOM
       const op = Math.round(p[2] * 100) / 100;
-      if (op !== part.lastOp) { c.setAttribute('opacity', op.toFixed(2)); part.lastOp = op; }
+      const opChanged = op !== part.lastOp;
+      if (opChanged) { c.setAttribute('opacity', op.toFixed(2)); part.lastOp = op; }
+      if (op === 0 && !opChanged) continue;
+      const cx = p[0].toFixed(2);
+      const cy = p[1].toFixed(2);
+      if (cx !== part.lastCx) { c.setAttribute('cx', cx); part.lastCx = cx; }
+      if (cy !== part.lastCy) { c.setAttribute('cy', cy); part.lastCy = cy; }
     }
   }
 
@@ -213,7 +218,7 @@ function phyParticleGlyphMount(container) {
         // 新一轮从球体相位起跑：每次「开始干活」都先看球转、再聚成字形
         t0 = phyGlyphNow();
         running = true;
-        for (let n = 0; n < PHY_GLYPH_COUNT; n++) parts[n].lastOp = -1;
+        for (let n = 0; n < PHY_GLYPH_COUNT; n++) { parts[n].lastOp = -1; parts[n].lastCx = ''; parts[n].lastCy = ''; }
         ctl._paint(t0);
       }
       PHY_GLYPH_RUNNING.add(ctl);

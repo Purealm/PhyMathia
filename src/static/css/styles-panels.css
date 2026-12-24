@@ -118,7 +118,7 @@
     }
     .kp-tab {
       flex: 1; padding: 8px 12px; border-radius: var(--r-sm); border: 1px solid transparent;
-      font-size: var(--fs-md); font-weight: 600; cursor: pointer; transition: all 0.2s;
+      font-size: var(--fs-md); font-weight: 600; cursor: pointer; transition: background-color 0.2s, color 0.2s, border-color 0.2s;
       background: transparent; color: var(--kp-filter-color);
     }
     .kp-tab.active {
@@ -193,7 +193,7 @@
     }
     .kp-search {
       flex: 1; min-width: 120px; padding: 6px 12px; border-radius: var(--r-pill);
-      border: none; font-size: var(--fs-sm); outline: none; transition: all 0.2s;
+      border: none; font-size: var(--fs-sm); outline: none; transition: background-color 0.2s, box-shadow 0.2s, color 0.2s;
       background: var(--kp-search-bg); color: var(--kp-search-color);
     }
     .kp-search::placeholder { color: var(--kp-search-placeholder); }
@@ -262,7 +262,7 @@
 
     /* Knowledge card */
     .kp-card {
-      border-radius: var(--r-lg); margin-bottom: 10px; cursor: pointer; transition: all 0.25s;
+      border-radius: var(--r-lg); margin-bottom: 10px; cursor: pointer; transition: background-color 0.25s, border-color 0.25s, box-shadow 0.25s;
       position: relative; overflow: hidden;
       background: var(--kp-card-bg); border: 1px solid var(--kp-card-border);
       box-shadow: var(--kp-card-shadow);
@@ -747,7 +747,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      transition: all 0.2s;
+      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
     }
     .sidebar-help-btn:hover {
       background: var(--btn-hover-bg);
@@ -930,7 +930,7 @@
       border-radius: 50%;
       background: var(--border);
       cursor: pointer;
-      transition: all 0.2s ease;
+      transition: width 0.2s ease, border-radius 0.2s ease, background-color 0.2s ease;
     }
     .example-guide-dot.active { width: 22px; border-radius: var(--r-sm); background: var(--accent); }
     .example-guide-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
@@ -1132,7 +1132,7 @@
       padding: 6px 16px;
       border-radius: var(--r-md);
       cursor: pointer;
-      transition: all 0.2s;
+      transition: background-color 0.2s, border-color 0.2s, color 0.2s;
     }
     .viz-fullscreen-close:hover {
       background: #ef4444;

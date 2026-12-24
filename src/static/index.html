@@ -60,10 +60,10 @@
     })();
   </script>
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="/dist/styles.min.css?v=3b862978">
-  <link rel="stylesheet" href="/dist/styles-panels.min.css?v=c6860aef">
-  <link rel="stylesheet" href="/dist/graph-override.min.css?v=6049d05b">
-  <link rel="stylesheet" href="/dist/viz-phi.min.css?v=e7d87978">
+  <link rel="stylesheet" href="/dist/styles.min.css?v=0d9c35a7">
+  <link rel="stylesheet" href="/dist/styles-panels.min.css?v=ffdfc0bd">
+  <link rel="stylesheet" href="/dist/graph-override.min.css?v=d724f147">
+  <link rel="stylesheet" href="/dist/viz-phi.min.css?v=b2a1434f">
   <link rel="stylesheet" href="/dist/phi-pet.min.css?v=c4954f8b">
   <script defer src="/vendor/katex/katex.min.js"></script>
   <script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
@@ -289,7 +289,7 @@
   <!-- phi-pet.js 必须先于 app.js：两个都是 defer，按文档顺序执行；harness.js 建主页面
        桌宠时运行时取 PhiPet.html()，晚加载会只剩空壳（2026-12-13 实踩）。 -->
   <script src="/phi/phi-pet.js?v=937a3bbb" defer></script>
-  <script src="/dist/app.js?v=b28f9020" defer></script>
+  <script src="/dist/app.js?v=c701bf8f" defer></script>
   <script>
     // app.js 改 defer 后本脚本先于它执行，而 APP_VERSION 是 config.js 的顶层
     // const——内联脚本无法加 defer，只能等 DOMContentLoaded：所有 defer 脚本

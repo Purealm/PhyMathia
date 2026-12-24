@@ -10,6 +10,7 @@ const near = (a, b, eps) => Math.abs(a - b) <= (eps || 1e-6);
 // 假的 SVG 文档工厂：记录每个被创建的元素与属性，供「建了几个 circle、写了什么值」断言。
 function fakeSvgDoc() {
   const created = [];
+  const writes = [];
   const make = (tag) => {
     const el = {
       tagName: tag,
@@ -17,7 +18,7 @@ function fakeSvgDoc() {
       children: [],
       parentNode: null,
       style: {},
-      setAttribute(k, v) { this.attrs[k] = String(v); },
+      setAttribute(k, v) { this.attrs[k] = String(v); writes.push(tag + ':' + k + '=' + String(v)); },
       getAttribute(k) { return this.attrs[k]; },
       appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
       removeChild(c) {
@@ -30,7 +31,21 @@ function fakeSvgDoc() {
     created.push(el);
     return el;
   };
-  return { make, created };
+  return { make, created, writes };
+}
+
+function fakeContainer() {
+  return {
+    _phyGlyph: null,
+    children: [],
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+    removeChild(c) {
+      const i = this.children.indexOf(c);
+      if (i >= 0) this.children.splice(i, 1);
+      c.parentNode = null;
+      return c;
+    },
+  };
 }
 
 export function run() {
@@ -241,5 +256,92 @@ export function run() {
       if (!chunk.includes(token)) throw new Error('打包块缺关键实现：' + token);
     }
     return true;
+  });
+
+  check('particle-glyph: 脏值跳过——同一帧重复 paintAt 零 DOM 写入，透明态回字形仍补写坐标', () => {
+    const doc = fakeSvgDoc();
+    const prevNS = sandbox.document.createElementNS;
+    const container = fakeContainer();
+    sandbox.document.createElementNS = (ns, tag) => doc.make(tag);
+    try {
+      const ctl = sandbox.phyParticleGlyphMount(container);
+      if (!ctl) throw new Error('mount 返回空');
+      // 字形保持帧：60 个字形位可见（1.00），非字形位保持透明
+      ctl.paintAt(6600, 0);
+      const afterGlyph = doc.writes.length;
+      if (afterGlyph <= 0) throw new Error('首帧应写入 DOM 属性');
+      // 同 t 同自转时钟再画一次：opacity/cx/cy 全未变 → 零写入
+      ctl.paintAt(6600, 0);
+      const repeatGlyph = doc.writes.length - afterGlyph;
+      if (repeatGlyph !== 0) {
+        throw new Error('同一字形保持帧重复绘制应零写入，实际写入 ' + repeatGlyph + ' 次');
+      }
+      // 球体帧：字形成员此刻透明（opacity=0），重复同一帧也不得重写 cx/cy
+      ctl.paintAt(2000, 0);
+      const afterSphere = doc.writes.length;
+      ctl.paintAt(2000, 0);
+      const repeatSphere = doc.writes.length - afterSphere;
+      if (repeatSphere !== 0) {
+        throw new Error('同一球体帧重复绘制应零写入（透明粒子不写 cx/cy），实际写入 ' + repeatSphere + ' 次');
+      }
+      // 从透明态回到字形帧：opacity 与坐标都必须重新写对，不能因跳过逻辑残留旧位置
+      ctl.paintAt(6600, 0);
+      if (doc.writes.length <= afterSphere) throw new Error('透明→可见切换应写入变化属性');
+      const circles = ctl.el.children[0].children;
+      const meta = sandbox.phyGlyphMeta();
+      let marked = 0;
+      for (let n = 0; n < meta.count; n++) {
+        const m = meta.markIndexOf(n);
+        const c = circles[n];
+        if (!m) {
+          if (Number(c.attrs.opacity) !== 0) throw new Error('非字形位第 ' + n + ' 个粒子应为透明，实为 ' + c.attrs.opacity);
+          continue;
+        }
+        marked++;
+        if (c.attrs.opacity !== '1.00') throw new Error('字形位第 ' + n + ' 个粒子应为 1.00，实为 ' + c.attrs.opacity);
+        if (c.attrs.cx !== m[0].toFixed(2) || c.attrs.cy !== m[1].toFixed(2)) {
+          throw new Error('字形位第 ' + n + ' 个粒子坐标未补写：(' + c.attrs.cx + ',' + c.attrs.cy + ')');
+        }
+      }
+      if (marked !== 60) throw new Error('字形位应为 60 个，实为 ' + marked);
+      ctl.destroy();
+      return true;
+    } finally {
+      sandbox.document.createElementNS = prevNS;
+    }
+  });
+
+  check('particle-glyph: document.hidden 时暂停帧推进（不写 DOM、不推进节流时钟），恢复可见立即补绘', () => {
+    const doc = fakeSvgDoc();
+    const prevNS = sandbox.document.createElementNS;
+    const container = fakeContainer();
+    sandbox.document.createElementNS = (ns, tag) => doc.make(tag);
+    sandbox.document.hidden = false;
+    let ctl;
+    try {
+      ctl = sandbox.phyParticleGlyphMount(container);
+      if (!ctl) throw new Error('mount 返回空');
+      ctl.start();                                  // 进 RUNNING：t0 起跑并写入首帧
+      const w0 = doc.writes.length;
+      sandbox.phyGlyphTick(100000);                 // 可见 → 正常绘制
+      const w1 = doc.writes.length;
+      if (w1 <= w0) throw new Error('可见时 tick 应推进绘制并写 DOM');
+      sandbox.document.hidden = true;
+      sandbox.phyGlyphTick(200000);                 // 隐藏 → 早退，不写 DOM
+      if (doc.writes.length !== w1) {
+        throw new Error('document.hidden 时 tick 不应写 DOM（新增 ' + (doc.writes.length - w1) + ' 次）');
+      }
+      // 若隐藏分支错误地把 PHY_GLYPH_LAST_TICK 推到 200000，下面 200010 会被 22ms 节流挡掉
+      sandbox.document.hidden = false;
+      sandbox.phyGlyphTick(200010);
+      if (doc.writes.length <= w1) {
+        throw new Error('恢复可见后应立即补绘（隐藏分支不得推进节流时钟，100000→200010 已越过 22ms）');
+      }
+      return true;
+    } finally {
+      if (ctl) ctl.destroy();
+      sandbox.document.createElementNS = prevNS;
+      delete sandbox.document.hidden;               // 清掉临时桩位（loose 代理下恢复「未读固化」）
+    }
   });
 }

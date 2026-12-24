@@ -781,7 +781,6 @@ body:has(.settings-overlay.show) .viz-phi-assist {
     0 0 0 1.5px #38bdf8,
     0 0 0 9999px rgba(2, 6, 23, 0.56);
   cursor: inherit;
-  will-change: left, top, width, height;
 }
 .viz-shot-selection[hidden] { display: none; }
 .viz-shot-selection.selecting { cursor: crosshair; }

@@ -5441,6 +5441,9 @@ html[data-theme="dark"] .graph-edge.graph-diff-add path {
   0%, 100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
   50% { box-shadow: 0 0 0 10px rgba(52, 211, 153, 0.28); }
 }
+@media (prefers-reduced-motion: reduce) {
+  .graph-node.graph-diff-flash { animation: none; }
+}
 .graph-diff-badge {
   position: absolute;
   top: -10px;
@@ -6530,7 +6533,7 @@ html[data-theme="dark"] .graph-node strong{
   background: transparent !important;
   color: var(--text-secondary) !important;
   cursor: pointer !important;
-  transition: all 0.15s !important;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s, box-shadow 0.15s !important;
 }
 .graph-link-arrow-option:hover {
   border-color: var(--accent) !important;
@@ -6599,7 +6602,7 @@ g.graph-edge-link > circle.graph-curve-knob-hit {
   color: var(--text-secondary) !important;
   font-size: var(--fs-sm) !important;
   cursor: pointer !important;
-  transition: all 0.15s !important;
+  transition: border-color 0.15s, background-color 0.15s, color 0.15s, box-shadow 0.15s !important;
 }
 .graph-link-curve-option:hover {
   border-color: var(--accent) !important;

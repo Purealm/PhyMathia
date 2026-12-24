@@ -204,6 +204,45 @@ if (!/z-index:\s*var\(--z-\w+\);/.test(petRule)) {
 return true;
 });
 
+// 动效收窄（2026-12-24）：transition 不再用 all；状态切换写过的属性必须都在显式列表里，
+// 否则 hover/active 会从渐变变瞬切（本轮补丁就漏了 box-shadow / opacity）。
+check('动效收窄：三份样式禁用 transition: all，状态属性全在显式 transition 列表里', () => {
+  const files = {
+    'graph-override.css': fs.readFileSync('src/static/css/graph-override.css', 'utf8'),
+    'styles-panels.css': fs.readFileSync('src/static/css/styles-panels.css', 'utf8'),
+    'styles.css': fs.readFileSync('src/static/css/styles.css', 'utf8'),
+  };
+  const stripped = {};
+  for (const [file, raw] of Object.entries(files)) {
+    stripped[file] = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+    if (/transition\s*:\s*all\b/.test(stripped[file])) {
+      throw new Error(file + ' 里仍有 transition: all（会隐式过渡几何/布局属性，须改显式列表）');
+    }
+  }
+  const transitionOf = (css, sel) => {
+    const m = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    if (!m) throw new Error('找不到规则：' + sel);
+    const tr = m[1].match(/transition\s*:\s*([^;]+);/);
+    return tr ? tr[1] : '';
+  };
+  for (const sel of ['.graph-link-arrow-option', '.graph-link-curve-option']) {
+    if (!/\bbox-shadow\b/.test(transitionOf(stripped['graph-override.css'], sel))) {
+      throw new Error(sel + ' 的 transition 漏 box-shadow（.active 会加光晕，漏了阴影会瞬切）');
+    }
+  }
+  const itemTr = transitionOf(stripped['styles.css'], '.session-item');
+  for (const prop of ['box-shadow', 'opacity']) {
+    if (!new RegExp('\\b' + prop + '\\b').test(itemTr)) {
+      throw new Error('.session-item 的 transition 漏 ' + prop + '（.kb-cursor 改阴影 / .is-empty 改透明度）');
+    }
+  }
+  const g = stripped['graph-override.css'];
+  if (!/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.graph-node\.graph-diff-flash\s*\{\s*animation:\s*none\s*;?\s*\}\s*\}/.test(g)) {
+    throw new Error('graph-override.css 缺 .graph-node.graph-diff-flash 的 reduced-motion animation:none 降级');
+  }
+  return true;
+});
+
 // 串行段里的异步用例同样进 pendingChecks——必须再收一次，否则断言结果赶不上退出判定
 await drain();
 }
