@@ -1,58 +1,42 @@
-node_modules
+# ===== 系统 / 编辑器 =====
 .DS_Store
+Thumbs.db
+ehthumbs.db
+*Zone.Identifier
 *.swp
-.git/*
-__pycache__/
-*.pyc
-.venv/*
-*.o
-*.a
-/vendor
-*.egg-info/
-/.env
-.env
-.cozeproj/reduction
-
-# JS/TS bundlers & build outputs
-.next
-.nuxt
-.turbo
-.vercel
-.parcel-cache
-.cache
-coverage
-storybook-static
-
-# Package manager artifacts
-.pnp*
-.npm
-
-# Python tooling
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.tox/
-
-# Go tooling
-bin/
-*.test
-
-# Editor / IDE
+*.kate-swp
 .vscode/
 .idea/
 *.iml
 
-# OS / misc
-Thumbs.db
-ehthumbs.db
+# ===== Python =====
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.venv/*
+.venv-linux/*
+.venv-windows/*
+# 根 vendor/ 本地目录（前端第三方在 src/static/vendor/，入库）
+/vendor
+*.o
+*.a
 
-# Logs
-output.log
+# ===== 日志 / 临时缓存 =====
 *.log
 *.log.*
-logs/
+/logs/
+.cache/
 
-# 视频文件
+# ===== 环境变量 =====
+.env
+.cozeproj/reduction
+
+# ===== 媒体 / 文档 / 归档（本地留存，不入库） =====
+# 视频
 *.mp4
 *.avi
 *.mov
@@ -67,15 +51,13 @@ logs/
 *.f4v
 *.rmvb
 *.vob
-# 归档文件
+# 归档
 *.iso
 *.dmg
 *.rar
 *.zip
 *.gz
-
-
-# 文档类也默认加入
+# 文档
 *.pdf
 *.docx
 *.doc
@@ -83,68 +65,35 @@ logs/
 *.xls
 *.ppt
 *.pptx
-*.xlsx
 *.csv
 
-# Preview files
-.preview
-.codegraph
-data/
-example/
-# Local dev tools (python embeddable, logs)
-.tools/
+# ===== 项目数据与本地归档（锚定仓库根，避免误伤源码内同名目录） =====
+/data/
+/models/
+/.data-backups/
+/.tmp/
+/outputs/
+/.video-build/
+/导出图片/
+/.export-demo/
+/演示视频/
+/录屏/
+
+# ===== 构建产物 / 工具 =====
+node_modules
+# 根 html/ 已拆出为独立 git 仓库（见 html/AGENTS.md）；必须锚定，裸 html/
+# 会把 src/static/vendor/muya/lib/assets/pngicon/html/ 的图标一起吞掉
+/html/
+# app.js.map 每次前端构建全量变化（约 7MB，含源码全文），不入库
+src/static/dist/app.js.map
+evals/reports/
 scripts/battery-*.json
 out-*.json
 out_*.json
 
-# html/ 整体拆出为独立 git 仓库（2026-09-18，见 html/.git 与 html/AGENTS.md）
-html/
-
-# 导出产物与视频工具临时构建目录
-导出图片/
-.video-build/
-
-# 本地大文件：experiments/（AI 实验遗留：Qwen 底模＋finetune 微调支线＋探针输出，2026-10-04 T160 收拢）
-# 已于 2026-10-24 迁出仓库根＝../PhyMathia-归档/experiments/，死行随删；
-# baseline/＝视觉与嵌入基线留根勿挪；录屏/演示视频＝旧落盘位，2026-10-24 T399 已迁出仓库根＝../PhyMathia-归档/
-/.tmp/
-
-# 本地工具与缓存（2026-08-24）
-.npm-cache/
-.agents/
-_e2e5.mjs
-_split3.cjs
-
-# 录演示视频时的 data/ 备份（2026-09-19；首选备份到家目录，家目录不可写时退到这里）
-.data-backups/
-
-# opencode 内部状态（计划/会话缓存，禁止入库）
-.zcode/
-.venv-linux/*
-.venv-windows/*
-
-# 视觉基线临时产物（当前态截图，不入库）
-.cache/
-
-# Windows 下载残留元数据（含复制到非 NTFS 后冒号被剥掉的无冒号变体，2026-09-20）
-*Zone.Identifier
-
-# 演示导出 / 录屏工程存档 / 参赛材料（本地留存，不入库，2026-09-20）
-/.export-demo/
-/演示视频/
-/docs/参赛材料/
-/录屏/
-
-# v9 向量证据：本地模型与向量缓存（大文件，不进 git；模型 2026-10-04 自 baseline/embedding 迁入 models/Qwen3-Embedding）
-models/
-data/embedding_cache.json
-
-# duck.ai 逆向 API 本地服务（2026-10-13：供 PhyMathia 当自定义模型供应商，本地依赖不入库）
-/services/duckai-api/
-
-# 提交范围对齐开源版（2026-09-28）：工作日志/手册/图片素材等本地文件不入库，只留本机。
-# 文件保留在磁盘照常读写（AGENTS.md 硬规则 5），只是不再进 git 提交；
-# 已提交过的历史不受影响。与开源发布副本（/home/sample/开源/PhyMathia）的跟踪范围对齐。
+# ===== 公开仓库跟踪范围（对齐开源发布副本） =====
+# 工作日志 / 手册 / 图片素材等只留本机，磁盘照常读写，不进根仓；
+# docs/ 是独立 git 仓库，AGENTS.md 等为本机专用文件
 /docs/
 /assets/
 /AGENTS.md
@@ -152,23 +101,3 @@ data/embedding_cache.json
 /style_debt.json
 /skills-lock.json
 /PhyMathia.desktop
-
-# T378：app.js.map 每次前端构建全量变化（约 4MB），不入库；跑过 build:js 的机器必有
-# （T64 起产物住 src/static/dist/）
-src/static/dist/app.js.map
-*.kate-swp
-
-# 评测集报告产物（2026-11-05：题库与运行器入库，报告每次 run 生成不入库）
-# （evals/graders.py 的 __pycache__ 字节码缓存已被上方全局条目覆盖）
-evals/reports/
-
-# WorkBuddy 会话记忆与项目数据（2026-11-05：本地留存，不入库）
-# 该目录是持久数据而非临时缓存，仅忽略、不要删除。
-/.workbuddy/
-
-# 参赛展板等导出成品（2026-11-11 公开仓库排查补漏：文件留本机，不入库）
-/outputs/
-
-
-# 参赛影片物料只留本地，不入库（历史已另行抹除）
-film/
