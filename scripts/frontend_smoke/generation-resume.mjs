@@ -3,9 +3,9 @@
 // ②沙箱行为（sanitizer 暂缓-登记-去重与旧口径回落、取消口按 busy+genTaskId 打 DELETE）。
 // 端到端（刷新重接流、宽限自动停、服务重启回落）在真机档 scripts/verify_generation_resume.mjs。
 import fs from 'node:fs';
-import { check, sandbox, vm } from './_runner.mjs';
+import { readJs, check, sandbox, vm } from './_runner.mjs';
 
-function _read(path) { return fs.readFileSync('src/static/js/' + path, 'utf8'); }
+function _read(path) { return readJs(path); }
 function _body(src, name) {
   const i = src.indexOf('function ' + name + '(');
   if (i < 0) return null;

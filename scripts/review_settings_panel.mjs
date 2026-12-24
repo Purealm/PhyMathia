@@ -198,7 +198,7 @@ const ctx = {
 ctx.window = ctx;
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-vm.runInContext(readFileSync(ROOT + 'src/static/js/settings.js', 'utf8'), ctx);
+vm.runInContext(readFileSync(ROOT + 'src/static/js/settings-skills.js', 'utf8') + '\n' + readFileSync(ROOT + 'src/static/js/settings.js', 'utf8'), ctx);
 
 const nav = ctx.document.getElementById('settingsNav');
 const content = ctx.document.getElementById('settingsContent');
@@ -532,7 +532,7 @@ try {
     ? ok('设置按钮 tooltip 只写「设置」') : bad('设置按钮 tooltip', line.slice(0, 140));
   line.includes('M12 2.4 20.6 7.2') && line.includes('<circle cx="12" cy="12" r="3.2"')
     ? ok('设置按钮图标＝六边形外框 + 内圆') : bad('设置按钮图标', line.slice(0, 160));
-  const modelsSrc = readFileSync(ROOT + 'src/static/js/models.js', 'utf8');
+  const modelsSrc = readFileSync(ROOT + 'src/static/js/models.js', 'utf8') + '\n' + readFileSync(ROOT + 'src/static/js/models-dialogs.js', 'utf8');
   modelsSrc.includes("new CustomEvent('phymathia:models-changed')")
     ? ok('models.js 配置变更后派发同步事件') : bad('模型同步事件', '缺派发');
   // 三轮：开关的数据与生效链（只存一份配置，停用会真的从聊天下拉里消失）
@@ -542,7 +542,7 @@ try {
   // 断言跟着现码走，只守「两个开关都真的参与过滤」。
   modelsSrc.includes('getAllModels().filter(m => m.enabled !== false && m.providerOn !== false)') ? ok('槽位下拉过滤停用模型（条目与供应商开关真生效）') : bad('下拉过滤', '缺过滤');
   modelsSrc.includes('已停用（设置→模型 里可重新启用）') ? ok('旧式模型面板也标注停用态（两处一致）') : bad('旧面板标注', '缺标记');
-  const settingsSrc = readFileSync(ROOT + 'src/static/js/settings.js', 'utf8');
+  const settingsSrc = readFileSync(ROOT + 'src/static/js/settings-skills.js', 'utf8') + '\n' + readFileSync(ROOT + 'src/static/js/settings.js', 'utf8');
   settingsSrc.includes("kind === 'toggle'") ? ok('设置抽屉把开关转发给 setModelEnabled') : bad('开关转发契约', '缺 toggle 分支');
   // 五轮：图标钮取 UI_ICON_SVG 的 moon/sun；关于页真 <a> 指向仓库；外链带域名白名单；
   // 挡位文案两处（settings.js / harness.js）必须一字不差。

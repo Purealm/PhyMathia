@@ -3,7 +3,7 @@
 // （T212）；切回旧画布时消息/画布/撤销历史按需从服务端补回。回归四面：键→会话
 // id 归类（history 不误判成 graph）、保留窗口选择、按窗口真删、源码契约
 // （T342 删除回收 history 键 / 清理点无退出钩子）。
-import { check, drain, sandbox, storageData, fs, vm } from './_runner.mjs';
+import { check, drain, sandbox, storageData, fs, vm, readJs } from './_runner.mjs';
 
 export async function run() {
   const realActive = sandbox.window.getCurrentSessionId;
@@ -64,7 +64,7 @@ export async function run() {
   });
 
   check('T348/T342: 清理点只在启动/切会话/同步（无退出钩子）＋删除回收 history 键', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     const calls = src.match(/pruneLocalSessionCaches\('([a-z]+)'/g) || [];
     const allowed = new Set(["pruneLocalSessionCaches('startup'", "pruneLocalSessionCaches('switch'", "pruneLocalSessionCaches('sync'"]);
     if (calls.length !== 3) throw new Error('清理点应为启动/切会话/同步三处，实为 ' + calls.join(','));
@@ -134,7 +134,7 @@ export async function run() {
   });
 
   check('T356: 同步缺口补传三件套在源码里（pushGapIds 名单＋循环放行＋切会话补传）', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     if (!src.includes('const pushGapIds = new Set()')) throw new Error('同步循环缺补传名单');
     if (!src.includes("serverSessions[sid].msgSaved === false")) {
       throw new Error('补传判据没接服务端 msgSaved 标注');
@@ -187,7 +187,7 @@ export async function run() {
   });
 
   check('T349: clearChat 接撤销历史回收（与 T342 删除画布同口径）', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     if (!src.includes('await window.discardGraphHistoryForSession(currentSessionId)')) {
       throw new Error('clearChat 未接 discardGraphHistoryForSession');
     }

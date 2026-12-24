@@ -23,6 +23,10 @@ const SPLIT_JS_GROUPS = {
   'render.js': ['render-viz.js', 'render.js'],
   'graph-custom.js': ['graph-custom-nodes.js', 'graph-custom.js'],
   'viz-phi.js': ['viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js'],
+  'session.js': ['session-storage.js', 'session.js'],
+  'knowledge.js': ['knowledge-optimize.js', 'knowledge-formulas.js', 'knowledge.js'],
+  'models.js': ['models.js', 'models-dialogs.js'],
+  'settings.js': ['settings-skills.js', 'settings.js'],
   'viz-spec.js': ['viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js'],
 };
 const readSrc = rel => {

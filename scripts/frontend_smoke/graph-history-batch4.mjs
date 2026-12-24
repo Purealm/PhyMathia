@@ -7,7 +7,7 @@
 //   ⑤另开探索线：从任意一步复制成新画布，标题带来源，历史从「分叉自…」开始。
 // 执行顺序：同步例在前、异步例进串行队列（check 注册即开跑，异步例会让出给下一条）。
 import fs from 'node:fs';
-import { check, drain, sandbox, vm, storageData, restoreWindowStub } from './_runner.mjs';
+import { check, drain, sandbox, vm, storageData, restoreWindowStub, readJs } from './_runner.mjs';
 
 const SID = 'sess_history_b4';
 const HIST_KEY = 'phymathia_graph_history_' + SID;
@@ -298,7 +298,7 @@ export async function run() {
     }]);
 
     serial.push(['⑥分叉通道：session.js 只用现成接口，不新增路由', async () => {
-      const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+      const src = readJs('src/static/js/session.js');
       const at = src.indexOf('async function forkSessionFromSnapshot');
       if (at < 0) throw new Error('session.js 没有 forkSessionFromSnapshot');
       const body = src.slice(at, src.indexOf('window.forkSessionFromSnapshot = forkSessionFromSnapshot;'));

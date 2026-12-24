@@ -927,7 +927,7 @@ check('接线: 拖动/改尺寸/测量全接列重算；归属提交与持久化
   const interact = readJs('src/static/js/graph-interact.js');
   const layout = fs.readFileSync('src/static/js/graph-render-layout.js', 'utf8');
   const render = readJs('src/static/js/graph-render.js');
-  const session = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const session = readJs('src/static/js/session.js');
   const utopia = fs.readFileSync('src/static/js/utopia.js', 'utf8');
   const onboarding = fs.readFileSync('src/static/js/ui-onboarding.js', 'utf8');
   const history = fs.readFileSync('src/static/js/graph-history-diff.js', 'utf8');

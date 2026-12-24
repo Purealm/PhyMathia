@@ -109,7 +109,7 @@ check('Φ 会话删除/清空：只删 Φ 对话，画布键与 deleteSession �
 });
 
 check('Φ 解耦接线：切画布不再重置 Φ 对话＋删画布只解绑＋改图绑定门槛', () => {
-  const sessionSrc = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const sessionSrc = readJs('src/static/js/session.js');
   if (sessionSrc.includes('window.resetHarnessSession()')) throw new Error('setCurrentSessionId 仍在重置 Φ 对话（解耦被回退）');
   if (!sessionSrc.includes('window.notifyHarnessCanvasChanged()')) throw new Error('切画布缺轻量刷新钩子');
   if (!sessionSrc.includes('window.phiCanvasDeleted(id)')) throw new Error('删画布未解绑 Φ 会话');
@@ -193,7 +193,7 @@ check('设置抽屉开着时 Φ 桌宠/聊天窗口退到抽屉之后（2026-11-
 });
 
 check('T453 Φ 设置页补信息：显示 Φ 槽位现状＋思考挡位独立性说明（2026-11-14 目检漏项）', () => {
-  const src = fs.readFileSync('src/static/js/settings.js', 'utf8');
+  const src = readJs('src/static/js/settings.js');
   const page = src.slice(src.indexOf('function _settingsPagePhi'), src.indexOf('function _settingsPageQuiz'));
   if (page.length < 100) throw new Error('找不到 _settingsPagePhi 函数体');
   if (!page.includes("getActiveModelForRole('graph')")) throw new Error('Φ 设置页没读 Φ 槽位——「正在用的模型」信息缺失');

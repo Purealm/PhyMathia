@@ -2,9 +2,9 @@
 // 范围：_settingsSkillGroups 的关闭项归属（2026-11-17 二次拍板：不挪窝）、_settingsSkillRowHtml 的按钮集合、
 //       _settingsSkillImportEntryHtml 的字段与坏条目处理、四个新接口的静态契约。
 // 纯同步用例：不碰 fetch / DOM，只调沙箱里的真函数与源码字符串。
-import { check, sandbox, fs } from './_runner.mjs';
+import { check, sandbox, fs, readJs } from './_runner.mjs';
 
-const settingsSrc = () => fs.readFileSync('src/static/js/settings.js', 'utf8');
+const settingsSrc = () => readJs('src/static/js/settings.js');
 
 const row = (patch) => Object.assign({
   id: 'iso-cutaway', name: '等距剖视画法', desc: '装置内部结构', scope: ['viz'],

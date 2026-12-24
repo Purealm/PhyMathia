@@ -8,7 +8,7 @@
 // 行为用例真跑 confirmImport（换 fetch/localStorage.setItem/document/showToast/
 // setTimeout/location.reload 桩，用毕还原）；本域自带收口线且放在全流程末尾。
 import fs from 'node:fs';
-import { check, drain, sandbox, vm, storageData, loose } from './_runner.mjs';
+import { check, drain, sandbox, vm, storageData, loose, readJs } from './_runner.mjs';
 
 const SID = 'bq_s1';
 const DOM_IDS = ['importConfirmBtn', 'importCancelBtn', 'importPreviewResult'];
@@ -296,7 +296,7 @@ export async function run() {
     if (body.includes('localStorage.setItem(')) throw new Error('_applyLocalSettings 出现裸 localStorage.setItem——写满即抛、整段导入被误报失败');
     if (!src.includes('const serverImported = !!(serverResp && serverResp.ok);')) throw new Error('confirmImport 缺「结论看服务端」判据 serverImported');
     if (!src.includes('window.__phySkipUnloadFlush = true')) throw new Error('导入/恢复后的刷新没有立「跳过卸载冲刷」标志——旧内存副本会把导入结果盖回去');
-    const sessionSrc = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const sessionSrc = readJs('src/static/js/session.js');
     if (!sessionSrc.includes('window.__phySkipUnloadFlush')) throw new Error('beforeunload 冲刷未认「跳过卸载冲刷」标志');
     return true;
   });

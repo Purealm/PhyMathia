@@ -26,6 +26,7 @@ const entries = [
   // 加载期只挂一个 document keydown 捕获监听 + 一次冲突自检，不碰任何既有状态；
   // 排在其余业务文件之前，保证任何监听触发时工具函数都已就位。viewer 子集不载。
   'hotkeys.js',
+  'session-storage.js',
   'session.js',
   'send-queue.js',
   'tasks.js',
@@ -123,6 +124,8 @@ const entries = [
   'utopia-import.js',
   'utopia-html.js',
   'graph-contextmenu.js',
+  'knowledge-optimize.js',
+  'knowledge-formulas.js',
   'knowledge.js',
   // 学习笔记导出（2026-10-06）：紧跟 knowledge.js——正文纯函数依赖
   // getKnowledgeItems/_stripFormulaDelimiters，入口还引用 utils 的 toastMsg
@@ -139,6 +142,7 @@ const entries = [
   // window.createThinkingSlider 调用（槽位思考滑块＋简略模式统一滑块共用）；无加载期副作用
   'thinking-slider.js',
   'models.js',
+  'models-dialogs.js',
   'harness.js',
   // Φ 会话管理与快照构建（2026-10-10 自 harness.js 拆出，T261 纯搬家）：sessions 件
   // 尾部带原顶层立即调用 _initPhiSessions()（同步前缀读域内 let，故须在 harness.js
@@ -177,6 +181,7 @@ const entries = [
   'quiz-relearn.js',
   // 统一设置面板（2026-11-11）：只做分组导航与轻量控件，全部写入都调用前面各文件的
   // 顶层函数或 config.js 的存储键；加载期仅挂 document 监听与 window 导出，故排最后。
+  'settings-skills.js',
   'settings.js',
 ];
 

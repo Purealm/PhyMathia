@@ -166,7 +166,7 @@ check('model-group：分组默认收起（点开才展开，收起态仍留 body
   if (isCollapsed(p) !== false) throw new Error('点一次应展开');
   sandbox.toggleModelGroup(p);
   if (isCollapsed(p) !== true) throw new Error('再点一次应收起');
-  const src = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const src = readJs('src/static/js/models.js');
   if (!src.includes('<div class="model-group-body"')) throw new Error('分组体应始终渲染');
   if (!src.includes('style="display:none"')) throw new Error('收起应由 display:none 承担');
   return true;
@@ -559,7 +559,7 @@ check('模型向导：接线（一屏三步 markup＋models.js 向导段＋ui.js
   for (const frag of ['id="modelWizardOverlay"', 'id="mwProviderGrid"', 'id="mwApiKey"', 'id="mwModelSelect"', 'id="mwModelInput"', 'id="mwGoBtn"', 'modelWizardGo()', 'modelWizardSkip()', 'modelWizardOpenManual()']) {
     if (!idx.includes(frag)) throw new Error('向导 markup 缺: ' + frag);
   }
-  const msrc = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const msrc = readJs('src/static/js/models.js');
   for (const fn of ['function modelWizardMaybeShow', 'function modelWizardGo', 'function modelWizardSkip', 'function modelWizardOpenManual', 'function _wizardConfigured']) {
     if (!msrc.includes(fn)) throw new Error('models.js 缺: ' + fn);
   }
@@ -619,7 +619,7 @@ check('model-switch：停用写同一份配置 + 清槽位引用 + 重新启用'
 // 2026-11-14 用户实报：设置抽屉模型页「＋ 添加模型」（现更名「手动添加模型」）弹的是添加供应商大弹窗。
 // 拍板改为组内行内补模型（手动输 ID、不显眼但要有）——接线与行为两组断言。
 check('model-add：设置抽屉「手动添加模型」行内接线（不再转发添加供应商大弹窗）', () => {
-  const sjs = fs.readFileSync('src/static/js/settings.js', 'utf8');
+  const sjs = readJs('src/static/js/settings.js');
   // subhead 的 mini 按钮必须接行内开关，且不得再把组内入口转给 settingsModelAction
   const subhead = sjs.split('\n').find(l => l.includes('settings-model-mini') && l.includes('添加模型'));
   if (!subhead || !subhead.includes('settingsModelToggleAdd()')) throw new Error('subhead 按钮未接行内开关');
@@ -633,7 +633,7 @@ check('model-add：设置抽屉「手动添加模型」行内接线（不再转�
   // 双框契约：显示名数量对不上要在提交口拦下（就地提示），ID 框不认「|」
   if (!sjs.includes('一一对应')) throw new Error('显示名数量校验提示丢了');
   if (!sjs.includes("raw.includes('|')")) throw new Error('ID 框「|」拦截丢了');
-  const mjs = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const mjs = readJs('src/static/js/models.js');
   for (const t of ['function addModelToGroup', 'addModelsForProvider(provider']) {
     if (!mjs.includes(t)) throw new Error('models.js 缺：' + t);
   }
@@ -677,7 +677,7 @@ check('model-add：addModelToGroup 双框补模型（按序对应/留空用 ID/�
 // 518（0c072f0）已把 models.js:986 的 ${model.provider} 包上 escapeHtml；这里加
 // 回归断言，防止后续改徽标模板时把转义丢掉。
 check('model-badge（569）：槽位徽标供应商名一律转义', () => {
-  const mjs = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const mjs = readJs('src/static/js/models.js');
   const i = mjs.indexOf('function _fillModelMeta(');
   if (i < 0) throw new Error('找不到 _fillModelMeta');
   const body = mjs.slice(i, mjs.indexOf('\n}', i));

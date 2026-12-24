@@ -191,7 +191,7 @@ function chatSandbox() {
   };
   s.window = s;
   vm.createContext(s);
-  for (const name of ['config.js', 'session.js', 'chat.js', 'chat-features.js']) load(s, name);
+  for (const name of ['config.js', 'session-storage.js', 'session.js', 'chat.js', 'chat-features.js']) load(s, name);
   evaluate(s, "currentSessionId='A'; SESSION_ID='remoteA'; sessions={A:{sessionId:'remoteA'}};");
   s.anchor = null;
   s._consumePendingBranch = () => { const v = s.anchor; s.anchor = null; return v; };

@@ -35,7 +35,7 @@ check('knowledge: 定位锚点优先 anchorSummary、旧数据回退 summary（�
   if (!code.includes('summarySource') || !code.includes('anchorSummary')) {
     throw new Error('打包产物缺 summarySource/anchorSummary 字段');
   }
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   const at = src.indexOf('_summaryFragmentsForMatch(item.anchorSummary');
   if (at < 0) throw new Error('_focusKnowledgeNodeByContent 未优先使用 anchorSummary');
   return src.slice(at, at + 120).includes('item.summary');
@@ -160,7 +160,7 @@ check('knowledge: P3 批量任务中止后不再发后续请求 + 目标写回 +
 });
 
 check('knowledge: P3 中断注册表接线（再次点击/Esc 两路径 + 循环前查 signal；关面板不中止）与入口静态断言', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const frag of [
     'let _kpSummaryOptimizeAbort',                                    // 模块级注册表：中断路径的唯一持有者
     'function abortKnowledgeSummaryOptimize',                         // 统一中断入口
@@ -199,7 +199,7 @@ check('knowledge: P3 中断注册表接线（再次点击/Esc 两路径 + 循环
 // 517（2026-11-21）：item.id 是存储键，备份导入可能带脏 id——渲染面不得再有携带 id 的
 // 内联事件（JS 串上下文可执行、裸属性可逃逸），id 一律 escapeHtml 进 data-* 由容器委托读回。
 check('knowledge: 517 渲染面去内联事件（id 不进 onclick，data-kact/data-id/data-fid + 容器委托接线）', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const bad of [
     'onclick="toggleKpCard',
     "goToKnowledgeNode('${", "restatKnowledgeItemSummary('${", "confirmDeleteKnowledge('${",
@@ -301,7 +301,7 @@ check('backup: 519 备份导入 __proto__ 键（normalize 丢弃三危险键，O
 });
 
 check('knowledge: 导出 Markdown 接线（按钮/整库口径/两个 tab 构建器/Blob 下载/window 导出）', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const frag of [
     'function exportKnowledgeMarkdown',
     'function _kpDownloadTextFile',           // Blob 下载（graph-export 私有 helper 不可见，本地实现）
@@ -347,7 +347,7 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
   }
 
   // T119：破坏性操作前先确认画布存在（提示口径统一「稍候再…」）
-  const srcSession = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const srcSession = readJs('src/static/js/session.js');
   for (const frag of ['稍候再删除画布', '稍候再批量删除画布', '稍候再清空当前画布', '稍候再清空所有画布']) {
     if (!srcSession.includes(frag)) throw new Error('T119 session.js 缺: ' + frag);
   }
@@ -405,7 +405,7 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
   if (commitBody.includes('_continentFetchData')) throw new Error('T144 _continentCommit 函数体内仍含 _continentFetchData（未拆干净）');
 
   // T146：知识面板多会话聚合口径（sessionIds 数组聚合，弃用旧 sessionId|key 拼接）
-  const srcKnowledge = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const srcKnowledge = readJs('src/static/js/knowledge.js');
   if (srcKnowledge.includes("sessionId + '|' + key")) throw new Error("T146 knowledge.js 仍含旧口径 sessionId + '|' + key");
   const sidsCount = (srcKnowledge.match(/keep\.sessionIds = sids/g) || []).length;
   if (sidsCount < 2) throw new Error('T146 knowledge.js keep.sessionIds = sids 出现次数不足 2: ' + sidsCount);
@@ -428,7 +428,7 @@ check('九项修复回归（T39/T43/T54/T119+T58/T127/T143/T144/T146/T148）静�
 });
 
 check('knowledge: 删除可撤销接线（删前快照/只保最新一条/8 秒超时/写回走保存队列/window 导出）', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const frag of [
     'const KP_UNDO_MS = 8000',
     'function _showKpUndoToast',
@@ -456,7 +456,7 @@ check('knowledge: 删除可撤销接线（删前快照/只保最新一条/8 秒�
 });
 
 check('knowledge: 批量优化内联进度条（n/N 恢复显示/逐条 toast 已去/结束隐藏）+ 单条重述真控制器接线', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const frag of [
     'let _kpOptimizeProgressState',                      // 进度状态模块级：关面板重开重填
     'function _syncKpOptimizeProgress',
@@ -491,7 +491,7 @@ check('knowledge: 批量优化内联进度条（n/N 恢复显示/逐条 toast �
 });
 
 check('knowledge: 「去知识大陆」入口接线（先关面板再进大陆 + window 导出 + index.html 按钮）', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   const body = src.match(/function openKnowledgeContinentView\(\) \{[\s\S]*?\n\}/);
   if (!body) throw new Error('knowledge.js 缺 openKnowledgeContinentView');
   // 大陆是全屏画布层：先关知识面板（memory.js openMemoryPanel 先例），再进大陆
@@ -681,7 +681,7 @@ check('extract：存量僵尸清理（dedupeFormulaItems/dedupeKnowledgeItems �
 // 按「updatedAt/createdAt ≤ 删除时刻」拒收删前旧副本；本域三例守客户端协议面。
 
 check('knowledge: 本地已删清单四件套（读取/并入取大/标记/TTL 清理）＋config 键接通＋删除链两入口都先标记', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const needle of [
     'function _readKnowledgeDeleted()',
     'function _knowledgeMergeDeleted(serverMap)',   // 服务端登记表并入（同 id 取较大时刻）
@@ -701,7 +701,7 @@ check('knowledge: 本地已删清单四件套（读取/并入取大/标记/TTL �
 });
 
 check('knowledge: 快速刷新通道并入 deleted-ids 且已删 id 两侧剔除再并集', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   const fn = src.match(/async function _quickRefreshKnowledge\(\)[\s\S]*?\n\}/);
   if (!fn) throw new Error('找不到 _quickRefreshKnowledge');
   const body = fn[0];
@@ -714,7 +714,7 @@ check('knowledge: 快速刷新通道并入 deleted-ids 且已删 id 两侧剔除
 });
 
 check('session: 15 秒同步链带墓碑（deleted-ids 并入 Promise.all＋并集两侧剔除＋写盘失效内存缓存）＋推送 payload 携带 deleted', () => {
-  const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const src = readJs('src/static/js/session.js');
   const sync = src.match(/const \[sessResp, knowResp, currResp, delResp, kdelResp, fdelResp\] = await Promise\.all\(([\s\S]*?)\]\);/);
   if (!sync) throw new Error('同步 Promise.all 缺 kdelResp（已删知识登记表拉取）');
   if (!sync[1].includes("fetch('/api/knowledge/deleted-ids'")) throw new Error('同步链未拉 /api/knowledge/deleted-ids');
@@ -735,7 +735,7 @@ check('session: 15 秒同步链带墓碑（deleted-ids 并入 Promise.all＋并�
 // latex 命中 existing 推回；三例守客户端协议面（四件套/面板加载与快速刷新/同步链）。
 
 check('formulas: 本地已删公式清单四件套＋config 键接通＋删除链两入口先标记＋撤销摘除', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   for (const needle of [
     'function _readFormulaDeleted()',
     'function _formulaMergeDeleted(serverMap)',   // 服务端登记表并入（同 id 取较大时刻）
@@ -756,7 +756,7 @@ check('formulas: 本地已删公式清单四件套＋config 键接通＋删除�
 });
 
 check('formulas: 面板加载与快速刷新两侧剔除（离线收藏兜底不吃已删 id）', () => {
-  const src = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const src = readJs('src/static/js/knowledge.js');
   const load = src.match(/async function loadFormulas\(\)[\s\S]*?\n\}/);
   if (!load) throw new Error('找不到 loadFormulas');
   if (!load[0].includes("fetch('/api/formulas/deleted-ids'")) throw new Error('面板加载未拉公式墓碑登记表');
@@ -772,7 +772,7 @@ check('formulas: 面板加载与快速刷新两侧剔除（离线收藏兜底不
 });
 
 check('formulas: 15 秒同步链公式墓碑通道＋推送 payload 携带 deleted', () => {
-  const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const src = readJs('src/static/js/session.js');
   const sync = src.match(/const \[sessResp, knowResp, currResp, delResp, kdelResp, fdelResp\] = await Promise\.all\(([\s\S]*?)\]\);/);
   if (!sync) throw new Error('同步 Promise.all 缺 fdelResp（已删公式登记表拉取）');
   if (!sync[1].includes("fetch('/api/formulas/deleted-ids'")) throw new Error('同步链未拉 /api/formulas/deleted-ids');
@@ -781,7 +781,7 @@ check('formulas: 15 秒同步链公式墓碑通道＋推送 payload 携带 delet
   if (!fpurge[0].includes('_formulaMergeDeleted')) throw new Error('公式登记表未并入本地清单');
   if (!fpurge[0].includes('delete fMap[fid]')) throw new Error('本地公式表未剔除已删 id');
   if (!fpurge[0].includes('invalidateFormulaCache')) throw new Error('写盘后未失效内存缓存（kpFormulaCache 残留副本会被收集链按 latex 命中推回）');
-  const ksrc = fs.readFileSync('src/static/js/knowledge.js', 'utf8');
+  const ksrc = readJs('src/static/js/knowledge.js');
   const save = ksrc.match(/async function saveFormulasToServer\([\s\S]*?\n\}/);
   if (!save || !save[0].includes('deleted: deletedPayload')) throw new Error('公式推送 payload 未携带本地已删清单（DELETE 失败的补登记兜底）');
   return true;

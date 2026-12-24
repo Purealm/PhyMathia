@@ -118,7 +118,7 @@ check('讲解方式：顶栏风格芯片的选中态走 .style-chip 选择器', 
 check('讲解方式：prompt 格式发送点都带 style + custom_style', () => {
   // 服务端 build_pedagogy_suffix 只认 payload 的 level/style/custom_style，
   // 少传任何一段都会静默回落默认档（2026-12-09 实测：风格切了但回答不变）。
-  const models = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const models = readJs('src/static/js/models.js');
   const start = models.indexOf('async function proxyChat(');
   const end = models.indexOf('\nloadUserModels();', start);
   if (start < 0 || end < 0) throw new Error('models.js 找不到 proxyChat');

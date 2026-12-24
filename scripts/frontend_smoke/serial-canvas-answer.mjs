@@ -1387,7 +1387,7 @@ check('画布生成排队 + 生成中可切画布（2026-10-11）：六个入口
     throw new Error('空白节点生成没有委托 runWorkflowNode——忙时排队/放行旁路会各写一份（T403）');
   }
   // ② 切画布：switchToSession 不许再有裸 isStreaming 闸门；流式回答要自带来处
-  const sess = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const sess = readJs('src/static/js/session.js');
   const switchBody = extract(sess, 'switchToSession');
   if (switchBody === null) throw new Error('找不到 switchToSession——断言本身该更新了');
   if (/if \(isStreaming\)[^)]*\) return;/.test(switchBody)) {
@@ -1518,7 +1518,7 @@ check('显示读数开关（2026-11-24）：默认全开，设置页可逐项关
   for (const key of keys) {
     if (!config.includes("'" + key + "'")) throw new Error('config.js 缺读数开关键 ' + key);
   }
-  const settings = fs.readFileSync('src/static/js/settings.js', 'utf8');
+  const settings = readJs('src/static/js/settings.js');
   if (!settings.includes("id: 'display'")) throw new Error('设置侧栏没有「显示读数」入口');
   for (const label of ['生成速度', '首字延迟', '运行用时', '进度条', '百分比数字']) {
     if (!settings.includes("'" + label + "'")) throw new Error('显示读数页缺「' + label + '」开关');
@@ -1756,7 +1756,7 @@ check('画布多选：入口与样式在位，且单删/批删共用同一条删
   if (!css.includes('.session-bulk-bar[hidden]')) {
     throw new Error('批量条没写 [hidden] 兜底——display:flex 会盖掉 hidden 属性，退出多选后仍常驻');
   }
-  const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const src = readJs('src/static/js/session.js');
   if (!src.includes('async function _purgeSessionData(id)')) throw new Error('删除内核不存在');
   if (!src.includes('const r = await _purgeSessionData(id);')) throw new Error('单删/批删没有共用同一条删除内核（两条路径会分叉）');
   return true;

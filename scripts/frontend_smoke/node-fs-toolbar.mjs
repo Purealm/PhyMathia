@@ -621,7 +621,7 @@ export function run() {
       sandbox.location.search = '?fsedit=v2';
       if (sandbox.nodeEditEngineMode() !== 'muya') throw new Error('调试覆盖 ?fsedit=v2 没生效');
       if (sandbox.nodeEditEnginePreference() !== 'v1') throw new Error('调试覆盖不该改偏好');
-      const settings = readSrc('src/static/js/settings.js');
+      const settings = readJs('src/static/js/settings.js');
       if (!settings.includes("id: 'edit'") || !settings.includes('settingsSetNodeEditEngine')) {
         throw new Error('设置页缺「编辑方式」入口或写函数');
       }

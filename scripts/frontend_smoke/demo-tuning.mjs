@@ -18,9 +18,9 @@ export function run() {
     }
   };
   const uiSrc = fs.readFileSync('src/static/js/ui.js', 'utf8');
-  const sessSrc = fs.readFileSync('src/static/js/session.js', 'utf8');
+  const sessSrc = readJs('src/static/js/session.js');
   const contSrc = readContinentSrc();
-  const modelsSrc = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const modelsSrc = readJs('src/static/js/models.js');
   const idxHtml = fs.readFileSync('src/static/index.html', 'utf8');
   const stylesCss = readCss('src/static/css/styles.css');
   const panelsCss = readCss('src/static/css/styles-panels.css');

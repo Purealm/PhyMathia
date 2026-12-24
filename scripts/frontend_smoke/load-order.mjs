@@ -10,7 +10,7 @@
 // scripts/build_frontend.mjs 的 entries 数组决定（拼接顺序＝原 index.html 脚本序），
 // 要调顺序去改那里，别来这份冒烟里找顺序断言。
 // 不碰共享 localStorage 键；纯同步段，注册在薄壳尾部（token-usage 之后）。
-import { check, fs, code, bundleMap, sandbox, vm } from './_runner.mjs';
+import { check, fs, code, bundleMap, sandbox, vm, readJs } from './_runner.mjs';
 import { decodePosition } from '../decode_client_error.mjs';
 
 const readIndex = () => fs.readFileSync('src/static/index.html', 'utf8');
@@ -136,7 +136,7 @@ export function run() {
   // closest，不能用 event.currentTarget——容器委托后 currentTarget 指向 #sessionList
   // 容器，closest('.session-item') 必空，实测点重命名毫无反应、图标面板定位到整列表。
   check('516 侧栏委托：重命名/图标定位走 event.target 而非 currentTarget（防点不动回归）', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     const stripComments = (s) => s.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
     const bodyOf = (name) => {
       const start = src.indexOf('function ' + name + '(');

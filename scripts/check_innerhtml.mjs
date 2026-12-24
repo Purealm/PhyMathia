@@ -53,6 +53,8 @@ const HIGH_RISK_FILES = new Set([
   'graph-custom-nodes.js',
   'node-fs-edit.js',
   'node-fs-toolbar.js',
+  'knowledge-optimize.js',
+  'knowledge-formulas.js',
   'knowledge.js',
   'quiz-render.js',
 ]);

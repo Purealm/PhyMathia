@@ -172,7 +172,7 @@ export function run() {
     if (!/const skillChipHtml = skipBody \? '' : _graphSkillPlanChipHtml\(node\)/.test(render)) {
       throw new Error('渲染入口应跳过最小化卡，且在无计划时留空');
     }
-    const settings = readSrc('src/static/js/settings.js');
+    const settings = readJs('src/static/js/settings.js');
     if (!settings.includes('data.byModule')) throw new Error('设置页没有消费 byModule');
     return true;
   });

@@ -3,11 +3,11 @@
 // 信标）任何一处挂死都会让整条链静默停在半路（服务端已生效、本地状态对不上），
 // 且调用方 catch 到也只能 warn。静态守卫：新增无 signal 的 fetch 即红。
 // 检查手法：逐处 fetch( 匹配到配平右括号，调用文本内必须出现 signal:。
-import { check, drain, fs } from './_runner.mjs';
+import { check, drain, fs, readJs } from './_runner.mjs';
 
 export async function run() {
   check('session.js fetch 超时契约（T237：每处 fetch 必带 AbortSignal.timeout）', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     const bare = [];
     for (const m of src.matchAll(/fetch\(/g)) {
       let depth = 1;
@@ -27,7 +27,7 @@ export async function run() {
   });
 
   check('暂定画布闸门（2026-10-13 空会话治理）：新建打标＋元数据上送/信标/同步上传/改名 PUT 四口全拦＋有内容摘帽', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     const marks = src.match(/provisional: true/g) || [];
     if (marks.length < 2) throw new Error('createNewSession 与 init 兜底两处都必须打 provisional 标，实打 ' + marks.length + ' 处');
     const gate = src.match(/async function _saveSessionToServer\([\s\S]{0,240}?\n    \}/);
@@ -47,7 +47,7 @@ export async function run() {
   });
 
   check('空画布徽标（2026-10-13 空会话治理）：三层判定（服务端图内容量优先／本地图键其次／未知不判空）＋两处渲染挂 is-empty＋写入点与口径变化失效缓存', () => {
-    const src = fs.readFileSync('src/static/js/session.js', 'utf8');
+    const src = readJs('src/static/js/session.js');
     const fn = src.match(/function _sessionIsEmpty\([\s\S]{0,2400}?\n    \}/);
     if (!fn) throw new Error('找不到 _sessionIsEmpty');
     for (const key of ['customNodes', 'connections', 'nodes']) {
