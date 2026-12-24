@@ -18,11 +18,13 @@
 | `check_ts_ratchet.mjs` | P1 `@ts-check` 类型棘轮：锁定已点亮文件不回退、新增文件必带 `// @ts-check` | `npm run check:ts-ratchet` |
 | `frontend_smoke.mjs` | 串联 `scripts/frontend_smoke/` 下全部前端冒烟用例 | `npm run verify` |
 | `style_debt.mjs` | CSS/JS 样式债务体检；`--check-important` 独立锁死 `!important` 上限（入库常数） | `npm run check:important` |
-| `check_innerhtml.mjs` | 定向扫描 `innerHTML` 未转义动态拼接（同时覆盖 `${}` 与 `+` 拼接），默认报告模式 | `npm run check:innerhtml` |
+| `check_innerhtml.mjs` | 定向扫描 `innerHTML` 未转义动态拼接（同时覆盖 `${}` 与 `+` 拼接），默认报告模式（不并入 `verify`） | `npm run check:innerhtml` |
+| `finish_check.mjs` | 收尾自检：上下文预算＋日志/摘要（无 `docs/` 自动跳过）＋暂存区与本轮声明文件清单比对（`--files a,b,c` 或读当日日志，默认未暂存的他人改动只提醒，`--strict` 才判红） | `npm run finish:check` |
 | `viz_spec_golden.mjs` | 可视化模板黄金快照回归 | `npm run viz:golden` |
 | `perf_gate.mjs` | 画布/渲染性能门禁（需浏览器环境） | `npm run perf:gate` |
 
 ## 3. 运维与数据工具（Tools）
+- `next_backlog_id.mjs`：backlog 取号（同查 `backlog.md` 与 `backlog-archive.md` 最大编号；默认输出 `max+1`，`--max` 只查当前最大号）
 - `backfill_history_archive.py` / `backfill_knowledge.py`：历史归档与知识库回填
 - `clean_orphan_sessions.py` / `cleanup_knowledge.py`：孤儿会话与重复知识点清理
 - `decode_client_error.mjs`：基于 `dist/app.js.map` 离线还原客户端报错堆栈

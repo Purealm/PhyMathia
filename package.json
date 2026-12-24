@@ -18,7 +18,8 @@
     "version:bump": "node scripts/bump_version.mjs",
     "check:ts-ratchet": "node scripts/check_ts_ratchet.mjs",
     "check:important": "node scripts/style_debt.mjs --check-important",
-    "check:innerhtml": "node scripts/check_innerhtml.mjs"
+    "check:innerhtml": "node scripts/check_innerhtml.mjs",
+    "finish:check": "node scripts/finish_check.mjs"
   },
   "devDependencies": {
     "esbuild": "0.25.6",
