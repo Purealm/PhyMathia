@@ -19,6 +19,4 @@ exclude = [
 select = ["E", "F", "W"]
 ignore = [
     "E501",  # 中文长注释与提示词模板较多
-    "F403",  # src/main.py 存量 import * 迁移前暂不报错
-    "F405",
 ]

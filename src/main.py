@@ -41,13 +41,8 @@ from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/
 from server import usage_stats  # noqa: E402  共享层：token 用量与缓存命中计量落盘
 
 from server import accounts, backup, concept, continent, context, documents, embedding, family, knowledge, profile, prompts, storage, trash  # noqa: F401
-from server.backup import *
-from server.config import *
-from server.context import *
-from server.documents import *
-from server.knowledge import *
-from server.prompts import *
-from server.storage import *
+from server.config import ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS
+from server.knowledge import _dedupe_knowledge_file
 from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
 from server.generation_tasks import router as generation_tasks_router  # noqa: F401  484 生成断点续跑：探活/重接流/取消
 
@@ -57,6 +52,16 @@ from server.generation_tasks import router as generation_tasks_router  # noqa: F
 # 已改靶到属主模块（server.http_client / server.models_routes /
 # server.knowledge / server.knowledge_routes），在此再出口反而会留一个
 # 补丁打不中的死绑定。
+# 路径常量与落盘助手：tests 仍从 main 命名空间直取/直调（RouteTestBase 等）。
+# 一律显式点名再导出，不用 import *（pyproject 已恢复 F403/F405 检查）。
+from server.config import (  # noqa: F401
+    FORMULAS_PATH,
+    KV_DIR,
+    KNOWLEDGE_PATH,
+    MESSAGES_DIR,
+    SESSIONS_PATH,
+)
+from server.storage import _write_json  # noqa: F401
 from server.knowledge_routes import (  # noqa: F401
     _card_vector_text,
     _json_get_cache,
