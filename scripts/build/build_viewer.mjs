@@ -45,6 +45,7 @@ const entries = [
   'graph-consistency.js',
   'graph-search.js',
   'graph-render-nodes.js',
+  'graph-render-cards.js',
   'graph-render.js',
   // T261 拆分随迁：graph-interact 裸调 _runLayout/_savePositions、graph.js 守卫调
   // diff 高亮、graph-workflow.js 导出块读 autoArrangeGraph——viewer 子集两件都要带

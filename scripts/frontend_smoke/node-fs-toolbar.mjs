@@ -4,7 +4,7 @@
 // 行为验证靠浏览器真机档（当日日志有验收清单），这里守住「符号在、接线对、坏拼接当场炸」。
 import { readCss, check, code, sandbox, fs, vm, readJs } from './_runner.mjs';
 
-const readSrc = (p) => fs.readFileSync(p, 'utf8');
+const readSrc = (p) => (p.endsWith('.js') ? readJs(p) : fs.readFileSync(p, 'utf8'));
 
 export function run() {
   // T420 假 KaTeX 节点：annotation 带 tex；replaceWith 把替换文本写回所在 fragment 的

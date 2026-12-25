@@ -73,6 +73,7 @@ const entries = [
   'graph-consistency.js',
   'graph-search.js',
   'graph-render-nodes.js',
+  'graph-render-cards.js',
   'graph-render.js',
   // 版本对比高亮与自动布局（2026-10-10 自 graph-render.js 拆出，T261 纯搬家）：
   // 两件只被运行期调用（typeof 守卫/裸调用均可），紧跟本体保持族内顺序。
@@ -88,6 +89,8 @@ const entries = [
   // 节点全屏划词快捷工具（2026-10-25）：选区/消息监听自带、画布函数运行期 typeof
   // 守卫调用，加载期零副作用；放 graph-custom 之后取其全屏/预览页挂接点
   'node-fs-toolbar.js',
+  'node-fs-toolbar-bold.js',
+  'node-fs-toolbar-preview.js',
   // 渲染态编辑 v2 的私有块哨兵层（2026-12-08，Muya P2）：纯函数、零 DOM、零副作用；
   // 排在编辑件之前，P3 的 v2 壳运行期调用。普通内容不进 Muya 时完全不参与。
   'node-fs-sentinel.js',
@@ -137,6 +140,7 @@ const entries = [
   'graph-continent-edges.js',
   'graph-continent-explore.js',
   'graph-continent-regions.js',
+  'graph-continent-families.js',
   'graph-continent-view.js',
   // 思考强度滑块（2026-10-25）：createThinkingSlider 组件，models.js 运行期经
   // window.createThinkingSlider 调用（槽位思考滑块＋简略模式统一滑块共用）；无加载期副作用

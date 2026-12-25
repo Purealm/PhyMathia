@@ -53,6 +53,22 @@ node scripts/gates/frontend_smoke.mjs      # 前端冒烟（需先 npm install�
 给 `scripts/gates/frontend_smoke.mjs` 加用例时，共享 localStorage 键且会 `await` 的用例必须放在文件末尾的
 「串行边界」段，否则会与在途的异步用例互踩。改完跑全量再收尾。
 
+## 前端类型检查与加载顺序契约
+
+`npm run verify` 链首已接入三道静态门禁（`tsc --noEmit`、`check_ts_ratchet.mjs`、`check_load_order.mjs`），改动 `src/static/js/` 或 `scripts/build/build_frontend.mjs` 时必须全绿：
+
+- **类型检查口径（`tsconfig.json`）**：
+  - `module: "none"` 是必需项：前端把 `entries` 里全部脚本拼成一个 `<script>` 共享全局作用域，跨文件裸名调用依赖「脚本模式」；改成 `esnext` 会令文件互不可见、检查失效。
+  - `checkJs: false` + `// @ts-check` 渐进点亮：只对首行带 `// @ts-check` 的文件做类型检查（不开启 `checkJs: true` 或 `strict: true`），避免对存量无类型代码一次性炸出海量报错。
+  - 棘轮门禁（`npm run check:ts-ratchet`）：`src/static/js/` 下任何**新增** `.js` 文件必须在首行写 `// @ts-check` 并通过 `tsc --noEmit`；已点亮文件不得回退去掉标记。新点亮或拆出文件后跑 `node scripts/gates/check_ts_ratchet.mjs --update` 锁定进 `scripts/gates/ts_ratchet_baseline.json`。
+- **加载顺序门禁（`scripts/gates/check_load_order.mjs`）**：
+  - 判定口径：按 `build_frontend.mjs` 的 `entries` 顺序扫描每个文件的**顶层 TDZ 声明**（`const`/`let`/`class`）与**加载期顶层引用**，**只报一定错的前向引用**（B 在 A 之前加载期读 A 的顶层 TDZ 声明，运行时必抛 `ReferenceError`）；函数体内的运行期引用不误报，IIFE 体内的加载期引用为已知静态边界，不强行追进。
+  - 反查用法：
+    ```bash
+    node scripts/gates/check_load_order.mjs --why CONTINENT_HUE_COUNT  # 反查某符号的声明位置与加载期引用链
+    node scripts/gates/check_load_order.mjs --edges                    # 列出全部真实加载顺序约束边
+    ```
+
 ## 结构速览
 
 - `harness/` Φ 助手后端 Python 包，路由挂 `/api/harness`。**它有自己的 `prompts.py`，

@@ -19,7 +19,7 @@ const root = new URL('../../', import.meta.url);
 const SPLIT_JS_GROUPS = {
   'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js'],
   'graph-interact.js': ['graph-interact-actions.js', 'graph-interact.js'],
-  'graph-render.js': ['graph-render-nodes.js', 'graph-render.js'],
+  'graph-render.js': ['graph-render-nodes.js', 'graph-render-cards.js', 'graph-render.js'],
   'render.js': ['render-viz.js', 'render.js'],
   'graph-custom.js': ['graph-custom-nodes.js', 'graph-custom.js'],
   'viz-phi.js': ['viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js'],

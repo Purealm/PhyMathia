@@ -1,6 +1,30 @@
 {
   "checked": [
-    "thinking-slider.js"
+    "graph-continent-families.js",
+    "graph-custom-nodes.js",
+    "graph-interact-actions.js",
+    "graph-render-cards.js",
+    "graph-render-nodes.js",
+    "graph-workshop-ui.js",
+    "knowledge-formulas.js",
+    "knowledge-optimize.js",
+    "models-dialogs.js",
+    "node-fs-toolbar-bold.js",
+    "node-fs-toolbar-preview.js",
+    "render-viz.js",
+    "session-storage.js",
+    "settings-skills.js",
+    "thinking-slider.js",
+    "viz-phi-capture.js",
+    "viz-phi-core.js",
+    "viz-phi-edit.js",
+    "viz-phi-longshot.js",
+    "viz-phi-ui.js",
+    "viz-spec-runtime-base.js",
+    "viz-spec-runtime-mech.js",
+    "viz-spec-runtime-osc.js",
+    "viz-spec-runtime-vector.js",
+    "viz-spec-validate.js"
   ],
   "legacy": [
     "accounts.js",
