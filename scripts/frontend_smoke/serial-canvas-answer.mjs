@@ -1427,7 +1427,7 @@ check('发送链画布重建（T205）：成功路径记标志，finally 只兜�
 });
 
 check('发送排队：模块已注册进构建顺序，且「待发送 N」标记挂在进度胶囊上', () => {
-  const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   if (!/'send-queue\.js'/.test(build)) {
     throw new Error("build_frontend.mjs 的顺序表里没有 'send-queue.js'——页面加载的 app.js 根本不含排队逻辑");
   }

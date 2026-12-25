@@ -712,7 +712,7 @@ export async function run() {
         if (!html.includes(needle)) throw new Error('index.html 缺 ' + needle);
       }
       if (/<select[^>]*id="tokenUsage/.test(html)) throw new Error('统计范围不应退回原生 select');
-      const buildSrc = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      const buildSrc = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
       if (!buildSrc.includes("'token-usage.js'")) throw new Error('构建 entries 未注册 token-usage.js');
       return true;
     });

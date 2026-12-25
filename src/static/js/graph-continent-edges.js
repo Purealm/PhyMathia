@@ -1,5 +1,5 @@
 // ===== 知识大陆 · 边与城市（路由几何/城市摆位/画布计划/边层渲染与 _kact/航线偏好/边弹层/边操作与撤销/连接模式）=====
-// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build_frontend.mjs。
+// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build/build_frontend.mjs。
 function _continentLinkMid(a, b) {
   // 二次贝塞尔（控制点上抬 lift）上 t=0.5 的点：与连线绘制同一公式，标签才落在弧上
   const mx = (a.cx + b.cx) / 2, my = (a.cy + b.cy) / 2;

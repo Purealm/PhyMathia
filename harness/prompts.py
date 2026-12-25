@@ -461,7 +461,7 @@ HARNESS_COACH_REPORT_PROMPT = """
 # 统计块拼进最后一条 user 消息尾部。匹配锚「已代你计算」是注入块独有措辞
 # （mock 剧本与 battery statsInjected 靠它区分「预注入」与第 1 档的查询回灌；
 # 不能用「整图学习结构统计」作锚——chat 相位的工具提示词里本就有这六个字），
-# 改措辞须同步 scripts/mock_upstream.mjs。
+# 改措辞须同步 scripts/bench/mock_upstream.mjs。
 def build_coach_stats_block(stats: dict) -> str:
     return (
         "\n\n【整图学习结构统计（服务端已代你计算，graph_stats 的结果；不要再调用 graph_stats）】\n"

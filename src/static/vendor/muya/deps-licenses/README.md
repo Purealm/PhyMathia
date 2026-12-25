@@ -1,6 +1,6 @@
 # Muya 构建期依赖的许可原文
 
-这些包不进 `src/static/vendor/` 当源码，而是在 `node scripts/build_muya.mjs` 时由 esbuild
+这些包不进 `src/static/vendor/` 当源码，而是在 `node scripts/build/build_muya.mjs` 时由 esbuild
 打进 `src/static/dist/muya.js`。按 MIT 的要求，「副本或实质部分」必须随附版权声明与
 许可全文，所以逐包把 LICENSE 放在这里。
 

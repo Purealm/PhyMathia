@@ -12,7 +12,7 @@
 // 同一套，收敛到这里免得五份拷贝各自漂移。
 //
 // 用法：
-//   import { startIsolatedServer } from './lib/test_server.mjs';
+//   import { startIsolatedServer } from '../lib/test_server.mjs';
 //   const srv = await startIsolatedServer({ port: 5086, label: 'phymathia-xxx' });
 //   process.on('exit', () => srv.stop());   // 兜底（process.exit 也会触发 exit 钩子）
 //   ... 用 srv.base 发请求/导航 ...

@@ -40,4 +40,4 @@
 - `phi-share-dark.svg` / `phi-share-light.svg`：独立 SVG（深/浅色各一版），浏览器打开即可看；
 - `phi-share-dark.png` / `phi-share-light.png`：同款 PNG，聊天里直接发图用；
 - `phi-preview.html`：自包含预览页（内嵌全部 CSS/JS），可切换主题与 idle/working/celebrate/error 状态。
-  **改了 `phi-pet.css` / `phi-pet.js` 后跑一次 `node scripts/sync_phi_preview.mjs`** 把两份内联副本刷成与源文件逐字一致（不跑就会出现「预览是新的、真机是旧的」）。
+  **改了 `phi-pet.css` / `phi-pet.js` 后跑一次 `node scripts/ops/sync_phi_preview.mjs`** 把两份内联副本刷成与源文件逐字一致（不跑就会出现「预览是新的、真机是旧的」）。

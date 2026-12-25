@@ -2,7 +2,7 @@
 // 全同步用例：①源码级静态契约（开关/上限/快照/独立任务行/取消/总闸/构建顺序）；
 // ②沙箱行为（可视节点判定、开关读写、上限、取消幂等、同节点重开先取消旧任务）。
 // 端到端（viz 后台时新提问秒开、刷新双线续跑、两条停止互不串台）在真机档
-// scripts/review_tasks_e2e.mjs / verify_stream_interrupt_persist.mjs。
+// scripts/gates/review_tasks_e2e.mjs / verify_stream_interrupt_persist.mjs。
 import fs from 'node:fs';
 import { check, sandbox, vm, readJs } from './_runner.mjs';
 
@@ -17,7 +17,7 @@ export async function run() {
     const entry = _read('graph-workflow-entry.js');
     const interact = readJs('graph-interact.js');
     const tasks = _read('tasks.js');
-    const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+    const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
 
     if (!/const VIZ_BG_MAX = 2/.test(bg)) throw new Error('viz 后台并发上限不是 2');
     if (!/VIZ_BG_ENABLED_KEY = 'phymathia_viz_background_enabled'/.test(bg)) {

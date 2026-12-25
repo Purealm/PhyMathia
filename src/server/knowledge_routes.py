@@ -331,7 +331,7 @@ async def api_get_family_suggestions(request: Request = None):
     return {"suggestions": suggestions, "clusters": clusters, "embedEnabled": True}
 
 
-# 双击 .pmu 的桌面启动器（scripts/utopia_opener/）把文件复制进 data/utopia_inbox/，
+# 双击 .pmu 的桌面启动器（scripts/ops/utopia_opener/）把文件复制进 data/utopia_inbox/，
 # 查看器（viewer.html?from=inbox&id=<名>）经此只读取回。写入不在 HTTP 面：唯一的
 # 投递方式是本机启动器的文件复制，杜绝任意写。
 _UtopiaInboxNameRe = re.compile(r'^[A-Za-z0-9_.-]{1,80}$')

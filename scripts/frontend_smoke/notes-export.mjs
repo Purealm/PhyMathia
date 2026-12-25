@@ -97,7 +97,7 @@ check('note-export：接线（知识菜单两入口 + 构建条目注册紧跟 k
   const menu = html.slice(html.indexOf('id="knowledgeMenu"'), html.indexOf('id="moreMenu"'));
   if (!menu.includes("window.exportSessionNote('html')")) throw new Error('知识菜单缺「导出笔记 · HTML」入口');
   if (!menu.includes("window.exportSessionNote('md')")) throw new Error('知识菜单缺「导出笔记 · Markdown」入口');
-  const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   const k = build.indexOf("'knowledge.js'");
   const n = build.indexOf("'note-export.js'");
   if (k < 0 || n < 0 || n < k) throw new Error('build 条目缺 note-export.js 或注册顺序不对');

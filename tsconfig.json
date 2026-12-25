@@ -1,5 +1,5 @@
 {
-  // 前端类型地基（2026-11-25，计划 P0）。页面加载的是 scripts/build_frontend.mjs
+  // 前端类型地基（2026-11-25，计划 P0）。页面加载的是 scripts/build/build_frontend.mjs
   // 把 entries 里 79 个无 import/export 的脚本拼成的**一个** <script>，因此 tsc 必须
   // 按「脚本」而非「模块」检查：module:none 让每个文件共享同一个全局作用域，跨文件
   // 裸名调用才看得见。改成 esnext 会让 79 个文件互不可见，检查全废。

@@ -273,7 +273,7 @@ class HarnessEventEnvTest(unittest.TestCase):
                 set_events_dir(original_dir)
 
     def test_metrics_split_test_traffic(self):
-        from scripts.harness_metrics import split_test_traffic
+        from scripts.bench.harness_metrics import split_test_traffic
         real = {"type": "review", "env": "user", "model": {"model": "mimo"}}
         marked = {"type": "review", "env": "test", "model": {"model": "mimo"}}
         legacy = {"type": "review", "model": {"model": "m"}}          # 遗留：无 env＋mock 名

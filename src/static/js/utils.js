@@ -25,7 +25,7 @@ function toastMsg(msg, ms) {
 // window.__PM_CLIENT_ERRORS__（最近 20 条，页面关闭即失），事后开控制台仍能取；
 // ③能上报时才 POST /api/log 把位置与堆栈落进服务端日志
 // （logs/server-<端口>.log，随轮转，不落任何持久存储；坐标可用
-// scripts/decode_client_error.mjs 解回源文件行号）。
+// scripts/ops/decode_client_error.mjs 解回源文件行号）。
 //
 // 582（2026-12-10）：单文件网页双击打开是 file://，没有服务端，上报必然失败；
 // 旧文案却无条件说「详情已记录」——提示撒谎、事后也无从查堆栈。现在按能否

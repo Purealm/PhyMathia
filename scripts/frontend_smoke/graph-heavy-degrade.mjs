@@ -203,7 +203,7 @@ check('509: 静态契约——阈值常量/两处接线/降级块三条特效/ca
   const selected = css.indexOf('[data-node-skin="candy"] .graph-node.selected');
   if (hover < 0 || hover < i) throw new Error('candy hover 规则必须在降级块之后（源序胜出保留悬停反馈）');
   if (selected < 0 || selected < i) throw new Error('candy selected 规则必须在降级块之后（同上）');
-  const viewer = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+  const viewer = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
   if (!viewer.includes("'graph-render.js'")) throw new Error('查看器构建未载 graph-render.js（降级不会进 viewer）');
   return true;
 });

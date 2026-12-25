@@ -1,5 +1,5 @@
 // ===== 知识大陆 · 海域与族表（图例与聚焦/领域指派与改名/海域覆盖 KV/批量归类 gate/族表编辑/纠正信号/新族候选）=====
-// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build_frontend.mjs。
+// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build/build_frontend.mjs。
 const CONTINENT_REGION_SOURCE_LABEL = {
   family: '按概念族推断',
   gate: 'Φ 归类',

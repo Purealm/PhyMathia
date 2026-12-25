@@ -448,7 +448,7 @@ class WorkflowSharedLayoutContractTest(unittest.TestCase):
     question→upstream。三条绊线重钉：公共前缀的锚从 analysis 行改为 question 行
     （同样在所有 upstream 之前，冻结性质不变）；分析请求预热天花板不变
     ＝system＋question。改这个行序前先重读 docs/dev/models-api.md「工作流链路
-    缓存」节与 scripts/workflow_cache_race_probe.py。"""
+    缓存」节与 scripts/bench/workflow_cache_race_probe.py。"""
 
     def _shared(self, upstream=()):
         ctx = {

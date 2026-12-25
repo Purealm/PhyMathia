@@ -995,8 +995,8 @@ check('graph-poster: 导出接线（菜单海报段 + 主包/查看器双注册�
     throw new Error('预览应现建快照（不依赖「刚导出过」的缓存）');
   }
   if (typeof sandbox.window.exportGraphPoster !== 'function') throw new Error('主包未暴露 exportGraphPoster');
-  const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
-  const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+  const bf = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
+  const bv = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
   if (!bf.includes("'graph-poster.js'")) throw new Error('主包缺 graph-poster.js');
   if (!bv.includes("'graph-poster.js'")) throw new Error('查看器包缺 graph-poster.js（查看器再导出同样可选海报）');
   if (bv.includes("'utopia-import.js'") || bv.includes("'utopia-html.js'")) {

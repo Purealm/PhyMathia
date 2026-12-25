@@ -56,7 +56,7 @@ export function run() {
     if (!/viz-preview-phi\.js\?v=[0-9A-Za-z]+/.test(html)) {
       throw new Error('预览页产物缺 ?v= 内容指纹（缓存 stale 会让主题修复不生效）');
     }
-    const build = read('scripts/build_frontend.mjs');
+    const build = read('scripts/build/build_frontend.mjs');
     if (!build.includes('previewHtmlFile') || !/viz-preview\.html cache version/.test(build)) {
       throw new Error('构建脚本未自动刷新预览产物指纹');
     }

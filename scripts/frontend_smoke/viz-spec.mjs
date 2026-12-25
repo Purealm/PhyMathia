@@ -561,7 +561,7 @@ export function run() {
   });
 
   check('viz-spec：12 张黄金样例全过校验且无提醒', () => {
-    const dir = 'scripts/viz_spec_golden';
+    const dir = 'scripts/gates/viz_spec_golden';
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
     if (files.length !== 12) throw new Error('黄金样例应有 12 张，实际 ' + files.length);
     files.forEach((f) => {
@@ -688,7 +688,7 @@ export function run() {
   });
 
   check('viz-spec：查看器/单文件 bundle 也载内容单渲染链', () => {
-    const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+    const bv = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
     if (!bv.includes("'viz-spec.js'")) throw new Error('查看器 bundle 没载 viz-spec.js');
     const rj = readJs('src/static/js/render.js');
     if (!rj.includes('vizSpecCardHtml') || !rj.includes('vizSpecRegisterCard')) {
@@ -698,7 +698,7 @@ export function run() {
   });
 
   check('viz-phi：预览页 bundle 也载内容单渲染链', () => {
-    const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+    const bf = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
     if (!bf.includes("'viz-spec.js'") || !bf.includes("'viz-phi.js'")) throw new Error('预览 bundle 没载 viz-spec.js');
     const pv = fs.readFileSync('src/static/js/viz-preview-phi.js', 'utf8');
     if (!pv.includes('vizPhiWriteBackSpec') || !pv.includes('vizSpecRenderHtml(toSpec)')) {

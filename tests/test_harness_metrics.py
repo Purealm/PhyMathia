@@ -18,7 +18,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 _SPEC = importlib.util.spec_from_file_location(
-    "harness_metrics", os.path.join(ROOT, "scripts", "harness_metrics.py"))
+    "harness_metrics", os.path.join(ROOT, "scripts", "bench", "harness_metrics.py"))
 metrics = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(metrics)
 

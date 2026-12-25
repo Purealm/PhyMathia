@@ -1,7 +1,7 @@
 // 484 生成断点续跑（2026-11-19）：续跑接线的冒烟守卫。
 // 全同步用例：①源码级静态契约（清扫暂缓/任务 id 落盘/重接流/停止掐服务端/水合钩子）；
 // ②沙箱行为（sanitizer 暂缓-登记-去重与旧口径回落、取消口按 busy+genTaskId 打 DELETE）。
-// 端到端（刷新重接流、宽限自动停、服务重启回落）在真机档 scripts/verify_generation_resume.mjs。
+// 端到端（刷新重接流、宽限自动停、服务重启回落）在真机档 scripts/gates/verify_generation_resume.mjs。
 import fs from 'node:fs';
 import { readJs, check, sandbox, vm } from './_runner.mjs';
 

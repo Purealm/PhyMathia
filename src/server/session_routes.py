@@ -1099,7 +1099,7 @@ async def api_delete_kv(key: str, request: Request = None):
 # 字段白名单＋长度截断后写一条 WARNING 进服务端日志（logs/server-<端口>.log，
 # 随 5MB 轮转），不落任何持久存储、无回读。本地单机应用不做鉴权；客户端已限流
 # （同错 30s 一次、单页最多 10 条），这里不再重复设闸。产物坐标（src/line/col）
-# 用 scripts/decode_client_error.mjs 解回源文件行号。
+# 用 scripts/ops/decode_client_error.mjs 解回源文件行号。
 
 _CLIENT_LOG_TEXT_FIELDS = (("kind", 40), ("msg", 500), ("src", 200), ("stack", 2000),
                            ("v", 40), ("href", 200), ("ua", 200))

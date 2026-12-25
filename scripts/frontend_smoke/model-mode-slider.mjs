@@ -10,7 +10,7 @@ import { readCss, check, sandbox, readJs } from './_runner.mjs';
 const html = fs.readFileSync('src/static/index.html', 'utf8');
 const cssPanels = readCss('src/static/css/styles-panels.css');
 const modelsSrc = readJs('src/static/js/models.js');
-const buildSrc = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+const buildSrc = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
 const sliderSrc = fs.readFileSync('src/static/js/thinking-slider.js', 'utf8');
 const uiSrc = fs.readFileSync('src/static/js/ui.js', 'utf8');
 

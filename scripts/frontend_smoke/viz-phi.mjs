@@ -658,10 +658,10 @@ export function run() {
       if (!edit.includes("typeof _VIZ_PHI_BRIDGE === 'string'") || !edit.includes('strip(_VIZ_PHI_BRIDGE)')) {
         throw new Error('写回未剥第四座桥');
       }
-      const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
       if (!build.includes("'viz-phi.js'")) throw new Error('构建 entries 未登记 viz-phi.js');
       if (!build.includes("'css/viz-phi.css'")) throw new Error('构建 cssAssets 未登记 viz-phi.css');
-      const viewer = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+      const viewer = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
       if (viewer.includes("'viz-phi.js'")) throw new Error('viewer 不该载 viz-phi.js');
       if (!html.includes('/dist/viz-phi.min.css')) throw new Error('index.html 未挂 viz-phi 样式');
       const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
@@ -804,9 +804,9 @@ export function run() {
       if (!previewJs.slice(previewSearchAt, previewSearchAt + 900).includes('opener.postMessage')) {
         throw new Error('预览页查找转发丢失');
       }
-      const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      const bf = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
       if (!bf.includes("'viz-selection-bridge.js'")) throw new Error('构建未登记 viz-selection-bridge.js');
-      if (!fs.readFileSync('scripts/build_viewer.mjs', 'utf8').includes("'viz-selection-bridge.js'")) {
+      if (!fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8').includes("'viz-selection-bridge.js'")) {
         throw new Error('viewer 构建未登记 viz-selection-bridge.js');
       }
       // 宿主配置行为：六项设置/位置/只读/按钮名单/默认问句/行数/Φ 发送链资格
@@ -949,7 +949,7 @@ export function run() {
         sandbox.window.__utopiaRealSessionStorage = prevReal;
       }
       // 查看器/单文件导出页不含可视化 Φ 与主应用发送链 → 追问能力位降级，复制/查找保留
-      const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+      const bv = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
       if (/['"]viz-phi\.js['"]/.test(bv) || /['"]harness\.js['"]/.test(bv)) {
         throw new Error('查看器构建不该载入 viz-phi.js/harness.js（只读产物）');
       }
@@ -1364,7 +1364,7 @@ export function run() {
       const openSrc = render.slice(openAt, openEnd);
       if (!openSrc.includes('convKey: String')) throw new Error('openVizNewTab ownerInfo 缺 convKey');
       if (!openSrc.includes('owner: ownerInfo')) throw new Error('openVizNewTab 推送未带 ownerInfo');
-      const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
       if (!build.includes("'viz-phi.js'") || !build.includes('previewEntries')) throw new Error('构建未登记 viz-phi/预览包');
       const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
       for (const sel of [

@@ -336,7 +336,7 @@ window.addEventListener('message', function (ev) {
 // 约定（system prompt 输出模块3b）：模拟物理系统的页面挂
 //   window.__PHYMATHIA_VIZ__ = { model, params, sample(){ return {t, energy:{...分量}} } }
 // 页面未声明约定 → 轮询超时静默退出，不回报、无角标——宁可漏报不可误报。
-// M0 spike（scripts/spike_viz_check/）三条结论已吸收：
+// M0 spike（scripts/archive/spike_viz_check/）三条结论已吸收：
 // ①探测必须轮询（迟挂约定页 1s 后才出现，DOMContentLoaded 一次性判定会漏）；
 // ②回传用 window["parent"] 写法（与主题桥一致，双保险穿过 _sanitizeVizHtml）；
 // ③采样 250ms×40 点回传原始序列，判卷在 parent 侧纯函数完成（见 _vizCheck* 一族）。

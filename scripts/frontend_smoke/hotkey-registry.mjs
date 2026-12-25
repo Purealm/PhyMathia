@@ -22,7 +22,7 @@ const ev = (key, opts) => Object.assign({
 
 export function run() {
   check('hotkey-registry: 新源文件已登记进 app.js 包，注册表覆盖 24 条真实存在的键', () => {
-    const build = readSrc('scripts/build_frontend.mjs');
+    const build = readSrc('scripts/build/build_frontend.mjs');
     if (!/'\s*hotkeys\.js\s*'/.test(build)) throw new Error('build_frontend.mjs 的 entries 漏登记 hotkeys.js');
     const block = registryBlock();
     for (const id of ['undo', 'redo', 'copy', 'paste', 'delete', 'escape', 'fullscreen', 'send',

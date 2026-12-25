@@ -78,4 +78,4 @@ jobs:
           npm run build:muya
 
       - name: Run frontend smoke suite
-        run: node scripts/frontend_smoke.mjs
+        run: node scripts/gates/frontend_smoke.mjs

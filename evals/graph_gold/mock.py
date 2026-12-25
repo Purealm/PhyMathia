@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """改图金样集专用 mock 上游（Python stdlib 版，不依赖 Node 网络栈）。
 
-与通用 scripts/mock_upstream.mjs 的区别：按「金样指令」精确回放正确工具调用，
+与通用 scripts/bench/mock_upstream.mjs 的区别：按「金样指令」精确回放正确工具调用，
 保证 --mock 模式下 30 条金样能跑出稳定的满分基线；GOLD_DEGRADE_EVERY=N 时
 按用例序号注入坏答案，用来端到端验证「尺子有灵敏度」（对应 --selftest 的纯本地 A/B）。
 

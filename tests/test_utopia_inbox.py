@@ -1,6 +1,6 @@
 """Utopia 快照收件箱（双击 .pmu 桌面启动器的服务端读取面）路由级测试.
 
-启动器（scripts/utopia_opener/open_pmu.py）把文件复制进 data/utopia_inbox/（唯一
+启动器（scripts/ops/utopia_opener/open_pmu.py）把文件复制进 data/utopia_inbox/（唯一
 写路径，本机文件操作），查看器经 GET /api/utopia/inbox/{name} 只读取回。这里用
 test_routes.py 的临时目录补丁模式，验证读取/404/非法名三态。
 """

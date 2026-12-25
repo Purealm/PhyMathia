@@ -134,7 +134,7 @@ check('多账号：静态契约（第 7 磁贴/弹窗骨架/构建注册/枚举�
   if (!idx.includes("localStorage.getItem('phymathia_account')")) throw new Error('内联主题脚本未感知账号指针');
   const cfg = fs.readFileSync('src/static/js/config.js', 'utf8');
   if (!cfg.includes('installAccountLsShim') || !cfg.includes('function lsKeys') || !cfg.includes('installAccountFetch')) throw new Error('config.js 缺垫片/枚举/包装实现');
-  const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   if (!build.includes("'accounts.js'")) throw new Error('构建未注册 accounts.js');
   if (!fs.readFileSync('src/static/js/accounts.js', 'utf8').includes('_RAW_LS.setItem(STORAGE_KEY_ACCOUNT')) throw new Error('账号指针必须写元键（_RAW_LS），防垫片加前缀');
   const sess = readJs('src/static/js/session.js');
@@ -554,7 +554,7 @@ check('回收站：静态契约（磁贴/弹窗骨架/保留天数控件默认7/
   }
   // T451：保留天数控件是自绘下拉，默认值落在 data-pm-value（原 select 的 selected）
   if (!idx.includes('id="trashRetentionPicker" data-pm-value="7"')) throw new Error('保留天数控件默认必须 7 天');
-  if (!fs.readFileSync('scripts/build_frontend.mjs', 'utf8').includes("'trash.js',")) throw new Error('trash.js 未注册进构建清单');
+  if (!fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8').includes("'trash.js',")) throw new Error('trash.js 未注册进构建清单');
   if (!readCss('src/static/css/styles.css').includes('.trash-toolbar')) throw new Error('缺回收站工具行样式');
   if (!fs.readFileSync('src/static/js/config.js', 'utf8').includes("STORAGE_KEY_TRASH_RETENTION = 'phymathia_trash_retention'")) throw new Error('config.js 缺保留天数缓存键');
   const trashSrc = fs.readFileSync('src/static/js/trash.js', 'utf8');

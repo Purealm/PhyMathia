@@ -64,7 +64,7 @@ class ResolveModelTargetGuardTest(unittest.TestCase):
         self.assertEqual(resolved["base_url"], "https://my-gateway.example.com/v1")
 
     def test_local_http_address_allowed_with_explicit_key(self):
-        # scripts/verify_phi_sessions.mjs 的 mock 上游形态：显式 apiKey + 127.0.0.1
+        # scripts/gates/verify_phi_sessions.mjs 的 mock 上游形态：显式 apiKey + 127.0.0.1
         resolved = review_mod._resolve_model({
             "provider": "custom", "model": "mock",
             "base_url": "http://127.0.0.1:9999/v1", "api_key": "mock",

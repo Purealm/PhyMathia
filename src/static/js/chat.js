@@ -724,7 +724,7 @@
 
           // 交互可视化缺失时后台补齐：先保存/展示主回答，模型生成完成后回填。
           // （stage2 源码审计按字符串定位本回调与 sourceSessionId 行，改结构前先看
-          // scripts/review_stage2_frontend.mjs 的 F 审计段）
+          // scripts/gates/review_stage2_frontend.mjs 的 F 审计段）
           if (typeof scheduleVisualizationInBackground === 'function') {
             // T281：回填按会话寻址。过去人切走（currentSessionId 已不等于
             // sourceSessionId）整段丢弃，这条回答从此没有可视化；现在交给

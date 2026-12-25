@@ -26,7 +26,7 @@ export function run() {
 
   check('node-fs-sentinel: 符号挂出且构建顺序在编辑件之前（entries 与 app.js 双在场）', () => {
     must();
-    const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+    const bf = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
     const sentAt = bf.indexOf("'node-fs-sentinel.js'");
     const editAt = bf.indexOf("'node-fs-edit.js'");
     if (sentAt < 0 || editAt < 0 || sentAt > editAt) return false;

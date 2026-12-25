@@ -3034,7 +3034,7 @@ check('配方导入导出 UI（P4）：管理面板接线＋applyRecipeImportTex
   if (!editSrc.includes('onclick="importRecipeFile()"')) throw new Error('管理面板缺导入按钮');
   if (!editSrc.includes('exportAllRecipes()')) throw new Error('管理面板缺导出全部');
   if (!editSrc.includes('file.text()')) throw new Error('导入未走文件文本读取');
-  const buildSrc = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const buildSrc = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   if (!buildSrc.includes("'graph-recipe-pack.js'")) throw new Error('graph-recipe-pack.js 未进构建顺序');
   // 行为：applyRecipeImportText（顶层函数声明 → vm 全局）落库＋反馈；失败逐条给原因不静默
   const packText = JSON.stringify({ _format: 'phymathia-recipe', version: 1, recipes: [_smokeValidRecipe()] });

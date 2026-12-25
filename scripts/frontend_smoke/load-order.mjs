@@ -3,15 +3,15 @@
 // 1.2MB 才继续解析后半页，期间不画屏；defer 后改为全 DOM 建完再执行。
 // 本域静态断言（读 index.html 原文）守住两个容易手滑回退的点：加载属性被改回
 // 同步、填版本号的内联脚本不再等 DOMContentLoaded。真正的执行时序冒烟沙箱
-// 覆盖不到（沙箱不读 index.html、不跑浏览器），由 scripts/verify_load_defer.mjs
+// 覆盖不到（沙箱不读 index.html、不跑浏览器），由 scripts/gates/verify_load_defer.mjs
 // 真机验。
 // 【文件名澄清，backlog 598】这里的 load-order 指页面级加载契约（defer／?v=／
 // 内联脚本时序），不守 src/static/js 各文件之间的加载/执行顺序；文件间顺序只由
-// scripts/build_frontend.mjs 的 entries 数组决定（拼接顺序＝原 index.html 脚本序），
+// scripts/build/build_frontend.mjs 的 entries 数组决定（拼接顺序＝原 index.html 脚本序），
 // 要调顺序去改那里，别来这份冒烟里找顺序断言。
 // 不碰共享 localStorage 键；纯同步段，注册在薄壳尾部（token-usage 之后）。
 import { check, fs, code, bundleMap, sandbox, vm, readJs } from './_runner.mjs';
-import { decodePosition } from '../decode_client_error.mjs';
+import { decodePosition } from '../ops/decode_client_error.mjs';
 
 const readIndex = () => fs.readFileSync('src/static/index.html', 'utf8');
 

@@ -29,12 +29,12 @@ muya/
 ## 构建
 
 ```bash
-node scripts/build_muya.mjs        # 或 npm run build:muya
-node scripts/verify_muya_bundle.mjs  # 或 npm run verify:muya（真 Chromium 加载产物）
+node scripts/build/build_muya.mjs        # 或 npm run build:muya
+node scripts/gates/verify_muya_bundle.mjs  # 或 npm run verify:muya（真 Chromium 加载产物）
 ```
 
 产出 `src/static/dist/muya.js`（ESM）与 `src/static/dist/muya.css`。构建期依赖钉在
-`package.json` 的 `devDependencies`；esbuild 的桩/全局替身全部在 `scripts/build_muya.mjs`
+`package.json` 的 `devDependencies`；esbuild 的桩/全局替身全部在 `scripts/build/build_muya.mjs`
 头注释里逐条记了理由（katex/dompurify 走 `src/static/vendor/` 现成全局，不重复打包）。
 
 ## 我们改了什么
@@ -42,16 +42,16 @@ node scripts/verify_muya_bundle.mjs  # 或 npm run verify:muya（真 Chromium �
 - **上游 `lib/` 零改动**（可直接与 tarball 逐字节比对）。
 - 应用层的哨兵化（`<formula>` / viz / mermaid / 表格替换成 `\u0000PHY<n>\u0000`）在
   `src/static/js/node-fs-sentinel.js`，不在本目录。
-- 构建期桩（`import.meta.glob`、katex/dompurify 全局、图片内联）只在 `scripts/build_muya.mjs`。
+- 构建期桩（`import.meta.glob`、katex/dompurify 全局、图片内联）只在 `scripts/build/build_muya.mjs`。
 - 样式覆盖（极光磨砂皮肤）只在 `src/static/css/`，不改 `lib/` 里的 CSS。
 
 ## 升级步骤（手抄，没有 npm 包）
 
 1. 记下新 commit；按上面的取法下载 tarball，整目录替换 `lib/`。
 2. 用新 commit 的仓库根 `LICENSE` 覆盖本目录 `LICENSE`。
-3. 对照上游 `package.json` 检查 `scripts/build_muya.mjs` 文件头列的构建依赖，更新
+3. 对照上游 `package.json` 检查 `scripts/build/build_muya.mjs` 文件头列的构建依赖，更新
    `package.json` 的 `devDependencies` 与 `deps-licenses/`。
-4. `node scripts/build_muya.mjs`，记体积；跑 `node scripts/spike_muya_roundtrip.mjs` 确认
+4. `node scripts/build/build_muya.mjs`，记体积；跑 `node scripts/archive/spike_muya_roundtrip.mjs` 确认
    round-trip 闸门仍过（探针用的是 `vendor/muya` 临时目录，先把新 lib 放过去）。
 5. 真机四连回归（`docs/archive/节点编辑接入Muya-总体计划-2026-12-08.md` §4-P3 验收），再更新 `src/static/vendor/THIRD-PARTY-NOTICES.md` 的
    commit 与升级记录。

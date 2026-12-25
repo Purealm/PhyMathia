@@ -1,5 +1,5 @@
 // ===== 知识大陆 · 布局引擎（亲缘排序/海域划分/网格与蛇形/抖动与位移场/海岸线/风格开关）=====
-// 自 graph-continent.js 拆出（2026-10-04，T36）。本文件与其余 graph-continent-*.js 同为顶层经典脚本、共享全局声明，加载顺序以 scripts/build_frontend.mjs 的 entries 为准（本组连续、view 必须最后：window.* 测试导出在彼处集中执行）。
+// 自 graph-continent.js 拆出（2026-10-04，T36）。本文件与其余 graph-continent-*.js 同为顶层经典脚本、共享全局声明，加载顺序以 scripts/build/build_frontend.mjs 的 entries 为准（本组连续、view 必须最后：window.* 测试导出在彼处集中执行）。
 // 记 2 分（人的认定是最强证据）。主题层面的亲近用布局表达，一根线都不用画。
 const CONTINENT_KIN_STRONG = 1;
 const CONTINENT_KIN_WEAK = 0.3;

@@ -61,7 +61,7 @@ Muya（MarkText 的编辑器引擎）**没有 npm 发版**，`src/muya/package.j
 不可安装，只能按 commit 钉。本轮取 `marktext@d2bbc64931529273d573577988ade53e00b24b4b`
 的 `src/muya/lib/`（不拷 1.4 MB 的 `themes/`）。`lib/` 与上游逐字节一致，**本项目没有改过
 vendor 源码**：哨兵化在应用层 `src/static/js/node-fs-sentinel.js`，构建期桩（替代
-`import.meta.glob`、katex/dompurify 全局、图片内联）只在 `scripts/build_muya.mjs`，皮肤覆盖
+`import.meta.glob`、katex/dompurify 全局、图片内联）只在 `scripts/build/build_muya.mjs`，皮肤覆盖
 只在 `src/static/css/`。升级步骤与商标限制见 `muya/README.md`；构建产物
 `src/static/dist/muya.js`／`muya.css` 入库但**勿手改**。
 

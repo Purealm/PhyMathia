@@ -558,7 +558,7 @@ def test_eval_script_prefers_jsonl_exact(tmp_path):
     """评估脚本：有留痕的设备走 JSONL 精确口径，无留痕走账本反解兜底。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location(
-        "review_profile_eval", os.path.join(ROOT, "scripts", "review_profile_eval.py"))
+        "review_profile_eval", os.path.join(ROOT, "scripts", "gates", "review_profile_eval.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     # 设备 A：有 JSONL 留痕（精确 p̂）；设备 B：只有账本（反解兜底）

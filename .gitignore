@@ -87,7 +87,7 @@ node_modules
 # app.js.map 每次前端构建全量变化（约 7MB，含源码全文），不入库
 src/static/dist/app.js.map
 evals/reports/
-scripts/battery-*.json
+scripts/archive/battery-results/
 out-*.json
 out_*.json
 

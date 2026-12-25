@@ -5,7 +5,7 @@
 - ``package.json`` / ``package-lock.json``（npm 版本）
 - ``src/server/llm_common.py`` 的 ``PHYMATHIA_USER_AGENT``（opencode.ai 出网 UA）
 
-改版本只走 ``node scripts/bump_version.mjs <x.y.z>``（或 ``npm run version:bump -- <x.y.z>``）；
+改版本只走 ``node scripts/build/bump_version.mjs <x.y.z>``（或 ``npm run version:bump -- <x.y.z>``）；
 本测试防止有人只改一处导致前端、产物、UA 各自报不同版本。
 """
 

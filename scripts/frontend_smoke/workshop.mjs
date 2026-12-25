@@ -278,7 +278,7 @@ export async function run() {
   });
 
   check('节点工坊：源码契约——构建已登记、创造入口已改道、旧对话留窄口', () => {
-    const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+    const build = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
     if (!build.includes("'graph-workshop.js'")) throw new Error('graph-workshop.js 没登记进构建 entries（会静默不进包）');
     const harnessSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
     if (!/id === 'preset'[\s\S]{0,160}openRecipeWorkshop/.test(harnessSrc)) throw new Error('模式「创造」没有改道工坊');

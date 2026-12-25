@@ -1,5 +1,5 @@
 // ===== 知识大陆 · 细节探索（城市重逢清单/问 Φ/折叠清单/搜索与跳转）=====
-// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build_frontend.mjs。
+// 自 graph-continent.js 拆出（2026-10-04，T36）。顶层经典脚本共享全局，顺序见 scripts/build/build_frontend.mjs。
 // 该岛命中这条共享概念的全部卡（服务端未给 owners 时退回代表卡一张）
 function _continentIslandCards(entry, sessionId, fallbackItemId, idx) {
   const owners = (entry && entry.owners) || [];

@@ -491,7 +491,7 @@ export function run() {
   });
 
   check('node-fs-toolbar: 构建顺序在 graph-custom 之后、app.js 产物已含本模块', () => {
-    const bf = readSrc('scripts/build_frontend.mjs');
+    const bf = readSrc('scripts/build/build_frontend.mjs');
     const a = bf.indexOf("'graph-custom.js'");
     const b = bf.indexOf("'node-fs-toolbar.js'");
     if (a < 0 || b < 0 || b < a) return false;
@@ -957,7 +957,7 @@ export function run() {
   });
 
   check('node-fs-edit: 构建顺序在 node-fs-toolbar 之后、app.js 产物已含本模块', () => {
-    const bf = readSrc('scripts/build_frontend.mjs');
+    const bf = readSrc('scripts/build/build_frontend.mjs');
     const a = bf.indexOf("'node-fs-toolbar.js'");
     const b = bf.indexOf("'node-fs-edit.js'");
     if (a < 0 || b < 0 || b < a) return false;
@@ -1434,7 +1434,7 @@ export function run() {
   });
 
   check('node-fs-fmt: 构建登记在 node-fs-edit 之后；样式两处各有一份（类名同名）', () => {
-    const buildSrc = readSrc('scripts/build_frontend.mjs');
+    const buildSrc = readSrc('scripts/build/build_frontend.mjs');
     if (!(buildSrc.indexOf("'node-fs-edit.js'") < buildSrc.indexOf("'node-fs-fmt.js'"))) throw new Error('构建顺序不对');
     const css = readCss('src/static/css/graph-override.css');
     for (const needle of ['.nfs-fmt-b', '.nfs-fmt-block', '.nfs-fmt-link[hidden]', '.nfs-fmt-g']) {
@@ -1686,7 +1686,7 @@ export function run() {
       if (!/display:\s*none/.test(blk)) throw new Error(dead + ' 还没藏干净');
     }
     // 构建链路：懒加载产物同样走 CSS 压缩管道
-    const build = readSrc('scripts/build_frontend.mjs');
+    const build = readSrc('scripts/build/build_frontend.mjs');
     if (!build.includes("'css/muya-skin.css', 'dist/muya-skin.min.css'")) throw new Error('构建管道缺 muya-skin');
     if (!fs.existsSync('src/static/dist/muya-skin.min.css')) throw new Error('dist/muya-skin.min.css 不存在，先跑 npm run build:js');
     return true;

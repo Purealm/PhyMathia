@@ -82,7 +82,7 @@ check('utopia: 单文件网页导出（防截断转义 + 大图限流 + 双通�
     throw new Error('查看器入口匹配退回钉死目录/查询串 → /dist/viewer.js?v= 注入不到内嵌快照');
   }
   // 成品自检（2026-11-23，backlog 574）：资源取不到不再悄悄剔掉——记名、拦下交付。
-  // 这里钉静态契约；「真导出 → 真打开」在 scripts/verify_utopia_html_export.mjs（真机档）。
+  // 这里钉静态契约；「真导出 → 真打开」在 scripts/gates/verify_utopia_html_export.mjs（真机档）。
   for (const need of ['function utopiaHtmlVerifyPacked', 'function _utopiaRenderCheck', 'window.utopiaHtmlVerifyPacked = utopiaHtmlVerifyPacked']) {
     if (!uh.includes(need)) throw new Error('缺成品自检：' + need);
   }
@@ -123,7 +123,7 @@ check('utopia: 单文件网页导出（防截断转义 + 大图限流 + 双通�
   const shims = fs.readFileSync('src/static/js/viewer-shims.js', 'utf8');
   if (!shims.includes('window.__UTOPIA__.state = {}')) throw new Error('空查看器未补默认图状态（pan 缺失会抛 setting x）');
   if (!shims.includes('s.pan = { x: 80, y: 80 }')) throw new Error('空查看器默认 pan 缺失');
-  const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const bf = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   if (!bf.includes("'utopia-html.js'")) throw new Error('主包缺 utopia-html.js');
   return true;
 });
@@ -300,7 +300,7 @@ check('utopia: .pmu 快照格式（解析校验/摘要/文件名 + 导出接线 
   if (!ge.includes('graphExportUtopia')) throw new Error('导出菜单缺 Utopia 快照入口');
   if (!ge.includes('window.exportUtopiaSnapshot')) throw new Error('入口未调快照导出');
   // 查看器只读边界：打包子集含渲染子系统与桩，且绝不含会话/AI/检测/Φ 包
-  const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+  const bv = fs.readFileSync('scripts/build/build_viewer.mjs', 'utf8');
   for (const need of ['viewer-shims.js', 'graph-render.js', 'graph-workflow.js', 'utopia.js', 'viewer-main.js']) {
     if (!bv.includes(`'${need}'`)) throw new Error('查看器打包缺 ' + need);
   }
@@ -329,7 +329,7 @@ check('utopia: .pmu 快照格式（解析校验/摘要/文件名 + 导出接线 
 });
 
 check('graph-contextmenu: 打包注册与产物符号（静态断言）', () => {
-  const buildSrc = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+  const buildSrc = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
   // 注册的相对顺序：graph-export.js → utopia.js → graph-contextmenu.js → knowledge.js
   // （utopia.js 与 graph-export.js 同属导出族；右键菜单须在 graph-export 之后注册）
   let last = -1;

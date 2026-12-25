@@ -132,7 +132,7 @@ def _resolve_messages_path(session_id: str, account: str = DEFAULT_ACCOUNT) -> P
 # 为什么必须两处都读：本机 53 个会话里 48 个没有消息文件（聊天流从没落盘），
 # 但内容其实还在画布节点里（物理/数学视角、交互可视化、追问卡）。只按消息文件
 # 判断会得出「历史全丢了」的错误结论（2026-11-19 自己踩过，用户当场纠正）。
-# 归档是纯派生副本：删了可由 kv/消息重建（scripts/backfill_history_archive.py），
+# 归档是纯派生副本：删了可由 kv/消息重建（scripts/ops/backfill_history_archive.py），
 # 不参与任何读写决策。
 #
 # 归档只在消息保存链重写，节点改动不触发（2026-11-24 拍板不加：改画布就重写是在保存

@@ -1,6 +1,6 @@
 // 改图金样集评分器（零依赖纯函数）。
 //
-// 与 scripts/harness_battery.mjs 的分工：battery 断言「operations 的形状」，
+// 与 scripts/bench/harness_battery.mjs 的分工：battery 断言「operations 的形状」，
 // 本评分器断言「改完之后的结果图」——同一批操作各自合法、合起来没达成指令，
 // battery 全绿而这里必须红。失败按四桶归因，供优化排优先级。
 //

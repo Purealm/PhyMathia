@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { graphById } from '../../scripts/harness_graphs.mjs';
+import { graphById } from '../../scripts/bench/harness_graphs.mjs';
 import { startIsolatedServer } from '../../scripts/lib/test_server.mjs';
 import { gradeCase, diffBaseline, selftest, BUCKETS, BUCKET_LABELS } from './grader.mjs';
 import { installHttpFetch } from './http_fetch.mjs';

@@ -5,7 +5,7 @@
 Φ 助手的「改图模式」是你说一句自然语言（例如「把导数节点的公式改成 F=ma」），
 模型给出一串改图操作，前端预览后应用到探索网画布上。以前只有两类检查：
 
-- `scripts/harness_battery.mjs`：检查模型吐出来的「操作清单」**形状**对不对；
+- `scripts/bench/harness_battery.mjs`：检查模型吐出来的「操作清单」**形状**对不对；
 - `evals/`：检查主聊天的**问答**质量。
 
 两者都没回答最要紧的问题：**改完之后，那张图到底变成我说的样子了吗？**
@@ -108,7 +108,7 @@ node evals/graph_gold/run.mjs --help
 | 字段 | 说明 |
 |---|---|
 | `id` | 唯一编号，如 `gg-031` |
-| `graph` | 起始图夹具：`G1` / `G2` / `G3`（见 `scripts/harness_graphs.mjs`） |
+| `graph` | 起始图夹具：`G1` / `G2` / `G3`（见 `scripts/bench/harness_graphs.mjs`） |
 | `bucket` | 题目类别，用于报告分组：update/delete/edge/create/chat/scope/evaluate/expand/cross/compound |
 | `instruction` | 用户说的那句话 |
 | `focus` | 聚焦的节点 id 列表（可空） |

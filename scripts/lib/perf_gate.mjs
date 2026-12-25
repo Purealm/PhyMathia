@@ -30,7 +30,7 @@
 //   手势段：追加 46 连线、zoom 基线 ≈1.6 起摆 ×1.16^6↔×0.84^6 跨 2.0–2.2 滞回带
 //     （2/3 两个基线出自 debug_zoom_flicker.mjs 这个配置）。
 //
-// 用法：npm run perf:gate（入口 scripts/perf_gate.mjs 薄壳）。不并入 verify（要
+// 用法：npm run perf:gate（入口 scripts/gates/perf_gate.mjs 薄壳）。不并入 verify（要
 // 浏览器、近一分钟），按 AGENTS 硬规则 4「性能档」口径在改画布 CSS/JS 时手动跑一次。
 // 隔离实例口径（T415）：自带临时数据目录第二实例，绝不连真机 5050。
 import { chromium } from 'playwright';
