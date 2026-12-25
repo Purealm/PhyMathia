@@ -147,9 +147,11 @@ On first launch, the script creates a virtual environment, installs dependencies
 **Option 2: Manual Start**
 
 ```bash
-pip install -r requirements.txt
+pip install .
 python3 src/main.py
 ```
+
+All dependencies are declared in `pyproject.toml` (Python ≥ 3.11 required).
 
 Open **http://localhost:5050** in your browser.
 
@@ -186,8 +188,9 @@ curl http://localhost:5050/health        # Returns {"status":"ok",...} when heal
 For developers running the test suite:
 
 ```bash
+pip install ".[dev]"                     # Dev/test tools (pytest, ruff; run once first)
 python3 -m pytest tests/ -q              # Backend unit tests
-node scripts/frontend_smoke.mjs          # Frontend smoke tests (run npm install first)
+node scripts/gates/frontend_smoke.mjs          # Frontend smoke tests (run npm install first)
 ```
 
 ---

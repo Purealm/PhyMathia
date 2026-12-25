@@ -1,3 +1,35 @@
+[project]
+name = "phymathia"
+version = "1.5.2"  # 与 src/static/js/config.js 的 APP_VERSION 同步；本包仅作依赖清单，不打包项目代码
+requires-python = ">=3.11"
+# Python 依赖唯一真源（原 requirements.txt 已并入此处）
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.32,<1",
+    "httpx>=0.27,<1",
+    "pypdf>=4,<6",
+    "python-docx>=1,<2",
+    "python-pptx>=1,<2",
+    "rapidocr-onnxruntime>=1.3,<2",
+    # 扫描版 PDF 页转图（T382）：抽不出字的 PDF 页渲染成 JPEG 走图片通道；缺失时静默降级为「未提取到文本」占位
+    "pypdfium2>=4,<5",
+    # 本地 embedding 模型（models/bge-small-zh-v1.5，ONNX）推理依赖；缺失时向量证据与语义投影静默降级
+    "numpy>=1.26,<3",
+    "onnxruntime>=1.20,<2",
+    "tokenizers>=0.20,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9,<10",
+    "ruff==0.17.8",
+]
+
+# 纯依赖清单项目：显式置空，禁止 setuptools 自动把 src/、harness/、scripts/ 等目录当包打进 wheel
+[tool.setuptools]
+packages = []
+py-modules = []
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests", "."]
@@ -15,7 +47,7 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-# 基线规则集（暂不卡 CI，供本地增量清理参考）
+# 规则集：全量存量告警尚未清零，CI 只对新增/改动的行卡点（全量可本地跑 ruff check 参考）
 select = ["E", "F", "W"]
 ignore = [
     "E501",  # 中文长注释与提示词模板较多

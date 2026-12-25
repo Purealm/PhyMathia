@@ -141,9 +141,11 @@ cd PhyMathia
 **方式二：手动启动（两条命令）**
 
 ```bash
-pip install -r requirements.txt
+pip install .
 python3 src/main.py
 ```
+
+依赖统一声明在 `pyproject.toml`（Python 需 ≥3.11）。
 
 启动后浏览器打开 **http://localhost:5050** 即可。想换端口用 `-p`，例如 `python3 src/main.py -p 8080`；一键启动换端口用 `PHYMATHIA_PORT=8080 ./start.sh`（Linux / macOS）。
 
@@ -177,8 +179,9 @@ curl http://localhost:5050/health        # 返回 {"status":"ok",...} 即服务�
 开发者可另跑自动化测试确认环境完整：
 
 ```bash
+pip install ".[dev]"                     # 开发/测试依赖（pytest、ruff，首次跑测试前装一次）
 python3 -m pytest tests/ -q              # 后端单测
-node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装依赖）
+node scripts/gates/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装依赖）
 ```
 
 ---

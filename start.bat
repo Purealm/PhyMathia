@@ -15,7 +15,7 @@ if not exist "%PY%" (
         py -3 -m venv .venv-windows
     )
     %PY% -m pip install --upgrade pip
-    %PY% -m pip install -r requirements.txt
+    %PY% -m pip install .
 )
 
 rem 轮询 /health，服务真正就绪后再打开浏览器（最多等 60 秒，避免先开页面后起服务）

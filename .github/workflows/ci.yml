@@ -13,17 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 增量 ruff 需要拿到基准提交做 diff
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest
+          python -m pip install ".[dev]"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -52,8 +55,84 @@ jobs:
           npm run check:ctx
           npm run check:important
 
+      # 只卡本次新增/改动的行：同文件未改动行的存量告警不拦，避免碰老文件就被历史旧账卡红
+      - name: Ruff check (changed Python lines)
+        env:
+          RUFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          def git_out(*args):
+              return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+
+          base = os.environ.get("RUFF_BASE", "").strip()
+          if not base or base == "0" * 40 or subprocess.run(
+              ["git", "cat-file", "-e", f"{base}^{{commit}}"], stderr=subprocess.DEVNULL
+          ).returncode != 0:
+              base = "HEAD~1"
+
+          files = [
+              f for f in git_out("diff", "--name-only", "--diff-filter=ACMR", base, "HEAD", "--", "*.py").splitlines()
+              if os.path.isfile(f)
+          ]
+          if not files:
+              print("无新增/修改的 Python 文件，跳过 ruff check")
+              sys.exit(0)
+
+          added = {}
+          cur = None
+          for line in git_out("diff", "--unified=0", base, "HEAD", "--", "*.py").splitlines():
+              if line.startswith("+++ b/"):
+                  cur = line[6:]
+                  added.setdefault(cur, set())
+              elif line.startswith("@@") and cur:
+                  m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+                  if m:
+                      start = int(m.group(1))
+                      count = int(m.group(2) or 1)
+                      added[cur].update(range(start, start + count))
+
+          proc = subprocess.run(
+              [sys.executable, "-m", "ruff", "check", "--force-exclude", "--output-format=json", *files],
+              capture_output=True, text=True,
+          )
+          if proc.returncode not in (0, 1):
+              sys.stderr.write(proc.stderr)
+              sys.exit(proc.returncode)
+          try:
+              findings = json.loads(proc.stdout)
+              assert isinstance(findings, list)
+          except Exception:
+              # ruff 未运行成功（如模块缺失）时退出码也可能是 1，绝不能把空输出当 0 告警放行
+              print("ruff 执行异常，未返回合法 JSON 输出：", proc.stderr, file=sys.stderr)
+              sys.exit(1)
+          added_abs = {os.path.abspath(k): v for k, v in added.items()}
+          hits = []
+          for f in findings:
+              lines = set(range(f["location"]["row"], f["end_location"]["row"] + 1))
+              if lines & added_abs.get(os.path.abspath(f["filename"]), set()):
+                  hits.append(f)
+          if hits:
+              for f in hits:
+                  code = f.get("code") or "ruff"
+                  rel = os.path.relpath(f["filename"])
+                  print(f"::error file={rel},line={f['location']['row']},col={f['location']['column']}::{code} {f['message']}")
+              print(f"✗ 改动行触发 {len(hits)} 条 ruff 问题（忽略同文件未改动行的存量告警 {len(findings) - len(hits)} 条）")
+              sys.exit(1)
+          print(f"✓ 改动行 ruff 检查通过（检查 {len(files)} 个改动文件，忽略存量告警 {len(findings)} 条）")
+          PY
+
       - name: Python test suite
         run: python -m pytest tests/ -q
+
+      - name: InnerHTML safety report (non-blocking)
+        continue-on-error: true
+        run: npm run check:innerhtml
 
   frontend-smoke:
     name: Frontend Smoke

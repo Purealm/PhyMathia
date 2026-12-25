@@ -24,9 +24,9 @@ port_busy() {
     "$PY" -c "import socket;s=socket.socket();s.settimeout(0.5);exit(0 if s.connect_ex(('127.0.0.1',$PORT))==0 else 1)" 2>/dev/null
 }
 
-# 依赖指纹标记：requirements.txt 未变则跳过安装（离线可启动）；变更后自动重装
+# 依赖指纹标记：pyproject.toml 未变则跳过安装（离线可启动）；变更后自动重装
 req_hash() {
-    "$PY" -c "import hashlib;print(hashlib.sha256(open('requirements.txt','rb').read()).hexdigest())" 2>/dev/null || true
+    "$PY" -c "import hashlib;print(hashlib.sha256(open('pyproject.toml','rb').read()).hexdigest())" 2>/dev/null || true
 }
 NEED_INSTALL=1
 if [ -x "$PY" ] && [ -f "$DEPS_MARKER" ] && [ "$(cat "$DEPS_MARKER" 2>/dev/null || true)" = "$(req_hash)" ]; then
@@ -39,7 +39,7 @@ if [ "$NEED_INSTALL" -eq 1 ]; then
         python3 -m venv --copies "$VENV_DIR" || { echo "创建虚拟环境失败：请先安装 python3-venv"; exit 1; }
     fi
     "$PY" -m pip install --upgrade pip
-    "$PY" -m pip install -r requirements.txt || { echo "依赖安装失败，请检查网络后重试"; exit 1; }
+    "$PY" -m pip install . || { echo "依赖安装失败，请检查网络后重试"; exit 1; }
     printf '%s' "$(req_hash)" > "$DEPS_MARKER"
 fi
 
