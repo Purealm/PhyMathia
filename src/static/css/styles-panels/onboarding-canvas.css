@@ -1094,6 +1094,87 @@
       letter-spacing: 0.05em;
     }
 
+    /* HTML 生成等待态（2026-12-25，来源 gemini_rgb.html 循环点阵态）：
+       RGB 点阵流体波浪铺满正文区。壳自带深色实底防首帧前透白；颜色集中定义在 --vw-* 令牌位。
+       不加 backdrop-filter / 元素滤镜——与 ui-glass.md「重活让路」口径一致，GPU 开销只留 WebGL 画布本身。 */
+    .viz-wave-loading {
+      --vw-bg: #0b0c0e;
+      --vw-ink: #eef3ff;
+      --vw-ink-dim: rgba(214, 224, 246, 0.82);
+      --vw-pill-bg: rgba(10, 12, 20, 0.68);
+      --vw-pill-border: rgba(255, 255, 255, 0.14);
+      --vw-icon: #8ab4f8;
+      position: relative;
+      display: block;
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 240px;
+      border-radius: var(--r-lg);
+      background-color: var(--vw-bg);
+      overflow: hidden;
+      isolation: isolate;
+      user-select: none;
+    }
+    .graph-custom-node-render:has(> .viz-wave-loading),
+    .graph-blank-content:has(> .viz-wave-loading) {
+      display: flex;
+      flex-direction: column;
+    }
+    .viz-wave-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+    }
+    .viz-wave-overlay {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      display: flex;
+      align-items: flex-start;
+      pointer-events: none;
+    }
+    .viz-wave-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 6px 10px;
+      border-radius: var(--r-xl);
+      background-color: var(--vw-pill-bg);
+      border: 1px solid var(--vw-pill-border);
+      color: var(--vw-ink);
+      font-size: var(--fs-xs);
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    .viz-wave-icon {
+      flex: none;
+      color: var(--vw-icon);
+      animation: vizWaveSparkle 2.6s ease-in-out infinite;
+    }
+    .viz-wave-title {
+      color: var(--vw-ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .viz-wave-sep, .viz-wave-meta {
+      color: var(--vw-ink-dim);
+      font-variant-numeric: tabular-nums;
+      flex: none;
+    }
+    @keyframes vizWaveSparkle {
+      0%, 100% { transform: scale(0.92) rotate(0deg); opacity: 0.78; }
+      50% { transform: scale(1.12) rotate(30deg); opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .viz-wave-icon { animation: none; }
+    }
+
     /* 全屏覆盖层 */
     .viz-fullscreen-overlay {
       position: fixed;

@@ -667,6 +667,8 @@ function _graphNodeHtmlSig(node, messages, state) {
   const parts = [
     node.id, node.kind, node.moduleKey, node.messageIndex, node.isRoot, node.isBranch,
     node.minimized, node.hidden, node.manual, node.busy, node.status,
+    // HTML 生成等待波浪（_generatingVizNodes 不落在 node.busy 上）：忙态翻转须使补丁签名失效
+    (typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(node)) ? 1 : 0,
     node.customWidth, node.customHeight, node.content, node.analysis, node.label, node.items,
     message ? message.content : null,
     message ? message.branchLabel : null,

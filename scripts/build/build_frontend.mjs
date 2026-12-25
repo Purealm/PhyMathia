@@ -44,6 +44,10 @@ const entries = [
   'viz-spec-runtime-mech.js',
   'viz-spec.js',
   'viz-selection-bridge.js',
+  // HTML 生成等待态（2026-12-25）：RGB 点阵流体波浪（amp 1.8 / 暗部上限 36%）。
+  // 必须在 render.js / graph-render-cards.js 之前（顶层 const 供加载期零引用、运行期函数调用），
+  // 加载期零 DOM 依赖（MutationObserver 只在真实浏览器 nodeType=9 下启动）。
+  'viz-wave-loader.js',
   'render-viz.js',
   'render.js',
   // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。

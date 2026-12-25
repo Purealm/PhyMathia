@@ -191,7 +191,13 @@ async function _streamCustomNodeResponse(resp, node, opts) {
       // 可视化卡片一旦挂载就不再每帧重建 iframe（巨型可视化反复重载 = “全屏节点不停闪”的直接来源），
       // 流式中只更新源码文本框；内容完成时由统一渲染一次性重新挂载。
       const vizMounted = renderBox && (renderBox.querySelector('.viz-card') || renderBox.querySelector('.viz-iframe'));
-      if (renderBox && live && !vizMounted) {
+      const waveBox = renderBox ? renderBox.querySelector('.viz-wave-loading') : null;
+      const waveStillNeeded = !!(renderBox && live && typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(live));
+      if (waveStillNeeded && waveBox) {
+        // HTML 生成等待波浪在挂时只刷新秒数读数、不重建 innerHTML——否则 250ms 一帧会反复销毁
+        // WebGL 上下文并从头重播。生成结束（busy=false）waveStillNeeded 转 false，走原路径换上成品。
+        if (typeof vizHtmlWaveUpdateMeta === 'function') vizHtmlWaveUpdateMeta(renderBox);
+      } else if (renderBox && live && !vizMounted) {
         renderBox.innerHTML = _renderCustomNodeContentHtml(live);
         if (typeof renderMath === 'function') renderMath(renderBox);
         if (typeof _initVizIframes === 'function') _initVizIframes(renderBox);

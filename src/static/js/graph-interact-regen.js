@@ -355,9 +355,15 @@ async function generateVizNode(nodeId, fromQueue = false, handoffTaskId = null) 
     if (typeof showToast === 'function') showToast('交互可视化已生成');
   };
   if (!fromQueue && typeof vizBgLaunchMessage === 'function'
-      && vizBgLaunchMessage(nodeId, _run, () => _generatingVizNodes.delete(nodeId))) {
+      && vizBgLaunchMessage(nodeId, _run, () => {
+        _generatingVizNodes.delete(nodeId);
+        const afterBgNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+        if (afterBgNode && typeof _refreshWorkflowNodeUi === 'function') _refreshWorkflowNodeUi(afterBgNode);
+      })) {
     if (handoffTaskId && typeof _taskFinish === 'function') _taskFinish(handoffTaskId, 'done', '已转后台');
     _generatingVizNodes.add(nodeId);
+    // 立刻刷新卡面：消息派生 viz 节点不靠 node.busy 置忙，不刷则要等成品落盘才第一次重绘
+    if (typeof _refreshWorkflowNodeUi === 'function') _refreshWorkflowNodeUi(node);
     return;
   }
   if (!fromQueue && typeof _isSendBusy === 'function' && _isSendBusy()) {
@@ -379,6 +385,7 @@ async function generateVizNode(nodeId, fromQueue = false, handoffTaskId = null) 
   if (taskId && typeof _taskBindCancel === 'function') _taskBindCancel(taskId, () => jobAbort.abort());
 
   _generatingVizNodes.add(nodeId);
+  if (typeof _refreshWorkflowNodeUi === 'function') _refreshWorkflowNodeUi(node);
   try {
     await _run(jobAbort.signal);
     if (typeof hideProgress === 'function') hideProgress();
@@ -393,6 +400,9 @@ async function generateVizNode(nodeId, fromQueue = false, handoffTaskId = null) 
     }
   } finally {
     _generatingVizNodes.delete(nodeId);
+    // 成功路径 renderCurrentChat 已重绘；失败/中止路径靠这里把等待波浪清回原有内容/空态。
+    const afterVizNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+    if (afterVizNode && typeof _refreshWorkflowNodeUi === 'function') _refreshWorkflowNodeUi(afterVizNode);
   }
 }
 
@@ -528,6 +538,11 @@ const _regeneratingNodes = new Set();
 async function _applyNodeRegenerate(nodeId, confusion) {
   if (_regeneratingNodes.has(nodeId)) return;
   _regeneratingNodes.add(nodeId);
+  const preRegenNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+  if (preRegenNode && typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(preRegenNode)
+      && typeof _refreshWorkflowNodeUi === 'function') {
+    _refreshWorkflowNodeUi(preRegenNode);
+  }
   try {
     const node = _findGraphNode(nodeId);
     if (!node || !(node.messageIndex >= 0)) throw new Error('节点已不在画布上');
@@ -548,6 +563,11 @@ async function _applyNodeRegenerate(nodeId, confusion) {
     if (typeof renderCurrentChat === 'function') await renderCurrentChat();
   } finally {
     _regeneratingNodes.delete(nodeId);
+    const postRegenNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+    if (postRegenNode && typeof vizHtmlWaveIsTarget === 'function' && vizHtmlWaveIsTarget(postRegenNode)
+        && typeof _refreshWorkflowNodeUi === 'function') {
+      _refreshWorkflowNodeUi(postRegenNode);
+    }
   }
 }
 

@@ -60,7 +60,8 @@
     "viz-spec-runtime-vector.js",
     "viz-spec-validate.js",
     "viz-spec.js",
-    "viz-theme.js"
+    "viz-theme.js",
+    "viz-wave-loader.js"
   ],
   "legacy": [
     "accounts.js",

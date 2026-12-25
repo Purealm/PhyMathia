@@ -14,11 +14,14 @@ function _renderBlankNodeHtml(node, state) {
   const content = _cleanBlankNodeContent(node, node.content || '');
   const hasContent = !!content.trim();
   // T69：折叠卡不建内容子树（renderMarkdown/KaTeX 全免），展开时整卡重建
-  const contentHtml = node.minimized
+  let contentHtml = node.minimized
     ? _minimizedBodyHtml()
     : (content
       ? '<div class="graph-blank-content">' + (typeof renderMarkdown === 'function' ? renderMarkdown(content, { parentId: String(node.timestamp || ''), sourceModule: node.moduleKey }) : escapeHtml(content)) + '</div>'
       : '');
+  if (!node.minimized && typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(node) && typeof vizHtmlWaveCardHtml === 'function') {
+    contentHtml = '<div class="graph-blank-content">' + vizHtmlWaveCardHtml(node) + '</div>';
+  }
   const regenBusy = !!node.busy || (typeof _regeneratingNodes !== 'undefined' && _regeneratingNodes.has(node.id));
   // 动作区（2026-10-24 T402）：与其它工作流卡同款——版本导航 ‹n/n› → 循环箭头（带反馈
   // 重生成面板：写字＝保留当前内容只按反馈改，留空＝按卡上要求重跑）→ 三角（从头生成，
@@ -71,6 +74,11 @@ function _cleanBlankNodeContent(node, rawContent) {
 }
 
 function _renderCustomNodeContentHtml(node) {
+  // HTML 生成等待态（2026-12-25）：交互可视化 / html_iframe 节点忙时显示 RGB 点阵流体波浪，
+  // 不铺半截代码块或半成品 iframe；生成结束 busy 落 false 后由既有渲染链一次性挂上成品。
+  if (typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(node) && typeof vizHtmlWaveCardHtml === 'function') {
+    return vizHtmlWaveCardHtml(node);
+  }
   let text = String(node.kind === 'answer' && !node.manual ? (node.analysis || node.content || '') : (node.content || ''));
   // 问题分析末尾的「建议模块：…」是内部控制行（_parseSuggestedModules 的解析依据），
   // 不渲染给用户；渲染时剥，存量图的 analysis 同覆盖，node.analysis 原字段不动。
@@ -773,6 +781,10 @@ function _renderNodeHtml(node, messages, state) {
     body = (typeof renderMarkdown === 'function')
       ? renderMarkdown(raw, { parentId: String((message && message.timestamp) || ''), sourceModule: node.moduleKey })
       : escapeHtml(raw);
+  }
+  // HTML 生成等待态（2026-12-25）：统一覆盖消息派生卡与工作流自定义卡正文。
+  if (!skipBody && typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(node) && typeof vizHtmlWaveCardHtml === 'function') {
+    body = '<div class="graph-custom-node-render">' + vizHtmlWaveCardHtml(node) + '</div>';
   }
   // 渲染记忆：命中直接铺上次定形的 body；未命中登记待回填（textarea/viz 有状态不登记）
   if (body) {

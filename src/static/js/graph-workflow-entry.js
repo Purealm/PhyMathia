@@ -159,6 +159,15 @@ function _renderBlankNodeLive(node, content) {
       else host.appendChild(el);
     }
   }
+  // HTML 生成等待波浪（2026-12-25）：blank 承载 viz 模块忙时不铺半截源码，只就地更新读数。
+  if (typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(node)) {
+    if (el && el.querySelector('.viz-wave-loading')) {
+      if (typeof vizHtmlWaveUpdateMeta === 'function') vizHtmlWaveUpdateMeta(el);
+    } else if (el && typeof vizHtmlWaveCardHtml === 'function') {
+      el.innerHTML = vizHtmlWaveCardHtml(node);
+    }
+    return;
+  }
   if (!el || !content) return;
   const cleaned = _cleanBlankNodeContent(node, content);
   el.innerHTML = typeof renderMarkdown === 'function'
