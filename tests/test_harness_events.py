@@ -350,7 +350,7 @@ def test_undo_report_logs_event_with_undone_from_seq(client, events_dir):
 
 
 def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, monkeypatch):
-    import src.server.config as server_config
+    import server.config as server_config
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)
@@ -405,7 +405,7 @@ def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, mo
 
 
 def test_feedback_overflow_archives_instead_of_discarding(client, events_dir, tmp_path, monkeypatch):
-    import src.server.config as server_config
+    import server.config as server_config
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)
@@ -439,7 +439,7 @@ def _write_bad_feedback(data_dir, raw: bytes):
 def test_feedback_corrupt_file_bom_rescues_history(client, tmp_path, monkeypatch, caplog):
     """BOM 前缀的合法历史文件：救回 3 条进归档，坏文件改名备份，留 warning。"""
     import logging
-    import src.server.config as server_config
+    import server.config as server_config
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)
@@ -478,7 +478,7 @@ def test_feedback_corrupt_file_bom_rescues_history(client, tmp_path, monkeypatch
 def test_feedback_corrupt_file_truncated_archives_raw(client, tmp_path, monkeypatch, caplog):
     """半截 JSON 救不出条目：原文包成一条 JSON 进归档，备份＋留痕。"""
     import logging
-    import src.server.config as server_config
+    import server.config as server_config
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)
@@ -505,7 +505,7 @@ def test_feedback_corrupt_file_truncated_archives_raw(client, tmp_path, monkeypa
 
 def test_feedback_write_is_atomic(client, tmp_path, monkeypatch):
     """落盘走临时文件 + os.replace，而非直接 write_text 覆盖主文件。"""
-    import src.server.config as server_config
+    import server.config as server_config
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)

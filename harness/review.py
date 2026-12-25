@@ -162,12 +162,12 @@ from .selfcheck import (
     parse_selfcheck_tool,
     verify_checklist,
 )
-from .semantic import (
+from .semantic_recall import (
     rank_recipes_for_instruction,
     semantic_kb_recall,
     semantic_node_recall,
 )
-from .semantics import find_isolated_created_nodes, find_missing_expansion_chains, rule_selfcheck
+from .semantic_checks import find_isolated_created_nodes, find_missing_expansion_chains, rule_selfcheck
 from .json_utils import extract_json, repair_json, strip_reasoning
 from .prompts import (
     build_confirm_messages,

@@ -609,7 +609,7 @@ class HarnessConsistencyTest(unittest.TestCase):
 
 class HarnessDedupWarningTest(unittest.TestCase):
     def test_rule_selfcheck_warns_duplicate_module(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
 
         snapshot = {
             "nodes": [
@@ -626,7 +626,7 @@ class HarnessDedupWarningTest(unittest.TestCase):
         self.assertTrue(any("重复" in issue for issue in check["issues"]))
 
     def test_rule_selfcheck_no_warning_for_new_module_key(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
 
         snapshot = {
             "nodes": [
@@ -657,7 +657,7 @@ class HarnessAnchorAddWarningTest(unittest.TestCase):
         }
 
     def test_anchor_add_extend_module_no_warning(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(
             self._snapshot(),
             "给导数加一个物理视角",
@@ -668,7 +668,7 @@ class HarnessAnchorAddWarningTest(unittest.TestCase):
         self.assertFalse(any("未在本次操作中涉及" in issue for issue in result["issues"]))
 
     def test_non_anchor_modify_still_warns(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(
             self._snapshot(),
             "把导数改得更严谨",
@@ -679,7 +679,7 @@ class HarnessAnchorAddWarningTest(unittest.TestCase):
         self.assertTrue(any("未在本次操作中涉及" in issue for issue in result["issues"]))
 
     def test_anchor_add_with_no_ops_still_warns(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(self._snapshot(), "给导数加一个物理视角", ["A"], [])
         self.assertFalse(result["ok"])
 

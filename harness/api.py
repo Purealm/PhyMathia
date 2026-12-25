@@ -678,7 +678,7 @@ async def graph_feedback(request: Request):
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
-        from src.server.config import DATA_DIR
+        from server.config import DATA_DIR
         model_raw = payload.get("model")
         model_name = str((model_raw or {}).get("model") or "") if isinstance(model_raw, dict) else str(model_raw or "")
         ops = payload.get("operations") if isinstance(payload.get("operations"), list) else []

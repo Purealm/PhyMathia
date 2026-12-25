@@ -1,4 +1,4 @@
-"""Unit tests for harness.semantics: deterministic instruction-coverage rules."""
+"""Unit tests for harness.semantic_checks: deterministic instruction-coverage rules."""
 
 import os
 import sys
@@ -9,7 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from harness.semantics import (
+from harness.semantic_checks import (
     find_isolated_created_nodes,
     find_missing_expansion_chains,
     rule_selfcheck,

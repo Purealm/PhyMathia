@@ -1,4 +1,4 @@
-"""Φ 语义检索层（优化新路径三，2026-10-09）。
+"""Φ 语义检索层（优化新路径三，2026-10-09；原 semantic.py，2026-12-25 更名以区分规则校验模块）。
 
 把 src/server/embedding.py 的本地 ONNX 推理（continent/知识库在用，Φ 从未接）
 接到 Φ 的检索链路上：字面 miss 时用 embedding 近邻补召回。三条使用线：
@@ -31,7 +31,7 @@ import hashlib
 import logging
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger("harness.semantic")
+logger = logging.getLogger("harness.semantic_recall")
 
 # server.embedding 缺席（独立部署/测试桩环境）→ 逐字降级，语义层整体关闭
 try:

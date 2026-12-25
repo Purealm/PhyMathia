@@ -26,7 +26,7 @@ from server import llm_common
 from harness import api as harness_api
 from harness import core as harness_core
 from harness import json_utils as harness_json
-from harness import semantic as harness_semantic
+from harness import semantic_recall as harness_semantic
 from harness import workshop_agent
 
 

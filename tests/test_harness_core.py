@@ -346,7 +346,7 @@ class HarnessConflictTest(unittest.TestCase):
 
 class HarnessSemanticsTest(unittest.TestCase):
     def test_isolated_created_node(self):
-        from harness.semantics import find_isolated_created_nodes
+        from harness.semantic_checks import find_isolated_created_nodes
         snapshot = {"nodes": [{"id": "A", "kind": "human_note", "label": "A"}], "edges": []}
         ops = [
             {"op": "create_node", "temp_id": "n1", "assigned_id": "hn_1", "label": "新节点", "kind": "human_note"},
@@ -359,7 +359,7 @@ class HarnessSemanticsTest(unittest.TestCase):
         self.assertEqual(isolated[0]["id"], "hn_1")
 
     def test_isolated_component_of_created_nodes(self):
-        from harness.semantics import find_isolated_created_nodes
+        from harness.semantic_checks import find_isolated_created_nodes
         snapshot = {"nodes": [{"id": "A", "kind": "human_note", "label": "A"}], "edges": []}
         ops = [
             {"op": "create_node", "temp_id": "n1", "assigned_id": "hn_1", "label": "X", "kind": "human_note"},
@@ -372,7 +372,7 @@ class HarnessSemanticsTest(unittest.TestCase):
         self.assertEqual(find_isolated_created_nodes(snapshot, ops), [])
 
     def test_rule_selfcheck_focus_untouched(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(
             {"nodes": [{"id": "A", "kind": "human_note", "label": "A"}], "edges": []},
             "修改 A 的标题",
@@ -383,13 +383,13 @@ class HarnessSemanticsTest(unittest.TestCase):
         self.assertTrue(any("未在本次操作中涉及" in issue for issue in result["issues"]))
 
     def test_rule_selfcheck_imperative_zero_ops(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck({"nodes": [], "edges": []}, "请删除这个节点", [], [])
         self.assertFalse(result["ok"])
         self.assertTrue(any("没有提出任何操作" in issue for issue in result["issues"]))
 
     def test_rule_selfcheck_bu_yiju_counts_as_edit_intent(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(
             {"nodes": [], "edges": []},
             "在『动生电动势公式』节点里补一句：上式中的 L 指有效切割长度",
@@ -399,19 +399,19 @@ class HarnessSemanticsTest(unittest.TestCase):
         self.assertTrue(any("没有提出任何操作" in issue for issue in result["issues"]))
 
     def test_rule_selfcheck_chat_phase_ignores_edit_intent(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck(
             {"nodes": [], "edges": []}, "补充一下这个概念的含义", [], [], phase="chat",
         )
         self.assertTrue(result["ok"], "答疑模式本就不改图，不应报「没提出操作」")
 
     def test_rule_selfcheck_bare_bu_is_not_edit_intent(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         result = rule_selfcheck({"nodes": [], "edges": []}, "周末要去补课", [], [])
         self.assertTrue(result["ok"], "单字「补」不应算改图意图")
 
     def test_rule_selfcheck_over_delete(self):
-        from harness.semantics import rule_selfcheck
+        from harness.semantic_checks import rule_selfcheck
         nodes = [{"id": "n%d" % i, "kind": "human_note", "label": "n%d" % i} for i in range(10)]
         ops = [{"op": "delete_node", "id": "n%d" % i, "reason": "清理"} for i in range(6)]
         result = rule_selfcheck({"nodes": nodes, "edges": []}, "清理", [], ops)
@@ -425,7 +425,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
     def test_semantic_recall_degrades_without_embedding(self):
         """conftest 已设 PHYMATHIA_EMBEDDING=0：召回回 []（降级＝字面行为逐字一致）。"""
         import asyncio
-        from harness.semantic import semantic_node_recall
+        from harness.semantic_recall import semantic_node_recall
         snap = {"nodes": [{"id": "F", "kind": "human_note", "label": "法拉第定律",
                            "content": "磁通量变化产生感应电动势"}]}
         self.assertEqual(asyncio.run(semantic_node_recall(snap, "电磁感应")), [])
@@ -433,7 +433,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
     def test_semantic_node_recall_with_fake_vectors(self):
         import asyncio
         import unittest.mock
-        from harness import semantic as sem
+        from harness import semantic_recall as sem
 
         snap = {"nodes": [
             {"id": "F", "kind": "human_note", "label": "法拉第定律", "content": "磁通量变化产生感应电动势"},
@@ -469,7 +469,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
     def test_semantic_node_recall_graph_change_invalidates(self):
         import asyncio
         import unittest.mock
-        from harness import semantic as sem
+        from harness import semantic_recall as sem
 
         snap = {"nodes": [{"id": "F", "kind": "human_note", "label": "法拉第定律", "content": "磁通量"}]}
         gather_calls = {"n": 0}
@@ -525,7 +525,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
     def test_rank_recipes_degrades_and_promotes(self):
         import asyncio
         import unittest.mock
-        from harness import semantic as sem
+        from harness import semantic_recall as sem
 
         recipes = [{"id": "r%d" % i, "name": "配方%d" % i, "desc": ""} for i in range(34)]
 
@@ -670,7 +670,7 @@ class HarnessExpandTest(unittest.TestCase):
         self.assertIn("A", messages[1]["content"])
 
     def test_find_missing_expansion_chains_ok(self):
-        from harness.semantics import find_missing_expansion_chains
+        from harness.semantic_checks import find_missing_expansion_chains
         ops = [
             {"op": "create_node", "temp_id": "a", "assigned_id": "A1", "kind": "answer", "label": "进阶", "reason": "x"},
             {"op": "create_node", "temp_id": "l", "assigned_id": "L1", "kind": "module", "module_key": "learn", "label": "进阶学习", "reason": "x"},
@@ -680,7 +680,7 @@ class HarnessExpandTest(unittest.TestCase):
         self.assertEqual(find_missing_expansion_chains({"nodes": []}, ops, ["K"]), [])
 
     def test_find_missing_expansion_chains_missing_answer_edge(self):
-        from harness.semantics import find_missing_expansion_chains
+        from harness.semantic_checks import find_missing_expansion_chains
         ops = [
             {"op": "create_node", "temp_id": "a", "assigned_id": "A1", "kind": "answer", "label": "进阶", "reason": "x"},
             {"op": "create_node", "temp_id": "l", "assigned_id": "L1", "kind": "module", "module_key": "learn", "label": "进阶学习", "reason": "x"},
@@ -691,7 +691,7 @@ class HarnessExpandTest(unittest.TestCase):
         self.assertIn("缺少 AI 回答节点链", missing[0]["reason"])
 
     def test_find_missing_expansion_chains_missing_learn_edge(self):
-        from harness.semantics import find_missing_expansion_chains
+        from harness.semantic_checks import find_missing_expansion_chains
         ops = [
             {"op": "create_node", "temp_id": "a", "assigned_id": "A1", "kind": "answer", "label": "进阶", "reason": "x"},
             {"op": "create_node", "temp_id": "l", "assigned_id": "L1", "kind": "module", "module_key": "learn", "label": "进阶学习", "reason": "x"},

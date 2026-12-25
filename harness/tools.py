@@ -925,7 +925,7 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
     时知识检索工具回「数据不可用」，图查询三件套不受影响。
 
     semantic_hits（优化新路径三，2026-10-09）：字面检索完全 miss 时的语义召回
-    候选，由调用方（review.py 的查询回灌循环）经 harness.semantic 算好注入——
+    候选，由调用方（review.py 的查询回灌循环）经 harness.semantic_recall 算好注入——
     本函数保持纯同步、不碰 embedding；只在对应检索零字面命中时用于补位，
     条目带 semantic/score 标记。None/空时行为与从前逐字节一致。
 

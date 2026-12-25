@@ -1,4 +1,4 @@
-"""Deterministic semantic checks for the graph harness.
+"""Deterministic semantic checks for the graph harness (semantic_checks.py, renamed from semantics.py).
 
 These checks run after operation validation and complement the model critic:
 - find_isolated_created_nodes: new nodes that ended up disconnected from every
