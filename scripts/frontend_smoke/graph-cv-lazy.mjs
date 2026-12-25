@@ -466,7 +466,7 @@ check('T452: 接线契约——补丁只挂本轮新建卡（在 _measureNodes �
   if ((render.match(/_applyNodeLazyLayout\(/g) || []).length !== 1) throw new Error('graph-render.js 里出现了定义之外的 _applyNodeLazyLayout 调用');
   if ((interact.match(/_applyNodeLazyLayout\(/g) || []).length !== 1) throw new Error('graph-interact.js 应恰好一处 _applyNodeLazyLayout 调用');
   const stray = fs.readdirSync('src/static/js')
-    .filter(f => f.endsWith('.js') && f !== 'graph-render.js' && f !== 'graph-interact.js' && f !== 'graph-interact-actions.js')
+    .filter(f => f.endsWith('.js') && f !== 'graph-render.js' && f !== 'graph-interact.js' && f !== 'graph-interact-actions.js' && f !== 'graph-interact-regen.js')
     .filter(f => fs.readFileSync('src/static/js/' + f, 'utf8').includes('_applyNodeLazyLayout('));
   if (stray.length) throw new Error('冒出了第三处调用点：' + stray.join(', '));
   return true;

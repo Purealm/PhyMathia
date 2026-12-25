@@ -17,8 +17,8 @@ import { readCssEntrySync } from '../lib/css_entry.mjs';
 const root = new URL('../../', import.meta.url);
 // 与 scripts/frontend_smoke/_runner.mjs 同源的拆分族表：读入口时要带回它前面拆出的件。
 const SPLIT_JS_GROUPS = {
-  'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js'],
-  'graph-interact.js': ['graph-interact-actions.js', 'graph-interact.js'],
+  'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js', 'graph-workshop-agent.js'],
+  'graph-interact.js': ['graph-interact-actions.js', 'graph-interact-regen.js', 'graph-interact.js'],
   'graph-render.js': ['graph-render-nodes.js', 'graph-render-cards.js', 'graph-render.js'],
   'render.js': ['render-viz.js', 'render.js'],
   'graph-custom.js': ['graph-custom-nodes.js', 'graph-custom.js'],
@@ -26,7 +26,7 @@ const SPLIT_JS_GROUPS = {
   'session.js': ['session-storage.js', 'session.js'],
   'knowledge.js': ['knowledge-optimize.js', 'knowledge-formulas.js', 'knowledge.js'],
   'models.js': ['models.js', 'models-dialogs.js'],
-  'settings.js': ['settings-skills.js', 'settings.js'],
+  'settings.js': ['settings-skills.js', 'settings.js', 'settings-actions.js'],
   'viz-spec.js': ['viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js'],
 };
 const readSrc = rel => {

@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 探索网版本对比高亮（2026-10-10 自 graph-render.js 拆出，T261 纯搬家）=====
 // 调用方：graph.js（window.* typeof 守卫）、harness-apply.js 同守卫；graph-workflow.js
 // 尾部导出块照旧导出 window.applyGraphDiffHighlights/clearGraphDiffHighlights。

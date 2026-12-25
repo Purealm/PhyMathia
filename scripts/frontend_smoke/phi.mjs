@@ -14,7 +14,7 @@ function clonePhi(vm, sandbox, id) {
 }
 
 check('Φ 相位转换放宽：三模式锁定时旧相位不得绕过（apply 例外）', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   // 发送起点把本次请求的模式锁进 requestMode（改名自 lockedMode，语义不变：chat/preset 锁定、apply 例外）
   if (!/const requestMode = _harnessResolveRequestMode\(opts\);/.test(runSrc)) {
     throw new Error('发送起点未锁定请求模式（排队回放须经 opts.mode 带入队时刻值）');
@@ -114,7 +114,7 @@ check('Φ 解耦接线：切画布不再重置 Φ 对话＋删画布只解绑＋
   if (!sessionSrc.includes('window.notifyHarnessCanvasChanged()')) throw new Error('切画布缺轻量刷新钩子');
   if (!sessionSrc.includes('window.phiCanvasDeleted(id)')) throw new Error('删画布未解绑 Φ 会话');
   if (!sessionSrc.includes('window.phiCanvasesCleared()')) throw new Error('清空画布未解绑 Φ 会话');
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('canvasReady')) throw new Error('改图缺「绑定画布=当前画布」门槛（canvasReady）');
   if (!runSrc.includes(': _emptyHarnessSnapshot({ mode: requestMode, recipeTargetId: requestRecipeTargetId })')) {
     throw new Error('纯问答路径未改用空快照（不绑图分支须把本次请求锁定的 mode/target 带进空快照）');
@@ -407,7 +407,7 @@ check('步骤4 范围提示：文案只管有选中，且接线在选中变化/�
 });
 
 check('T94 三级降级接线：先重算 degrade、降不动才报错、无焦点报错文案不变', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('{ degrade: true, mode: requestMode, recipeTargetId: requestRecipeTargetId }')) {
     throw new Error('超预算未接 degrade 重算（须带本次请求锁定的 mode/target）');
   }
@@ -431,7 +431,7 @@ check('T95 401 醒目提示：通用文案（含密钥/模型配置）＋结果�
   if (typeof sandbox._showHarnessErrorCard !== 'function') throw new Error('_showHarnessErrorCard 未暴露');
   // 宽松 DOM 下真调一次：确认函数体内 _escapeHtml/DOM 路径无 ReferenceError
   sandbox._showHarnessErrorCard('测试 <文本> & 转义');
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('_showHarnessErrorCard(human)')) throw new Error('catch 未接错误卡片');
   if (!runSrc.includes('graph-harness-error">⛔ ')) throw new Error('错误卡片结构缺失（class 复用 .graph-harness-error）');
   return true;
@@ -456,7 +456,7 @@ check('步骤5 错误文案人话化：限流/鉴权/超时/配置/4xx/5xx/网�
     const human = sandbox._harnessErrorToHuman(raw);
     if (!re.test(human)) throw new Error(raw + ' → ' + human);
   }
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (/hy3 是推理模型、响应较慢/.test(runSrc)) throw new Error('超时文案仍是 hy3 专属旧版');
   return true;
 });
@@ -476,7 +476,7 @@ check('T97 深度思考档位：五档循环回自动＋菜单行/Payload/存储
   if (!/function cycleHarnessThinking\(event\) \{\s*\n\s*if \(event\) event\.stopPropagation\(\);/.test(hSrc)) {
     throw new Error('档位按钮未 stopPropagation（点一下会收起菜单）');
   }
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes("thinking: _harnessThinkingLevel() || getSlotThinkingForRole('graph')")) {
     throw new Error('payload 未带 thinking（按钮档位优先，自动时回落 Φ 槽位档位）');
   }
@@ -511,7 +511,7 @@ check('T95 备用模型列表：排除当前＋限 2 条＋字段齐全＋hy3 �
   if (sandbox._harnessFallbackEnabled() !== true) throw new Error('打开状态未落 localStorage');
   if (sandbox.toggleHarnessFallback() !== false) throw new Error('toggle 未关闭开关');
   if (sandbox._harnessFallbackEnabled() !== false) throw new Error('关闭状态未落 localStorage');
-  if (!fs.readFileSync('src/static/js/harness-run.js', 'utf8').includes('fallback_models: fallbackModels')) {
+  if (!readJs('src/static/js/harness-run.js').includes('fallback_models: fallbackModels')) {
     throw new Error('payload 未接备用模型');
   }
   const hSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
@@ -528,7 +528,7 @@ check('T82 相位收敛：payload 只直通模式锁/显式入口，本地识别
   if (f('normal') !== 'normal' || f('') !== 'normal' || f(undefined) !== 'normal') throw new Error('normal/空相位应保持 normal');
   if (f('preset') !== 'preset' || f('chat') !== 'chat') throw new Error('模式锁未直通');
   if (f('apply') !== 'apply' || f('expand') !== 'expand') throw new Error('显式入口未直通');
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('phase: _harnessPayloadPhase(harnessPhase)')) throw new Error('payload.phase 未接收敛函数');
   // 本地 harnessPhase 的用途（快照 includeEval/UI 标签/历史 meta）全部保留
   if (!runSrc.includes("harnessPhase = requestedPhase === 'normal'")) throw new Error('本地相位识别被误删');
@@ -537,7 +537,7 @@ check('T82 相位收敛：payload 只直通模式锁/显式入口，本地识别
 });
 
 check('T93 多步循环：stage=model 且 step>0 也重置流式残文', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('Number(evt.step) > 0')) throw new Error('流式重置未覆盖多步循环（step>0）');
   if (!/evt\.stage === 'model' && \(Number\(evt\.attempt\) > 0 \|\| Number\(evt\.step\) > 0\)/.test(runSrc)) {
     throw new Error('重置条件形状不对（attempt||step 缺一不可）');
@@ -606,7 +606,7 @@ check('技能工坊（2026-11-17）：造技能模式可选、相位直通、不
     .map(f => fs.readFileSync('src/static/js/' + f, 'utf8')).join('\n');
   if (!harnessSrc.includes("id: 'forge'")) throw new Error('模式清单缺「造技能」（forge）');
   if (!harnessSrc.includes("forge: '🧰 技能工坊已开启")) throw new Error('切到造技能后没有模式提示');
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   // 相位必须直通：落到 normal 就会被后端当成「改图」重判
   if (!/\['chat', 'preset', 'forge', 'apply', 'expand'\]/.test(runSrc)) {
     throw new Error('forge 未加入相位直通白名单（会被归一成 normal）');

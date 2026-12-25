@@ -83,6 +83,7 @@ const entries = [
   // 两处都靠 typeof 守卫把画布侧函数当可缺席项（沙箱无 graph.js，viewer 无 Φ）
   'graph-render-preview.js',
   'graph-interact-actions.js',
+  'graph-interact-regen.js',
   'graph-interact.js',
   'graph-custom-nodes.js',
   'graph-custom.js',
@@ -97,6 +98,7 @@ const entries = [
   // 渲染态直接编辑（2026-11-18）：全屏正文 contenteditable 会话＋DOM→markdown 序列化，
   // 复用 toolbar 的取文/写回/归一助手（运行期调用），紧跟其后同族归堆
   'node-fs-edit.js',
+  'node-fs-edit-session.js',
   // 渲染态编辑的格式工具条（2026-11-25，backlog 591①）：自包含工厂 _nodeFsFmtKit，
   // 全屏层直接调用、预览页由 toolbar 的脚本生成器嵌源码；加载期零副作用，viewer 不载
   'node-fs-fmt.js',
@@ -154,6 +156,7 @@ const entries = [
   'harness-sessions.js',
   'harness-snapshot.js',
   'harness-run.js',
+  'harness-run-clarify.js',
   'harness-preview.js',
   'harness-apply.js',
   // 节点工坊（2026-10-20，创造模式重做 P0–P4）：只按需调用（模式菜单/配方管理/
@@ -161,6 +164,7 @@ const entries = [
   // 配方提示词组装——两者都在此之前加载；不进 viewer（查看器没有配方库）。
   'graph-workshop-ui.js',
   'graph-workshop.js',
+  'graph-workshop-agent.js',
   'ui.js',
   // 数据备份与首次引导（2026-10-10 自 ui.js 拆出，T261 纯搬家）：两件都只按需调用
   // （面板开合 / 页面 load / 用户点击）；加载期求值的只有引导模板的 cssVarValue
@@ -187,6 +191,7 @@ const entries = [
   // 顶层函数或 config.js 的存储键；加载期仅挂 document 监听与 window 导出，故排最后。
   'settings-skills.js',
   'settings.js',
+  'settings-actions.js',
 ];
 
 // ===== 漏注册守卫（T215）：entries 是手工维护的有序名单，js/ 新增源文件忘登记时

@@ -10,7 +10,7 @@
 //     _selectedOps/应用全部把 appliedOps 索引剔掉（防二次应用）
 // 纯同步域（无 await），不与异步用例混排（2026-10-17 实踩教训）。
 import fs from 'node:fs';
-import { readCss, check, code, sandbox, vm } from './_runner.mjs';
+import { readCss, check, code, sandbox, vm , readJs } from './_runner.mjs';
 
 const runCtx = code => vm.runInContext(code, sandbox, { filename: 'graph-scope-confirm.mjs' });
 
@@ -168,7 +168,7 @@ export function run() {
 
   // 源码契约：预览门控＋窗口导出（inline onclick 依赖全局名）
   check('阶段1 源码契约：确认前预览门控＋三出口全局导出＋CSS 类落源', () => {
-    const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+    const runSrc = readJs('src/static/js/harness-run.js');
     if (!runSrc.includes('if (!data.confirm)')) throw new Error('生成路径缺确认前预览门控');
     for (const name of ['confirmHarnessPlan', 'rejectHarnessPlan', 'applyHarnessSegment']) {
       if (!code.includes('window.' + name)) throw new Error('缺全局导出：' + name);

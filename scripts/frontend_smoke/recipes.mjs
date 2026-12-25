@@ -498,7 +498,7 @@ check('三模式切换器：模式下拉进面板＋状态暴露＋切换跟随'
   if (!harnessSrc.includes('graphHarnessModeBtn')) throw new Error('模式按钮未进面板');
   if (!harnessSrc.includes('window._harnessMode')) throw new Error('模式状态未暴露给发送链');
   if (!harnessSrc.includes('snapshot.user_recipes')) throw new Error('配方清单未随快照注入（结构化通道）');
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!/const requestMode = _harnessResolveRequestMode\(opts\);/.test(runSrc)) throw new Error('发送起点未锁定请求模式');
   if (!/if \(requestMode !== 'edit' && phase !== 'apply'\) phase = requestMode;/.test(runSrc)) {
     throw new Error('发送链未按锁定模式改写相位（apply 例外需保留）');
@@ -564,7 +564,7 @@ check('首次使用引导覆盖当前功能面（2026-10-24 重写、2026-11-21 
 });
 
 check('T117 澄清失配不清待决状态（确认命中才置空）', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   const m = runSrc.match(/function confirmHarnessClarifyInput\(\) \{([\s\S]*?)\n  \}/);
   if (!m) throw new Error('confirmHarnessClarifyInput 未找到');
   const body = m[1];
@@ -578,7 +578,7 @@ check('T117 澄清失配不清待决状态（确认命中才置空）', () => {
 });
 
 check('寒暄拦截退役＋答疑纯问答语义合成', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (runSrc.includes('_isHarnessCasualInstruction') || runSrc.includes('_harnessCasualReply')) {
     throw new Error('寒暄拦截未删净（isCasual 事故根源，2026-09-30 拍板删除）');
   }

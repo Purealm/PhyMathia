@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 工作流：入口与空白节点（2026-10-24 自 graph-workflow.js 拆出，T397 纯搬家）=====
 // runWorkflowNode/Nodes/runAll/stop 与空白节点生成入口（2026-10-24 T403 起为薄封装，
 // 内部走同一条工作流管线）；window 导出集中在主件 graph-workflow.js 尾部块。

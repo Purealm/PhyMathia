@@ -53,6 +53,7 @@ const HIGH_RISK_FILES = new Set([
   'graph-custom.js',
   'graph-custom-nodes.js',
   'node-fs-edit.js',
+  'node-fs-edit-session.js',
   'node-fs-toolbar.js',
   'node-fs-toolbar-bold.js',
   'node-fs-toolbar-preview.js',

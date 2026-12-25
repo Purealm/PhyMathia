@@ -3,7 +3,7 @@
 // 纯函数＋少量内存态用例，全程同步、不碰共享会话键；元素缓存用独立 vizId，跑完清理。
 import { check, sandbox, fs, restoreWindowStub, readJs } from './_runner.mjs';
 
-const read = (p) => fs.readFileSync('src/static/js/' + p, 'utf8');
+const read = (p) => readJs('src/static/js/' + p);
 const readVizPhi = () => [
   'viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js',
   'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js',

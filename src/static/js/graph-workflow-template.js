@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 主页面提问 → 工作流模板（2026-10-10 自 graph-workflow.js 拆出，T261 纯搬家）=====
 // startQuestionWorkflow 是发送链入口（硬规则 6 的「工作流首问」）；模板建点/
 // 摆位/知识提取同段。window 导出仍集中在 graph-workflow.js 尾部块。

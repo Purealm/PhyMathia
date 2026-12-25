@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 配方节点生成 P2 负责制（2026-10-10 自 graph-workflow.js 拆出，T261 纯搬家）=====
 // 概要步 _recipeGenerateAnalysis 与生成后建点/连线；概要步提示词在 prompt 件
 // _recipeWorkflowPrompt（跨文件调用），编辑入口在 graph-recipe-edit.js。

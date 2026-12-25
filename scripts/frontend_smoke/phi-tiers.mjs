@@ -2,7 +2,7 @@
 // T66（2026-10-08）拆分自 frontend_smoke.mjs 原 2980–3067 行，用例体逐字保留。
 // 执行顺序由 ../frontend_smoke.mjs 的调用序列决定；本文件只追加同域用例，
 // 改共享 localStorage 键且会 await 的用例须放 serial-*.mjs（串行边界契约，见 AGENTS.md）。
-import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { readCss, check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion , readJs } from './_runner.mjs';
 
 export function run() {
 // ===== Φ 第一档七件套（T86–T92，2026-09-30 事故级修复）静态回归 =====
@@ -10,7 +10,7 @@ export function run() {
 // 流式重试不得叠加、应用不得重入毁检查点、切换会话不得静默掐断、生成中发言不得
 // 静默丢弃、phase 不得裸英文、清空不得用原生 confirm。
 check('harness：第一档七件套 T86–T92（澄清不抹历史/流式重置/应用防重入/切换守卫/排队/phase 中文/清空内联确认）', () => {
-  const rsrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const rsrc = readJs('src/static/js/harness-run.js');
   // T261 拆分后 Φ 域分散在 harness 家族，按家族拼接断言
   const hsrc = ['harness.js', 'harness-sessions.js', 'harness-snapshot.js']
     .map(f => fs.readFileSync('src/static/js/' + f, 'utf8')).join('\n');
@@ -60,7 +60,7 @@ check('harness：第一档七件套 T86–T92（澄清不抹历史/流式重置/
 // 盲审、时间线回滚语义完整、流式期间有排版、重试有多个出口、会话可管、空态
 // 有引导、长等待有进度感。
 check('harness：体验级八件套 T99–T106（停止续接/内容diff/时间线语义/流式渲染/换模型重试/改名搜索/空态引导/进度感）', () => {
-  const rsrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const rsrc = readJs('src/static/js/harness-run.js');
   // T261 拆分后 Φ 域分散在 harness 家族，按家族拼接断言
   const hsrc = ['harness.js', 'harness-sessions.js', 'harness-snapshot.js']
     .map(f => fs.readFileSync('src/static/js/' + f, 'utf8')).join('\n');
@@ -108,7 +108,7 @@ check('harness：体验级八件套 T99–T106（停止续接/内容diff/时间�
 // 消息没人叫、状态行停在「审阅中…」）。try/catch 里的 stillCurrent 早退不在此列，它们本就
 // 落进 finally。行为回归在 serial-phi-canvas-switch.mjs。
 check('harness：567 切画布作废收尾——复位先于早退＋三处早退都走 settleAbandonedRun（放行队列/落终态/还指令）', () => {
-  const rsrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const rsrc = readJs('src/static/js/harness-run.js');
   const runStart = rsrc.indexOf('async function runGraphHarness(');
   const runEnd = rsrc.indexOf('function _startHarnessClarify', runStart);
   if (runStart < 0 || runEnd < 0) throw new Error('定位不到 runGraphHarness 函数体');

@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 工作流：节点生成链（2026-10-24 自 graph-workflow.js 拆出，T397 纯搬家）=====
 // 节点级中断信号、分析/自定义节点生成（含取材附图与看图降级重发）、苏格拉底反馈派生（T361）。
 // 入口调度 runWorkflowNode 一族在 graph-workflow-entry.js；图执行在 graph-workflow-run.js。

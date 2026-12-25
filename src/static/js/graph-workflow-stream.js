@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 工作流：流式渲染节流与 SSE 读取（2026-10-24 自 graph-workflow.js 拆出，T397 纯搬家）=====
 // 三处流式通道共用的 _readStreamChunk 与渲染节流（T218 在案）；生成链在 graph-workflow-generate.js。
 

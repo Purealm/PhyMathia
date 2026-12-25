@@ -1,3 +1,4 @@
+// @ts-check
 function _vizSpecJsonForScript(spec) {
   return JSON.stringify(spec)
     .replace(/</g, '\\u003c')

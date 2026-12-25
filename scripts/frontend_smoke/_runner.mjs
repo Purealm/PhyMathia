@@ -7,8 +7,8 @@ import { readCssEntrySync } from '../lib/css_entry.mjs';
 export const readCss = (p) => readCssEntrySync(p);
 
 const _SPLIT_JS_GROUPS = {
-  'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js'],
-  'graph-interact.js': ['graph-interact-actions.js', 'graph-interact.js'],
+  'graph-workshop.js': ['graph-workshop-ui.js', 'graph-workshop.js', 'graph-workshop-agent.js'],
+  'graph-interact.js': ['graph-interact-actions.js', 'graph-interact-regen.js', 'graph-interact.js'],
   'graph-render.js': ['graph-render-nodes.js', 'graph-render-cards.js', 'graph-render.js'],
   'render.js': ['render-viz.js', 'render.js'],
   'graph-custom.js': ['graph-custom-nodes.js', 'graph-custom.js'],
@@ -17,8 +17,10 @@ const _SPLIT_JS_GROUPS = {
   'session.js': ['session-storage.js', 'session.js'],
   'knowledge.js': ['knowledge-optimize.js', 'knowledge-formulas.js', 'knowledge.js'],
   'models.js': ['models.js', 'models-dialogs.js'],
-  'settings.js': ['settings-skills.js', 'settings.js'],
+  'settings.js': ['settings-skills.js', 'settings.js', 'settings-actions.js'],
   'node-fs-toolbar.js': ['node-fs-toolbar.js', 'node-fs-toolbar-bold.js', 'node-fs-toolbar-preview.js'],
+  'node-fs-edit.js': ['node-fs-edit.js', 'node-fs-edit-session.js'],
+  'harness-run.js': ['harness-run.js', 'harness-run-clarify.js'],
 };
 export const readJs = (p) => {
   const s = typeof p === 'string' ? p : String(p && p.pathname ? p.pathname : p);

@@ -52,6 +52,7 @@ const entries = [
   'graph-render-diff.js',
   'graph-render-layout.js',
   'graph-interact-actions.js',
+  'graph-interact-regen.js',
   'graph-interact.js',
   'graph-custom-nodes.js',
   'graph-custom.js',

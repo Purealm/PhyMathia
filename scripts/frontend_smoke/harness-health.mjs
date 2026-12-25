@@ -5,7 +5,7 @@
 // 行为链是单个 async check 串行跑完：期间独占 fetch 与 document.getElementById 两个
 // 全局桩，finally 立即还原；域尾 await drain() 收口——入口对本域整体 await，桩窗口
 // 不与后续域（workshop 也换 fetch 桩）交叠。
-import { readCss, check, drain, sandbox, vm, fs, localStorage } from './_runner.mjs';
+import { readCss, check, drain, sandbox, vm, fs, localStorage , readJs } from './_runner.mjs';
 
 export async function run() {
 
@@ -25,14 +25,14 @@ check('体检芯片接线契约：开面板触发＋渲染挂顶＋应用后复�
   if (!cfg.includes("STORAGE_KEY_HARNESS_HEALTH = 'phymathia_harness_health'")) {
     throw new Error('存储键未走 config.js 常量表');
   }
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   if (!runSrc.includes('STORAGE_KEY_HARNESS_HEALTH')) throw new Error('芯片段未用键常量');
   if (!runSrc.includes("'/api/harness/graph/health'")) throw new Error('未走 /graph/health 端点');
   return true;
 });
 
 check('体检芯片红线：点芯片只预填不发送＋info 级不进芯片＋收起去重＋快照剥 blank/已删', () => {
-  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  const runSrc = readJs('src/static/js/harness-run.js');
   const chipFn = runSrc.slice(runSrc.indexOf('function applyHarnessHealthChip'), runSrc.indexOf('function dismissHarnessHealthChip'));
   if (chipFn.includes('runGraphHarness')) throw new Error('点芯片自动发送——违反「模型调用只在用户点头后」红线');
   if (!chipFn.includes("getElementById('graphHarnessInstruction')")) throw new Error('点击芯片未预填输入框');
