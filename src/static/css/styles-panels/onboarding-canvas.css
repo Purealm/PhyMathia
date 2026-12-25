@@ -1171,8 +1171,23 @@
       0%, 100% { transform: scale(0.92) rotate(0deg); opacity: 0.78; }
       50% { transform: scale(1.12) rotate(30deg); opacity: 1; }
     }
+    /* 退场残影：loader 移除瞬间被挂回卡片顶层（inline 指定几何），0.3s 淡出与下方 2D/iframe 淡入交叉。
+       不拦截鼠标（pointer-events:none），用户第一帧就能点进成品交互页。 */
+    .viz-wave-exit {
+      transition: opacity 0.3s ease-out;
+      pointer-events: none;
+    }
+    .viz-wave-incoming {
+      animation: vizWaveContentIn 0.3s ease-out;
+    }
+    @keyframes vizWaveContentIn {
+      0% { opacity: 0.3; }
+      100% { opacity: 1; }
+    }
     @media (prefers-reduced-motion: reduce) {
       .viz-wave-icon { animation: none; }
+      .viz-wave-exit { transition: none; }
+      .viz-wave-incoming { animation: none; }
     }
 
     /* 全屏覆盖层 */

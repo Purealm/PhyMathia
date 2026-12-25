@@ -29,6 +29,55 @@ export function run() {
     return true;
   });
 
+  check('HTML 生成等待波浪：u_freq 随画布缩放自适应降密、100% 视角保持 38', () => {
+    const freqFor = (z, h) => sandbox.vizWaveFreqForSize(z, h);
+    if (freqFor(1.0, 280) !== 38 || freqFor(1.4, 300) !== 38) {
+      throw new Error('正常 100% 视角未保持基准 u_freq=38：' + freqFor(1.0, 280));
+    }
+    const mid = freqFor(0.5, 140);   // zoom=0.5
+    const far = freqFor(0.25, 70);   // zoom=0.25
+    if (!(mid < 38 && mid > far && far >= 10)) {
+      throw new Error('拉远时 u_freq 未单调降密或跌破下限：' + JSON.stringify({ mid, far }));
+    }
+    // 点间距 Nyquist 保护：shader 竖向点距 ≈ h_css * 0.433 / freq >= 3 CSS px
+    if (70 * 0.433 / far < 2.9 || 140 * 0.433 / mid < 2.9) {
+      throw new Error('点间距保护未生效：' + JSON.stringify({ mid, far }));
+    }
+    const src = readSrc('src/static/js/viz-wave-loader.js');
+    if (!src.includes('inst.freq += ') || !src.includes('gl.uniform1f(u.freq, freqNow)')) {
+      throw new Error('u_freq 未做帧间平滑插值或未绑定到 uniform');
+    }
+    return true;
+  });
+
+  check('HTML 生成等待波浪：并发 WebGL 上限 5 与 2D 候补晋升接线', () => {
+    const limits = JSON.parse(vm.runInContext('JSON.stringify(VIZ_WAVE_LIMITS)', sandbox));
+    if (limits.maxGl !== 5 || limits.exitMs < 290 || limits.exitMs > 350) {
+      throw new Error('限流/退场参数偏离设计：' + JSON.stringify(limits));
+    }
+    const src = readSrc('src/static/js/viz-wave-loader.js');
+    for (const token of ['_vizWaveActiveGlCount() < VIZ_WAVE_LIMITS.maxGl', 'inst.queuedForGl', '_vizWavePromoteQueued()', '_vizWavePendingGlCount', '_vizWaveFlushGlRelease', '_vizWaveScheduleGlRelease(inst.gl, inst.program, inst.buf, true)']) {
+      if (!src.includes(token)) throw new Error('缺少限流/异步释放/晋升关键逻辑：' + token);
+    }
+    return true;
+  });
+
+  check('HTML 生成等待波浪：成品 iframe 300ms 淡出残影交接与立即回收路径', () => {
+    const src = readSrc('src/static/js/viz-wave-loader.js');
+    for (const token of ['vizWaveMaybeHandoffExit', "liveCard.querySelector('iframe.viz-iframe, .viz-card')", '_initVizIframes(liveCard)', 'VIZ_WAVE_EXIT_AMP_KEEP', '_vizWaveIsReducedMotion() || _vizWaveShouldPauseAll()']) {
+      if (!src.includes(token)) throw new Error('退场交接缺关键逻辑：' + token);
+    }
+    const css = readCss('src/static/css/styles-panels/onboarding-canvas.css');
+    const waveCss = css.slice(css.indexOf('.viz-wave-loading {'), css.indexOf('/* 全屏覆盖层 */'));
+    if (!waveCss.includes('.viz-wave-exit') || !waveCss.includes('transition: opacity 0.3s ease-out') || !waveCss.includes('pointer-events: none')) {
+      throw new Error('缺少退场残影 0.3s 淡出或穿透样式');
+    }
+    if (!waveCss.includes('@keyframes vizWaveContentIn') || !waveCss.includes('.viz-wave-incoming { animation: none; }')) {
+      throw new Error('缺少新内容淡入或减弱动效降级样式');
+    }
+    return true;
+  });
+
   check('HTML 生成等待波浪：目标与忙态判定只覆盖 HTML 载体且非折叠', () => {
     const need = (n) => sandbox.vizHtmlWaveNeeded(n);
     if (!need({ id: 'w1', kind: 'module', moduleKey: 'viz', messageIndex: -1, busy: true })) {
