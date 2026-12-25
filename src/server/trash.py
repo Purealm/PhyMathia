@@ -472,7 +472,7 @@ def _restore_cleared_messages(paths: accounts.AccountPaths, item_id: str, meta: 
     的形状）。收进临界区后，并发合并（msgs updater 同持 _JSON_LOCK）要么整体
     赶在检查前（检查看到非空 → 如实 409 拒恢复），要么排队到回填之后（合并在
     回填结果上做 → 新消息与快照共存）；锁内全为纯本地 JSON 操作与站内目录清理
-    （RLock 同线程再入安全），持锁时长＝恢复本身耗时。
+    （独占 _JSON_LOCK 同线程再入安全，且持独占锁期间 _path_lock 共享槽直接放行），持锁时长＝恢复本身耗时。
     """
     sid = _validate_item_id(str(meta.get("id") or ""))
     with storage._JSON_LOCK:

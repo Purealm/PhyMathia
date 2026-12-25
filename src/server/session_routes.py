@@ -7,8 +7,10 @@ tests 的批量路径重定向夹具无需补丁本模块）；数据读写走 s
 """
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -505,7 +507,7 @@ def _delete_session_sync(paths, account, session_id, msgs_path) -> None:
     孤儿文件（回收站恢复的整写还会把它盖掉）。收进临界区后，POST 的合并（msgs
     updater 同持 _JSON_LOCK）要么整体赶在 capture 前（进快照、可恢复），要么排队
     到登记之后（闸门如实拒收），两个竞窗都消失。锁内全是纯本地 JSON 操作与文件
-    unlink（RLock 同线程再入安全，无线程派生/等待），持锁时长＝删除本身耗时。"""
+    unlink（独占 _JSON_LOCK 同线程再入安全，且持独占锁期间 _path_lock 共享槽直接放行，无线程派生/等待），持锁时长＝删除本身耗时。"""
     # 回收站（2026-10-07）：动手毁数据前先整体快照进站——「防误删」的前提是删了
     # 还能回来，宁可报错不可丢数据。保留天数为 0（回收站关闭）时 capture 返回
     # False，走原删除链路。
@@ -630,13 +632,14 @@ async def api_clear_all_sessions(request: Request = None):
             trash.formula_tombstone_register(paths, list(data.keys()))
             return {}
 
-        _mutate_json(paths.knowledge_path, _wipe_knowledge, default={})
-        _mutate_json(paths.formulas_path, _wipe_formulas, default={})
-        _write_json(paths.kv_path, {})
-        for directory in (paths.kv_dir, paths.kv_meta_dir):
-            if directory.exists():
-                for f in directory.glob("*.json"):
-                    _unlink_quiet(f)
+        with storage._JSON_LOCK:
+            _mutate_json(paths.knowledge_path, _wipe_knowledge, default={})
+            _mutate_json(paths.formulas_path, _wipe_formulas, default={})
+            _write_json(paths.kv_path, {})
+            for directory in (paths.kv_dir, paths.kv_meta_dir):
+                if directory.exists():
+                    for f in directory.glob("*.json"):
+                        _unlink_quiet(f)
 
     await asyncio.to_thread(_clear_all_io)  # T201：批量写/删文件不压事件循环
     return {"ok": True}
@@ -938,7 +941,7 @@ async def api_save_messages(session_id: str, request: Request, response: Respons
         return merged
 
     # T201：读并+合并+写盘挪 to_thread，长会话保存不再卡流式下发
-    # （storage._JSON_LOCK 是 threading.RLock，跨线程照常串行，语义不变）
+    # （单文件写入走 _path_lock 共享槽 + 路径级 RLock，与独占 _JSON_LOCK 事务互斥）
     final_msgs = await asyncio.to_thread(_mutate_json, msgs_path, msgs_updater, default=[])
     # 可读归档（2026-11-19）：每次真切写就把整份历史刷到 data/history/<账号>/。
     # 写失败只告警——消息本体已落盘，归档是派生副本，不许反过来让保存失败。
@@ -1003,6 +1006,71 @@ async def api_clear_messages(session_id: str, request: Request = None):
 # ====== 键值存储 API ======
 # 读写经 storage.kv_* 拆分路由：graph:<sid>/harness_history:<sid> 等会话级键
 # 落到 data/kv/<sid>.json（保存单会话不再全量重写主文件），全局键走主文件。
+def _stat_fp(path) -> str:
+    """只做 stat() 取文件指纹（mtime_ns:size），不读内容、微秒级开销。"""
+    try:
+        st = path.stat()
+        return f"{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        return "-"
+
+
+def _dir_json_fp(directory) -> str:
+    """扫描目录下所有 .json 文件的 (name, mtime_ns, size) 汇总为紧凑指纹，不读内容。"""
+    try:
+        entries = []
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    st = entry.stat()
+                    entries.append(f"{entry.name}:{st.st_mtime_ns}:{st.st_size}")
+                except OSError:
+                    continue
+        if not entries:
+            return "0"
+        entries.sort()
+        return f"{len(entries)}:{hashlib.blake2b('|'.join(entries).encode('utf-8'), digest_size=8).hexdigest()}"
+    except OSError:
+        return "-"
+
+
+def _kv_layers_fp(account: str) -> str:
+    """复用 storage._kv_layer_paths 统一入口（主文件 + kv/<sid>.json + kv/meta/*.json），
+    确保所有 KV 拆分层变化都能反映到摘要指纹中，不漏层。"""
+    layer_paths = storage._kv_layer_paths(account)
+    entries = []
+    for p in layer_paths:
+        entries.append(f"{p.parent.name}/{p.name}:{_stat_fp(p)}")
+    return f"{len(entries)}:{hashlib.blake2b('|'.join(entries).encode('utf-8'), digest_size=8).hexdigest()}"
+
+
+@router.get("/api/sync/digest")
+async def api_sync_digest(request: Request = None):
+    """前端 15 秒轮询轻量摘要：只做 stat()/scandir() 返回全部同步数据源的文件指纹
+    （含 sessions/messages_dir/knowledge/全部 KV 分层/三张墓碑登记表）。"""
+    paths = _account_paths(request)
+
+    def _collect():
+        parts = {
+            "sessions": _stat_fp(paths.sessions_path),
+            "messages": _dir_json_fp(paths.messages_dir),
+            "knowledge": _stat_fp(paths.knowledge_path),
+            "kvLayers": _kv_layers_fp(paths.account),
+            "deletedSessions": _stat_fp(trash.deleted_registry_path(paths)),
+            "deletedKnowledge": _stat_fp(trash.knowledge_deleted_registry_path(paths)),
+            "deletedFormulas": _stat_fp(trash.formulas_deleted_registry_path(paths)),
+        }
+        digest = "|".join(f"{k}={parts[k]}" for k in (
+            "sessions", "messages", "knowledge", "kvLayers",
+            "deletedSessions", "deletedKnowledge", "deletedFormulas",
+        ))
+        return {"digest": digest, "parts": parts}
+
+    return await asyncio.to_thread(_collect)
+
+
 @router.get("/api/kv/{key}")
 async def api_get_kv(key: str, request: Request = None):
     acct = _account_id(request)
@@ -1017,13 +1085,15 @@ async def api_set_kv(key: str, request: Request):
     # 530 写入上限：单值序列化体积先查后写（2b33a40「542 ingest 先查限后解码」同款
     # 口径）——任何落点 8MB 硬顶；回落主文件的键 512KB 拦截（8× 64KB 警戒线，这个
     # 量级该补拆分路由而非落主文件，T223 守卫的拦截化）。超限 413 带一句可读错误。
+    # 体积检查放到工作线程，避免大对象序列化阻塞事件循环，同时不以原始请求体长度
+    # 短路（防止 1e10 等 JSON 数值重新序列化展开绕过上限）。
     value = payload.get("value", "")
-    value_bytes = _json_serialized_size(value)
+    value_bytes = await asyncio.to_thread(_json_serialized_size, value)
     if value_bytes > _KV_VALUE_MAX_BYTES:
         raise HTTPException(status_code=413,
                             detail=f"kv value 过大（≈{value_bytes // 1024}KB > "
                                    f"{_KV_VALUE_MAX_BYTES // 1024}KB），拒绝写入")
-    if value_bytes > _KV_MAIN_VALUE_BLOCK_BYTES and storage._kv_target_path(key, account) is None:
+    if storage._kv_target_path(key, account) is None and value_bytes > _KV_MAIN_VALUE_BLOCK_BYTES:
         raise HTTPException(status_code=413,
                             detail=f"全局键 {key} 单值 ≈{value_bytes // 1024}KB 超过主文件"
                                    f"承载上限（{_KV_MAIN_VALUE_BLOCK_BYTES // 1024}KB）——"
@@ -1034,29 +1104,32 @@ async def api_set_kv(key: str, request: Request):
     # 与现值无差时不写盘（T202 短路口径）。响应形状保持 {"ok": True}（冻结契约口径）。
     merger = _KV_VALUE_MERGERS.get(key)
     if merger is not None and "value" in payload:
-        old_value = storage.kv_read(key, account=account)  # 隐式画像差分基线（锁外读，最坏少计/多计一次事件）
+        def _run_known_merger():
+            old_value = storage.kv_read(key, account=account)  # 隐式画像差分基线（锁外读，最坏少计/多计一次事件）
 
-        def _merge_updater(current):
-            try:
-                merged = merger(current, payload.get("value"))
-            except Exception as e:  # noqa: BLE001 - 合并出岔子不该让保存失败
-                logger.warning(f"kv value merge failed for {key}, storing as-is: {e}")
-                merged = payload.get("value")
-            return None if merged == current else merged
-
-        merged = storage.kv_mutate(key, _merge_updater, account=account)
-        # 隐式画像：测验/苏格拉底作答统计差分改在合并结果上做——双设备各自作答的
-        # 记录已在服务端现值里时 delta≤0 自然不重复计事件（旧口径对 raw payload
-        # 差分，另一设备先同步过的答案会被重复计入）
-        if key == profile.QUIZ_STATS_KEY:
-            _device_id = str(payload.get("device_id") or "")
-            if _device_id:
+            def _merge_updater(current):
                 try:
-                    _events = profile.quiz_stats_events(old_value, merged)
-                    if _events:
-                        profile.record_implicit_event(_device_id, _events, account=account)
-                except Exception as e:
-                    logger.warning(f"Quiz stats implicit diff failed: {e}")
+                    merged = merger(current, payload.get("value"))
+                except Exception as e:  # noqa: BLE001 - 合并出岔子不该让保存失败
+                    logger.warning(f"kv value merge failed for {key}, storing as-is: {e}")
+                    merged = payload.get("value")
+                return None if merged == current else merged
+
+            merged = storage.kv_mutate(key, _merge_updater, account=account)
+            # 隐式画像：测验/苏格拉底作答统计差分改在合并结果上做——双设备各自作答的
+            # 记录已在服务端现值里时 delta≤0 自然不重复计事件（旧口径对 raw payload
+            # 差分，另一设备先同步过的答案会被重复计入）
+            if key == profile.QUIZ_STATS_KEY:
+                _device_id = str(payload.get("device_id") or "")
+                if _device_id:
+                    try:
+                        _events = profile.quiz_stats_events(old_value, merged)
+                        if _events:
+                            profile.record_implicit_event(_device_id, _events, account=account)
+                    except Exception as e:
+                        logger.warning(f"Quiz stats implicit diff failed: {e}")
+
+        await asyncio.to_thread(_run_known_merger)
         return {"ok": True}
     # 画布图状态（T360）：带 graph_merge 的保存走节点级三方合并，防旧设备/旧标签页
     # 整图覆盖抹掉另一台设备刚生成的节点内容。规则见 server/graph_merge.py。
@@ -1066,31 +1139,37 @@ async def api_set_kv(key: str, request: Request):
     if key.startswith("graph:") and isinstance(payload.get("graph_merge"), dict) and isinstance(payload.get("value"), dict):
         merge_info = payload["graph_merge"]
         value = payload["value"]
-        did_merge = False
 
-        def _merge_updater(current):
-            nonlocal did_merge
-            try:
-                merged, did_merge = graph_merge.merge_graph_states(
-                    current,
-                    value,
-                    merge_info.get("base_node_sigs"),
-                )
-            except Exception as e:
-                # 合并出岔子不该让保存失败：退回整份照存（旧口径），并留日志
-                logger.warning(f"Graph state merge failed, storing as-is: {e}")
-                merged, did_merge = value, False
-            return merged
+        def _run_graph_merge():
+            did_merge = False
 
-        merged = storage.kv_mutate(key, _merge_updater, account=account)
+            def _merge_updater(current):
+                nonlocal did_merge
+                try:
+                    merged, did_merge = graph_merge.merge_graph_states(
+                        current,
+                        value,
+                        merge_info.get("base_node_sigs"),
+                    )
+                except Exception as e:
+                    # 合并出岔子不该让保存失败：退回整份照存（旧口径），并留日志
+                    logger.warning(f"Graph state merge failed, storing as-is: {e}")
+                    merged, did_merge = value, False
+                return merged
+
+            merged = storage.kv_mutate(key, _merge_updater, account=account)
+            return did_merge, merged
+
+        did_merge, merged = await asyncio.to_thread(_run_graph_merge)
         return {"ok": True, "merged": did_merge, "updatedAt": merged.get("updatedAt") if isinstance(merged, dict) else None}
-    storage.kv_write(key, value, account=account)
+    await asyncio.to_thread(storage.kv_write, key, value, account)
     return {"ok": True}
 
 
 @router.delete("/api/kv/{key}")
 async def api_delete_kv(key: str, request: Request = None):
-    storage.kv_delete(key, account=_account_id(request))
+    account = _account_id(request)
+    await asyncio.to_thread(storage.kv_delete, key, account)
     return {"ok": True}
 
 

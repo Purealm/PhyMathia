@@ -1,6 +1,7 @@
 """JSON 文件持久化工具与会话消息路径解析。"""
 
 from collections import OrderedDict
+import contextlib
 import datetime
 import json
 import logging
@@ -16,7 +17,116 @@ from .accounts import DEFAULT_ACCOUNT
 logger = logging.getLogger(__name__)
 
 # ====== JSON 文件持久化工具 ======
-_JSON_LOCK = threading.RLock()
+class _JsonBarrierLock:
+    """可重入读写屏障锁：单文件写入走 shared() + 路径分锁并发执行，
+    多文件原子事务（`with storage._JSON_LOCK:`）走独占锁串行兜底。"""
+
+    def __init__(self):
+        self._cond = threading.Condition(threading.Lock())
+        self._readers = 0
+        self._reader_threads: dict[int, int] = {}
+        self._writer_tid: int | None = None
+        self._writer_depth = 0
+        self._waiting_writers = 0
+
+    def acquire(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer_tid == tid:
+                self._writer_depth += 1
+                return True
+            if self._reader_threads.get(tid, 0) > 0:
+                raise RuntimeError(
+                    "cannot upgrade shared _JSON_LOCK to exclusive lock "
+                    "(wrap multi-file atomic paths in `with storage._JSON_LOCK:` before calling _mutate_json)"
+                )
+            self._waiting_writers += 1
+            try:
+                while self._writer_tid is not None or self._readers > 0:
+                    self._cond.wait()
+                self._writer_tid = tid
+                self._writer_depth = 1
+            finally:
+                self._waiting_writers -= 1
+            return True
+
+    def release(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer_tid != tid or self._writer_depth <= 0:
+                raise RuntimeError("cannot release un-acquired lock")
+            self._writer_depth -= 1
+            if self._writer_depth == 0:
+                self._writer_tid = None
+                self._cond.notify_all()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.release()
+        return False
+
+    def acquire_shared(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer_tid == tid:
+                return
+            if self._reader_threads.get(tid, 0) > 0:
+                self._reader_threads[tid] += 1
+                self._readers += 1
+                return
+            while self._writer_tid is not None or self._waiting_writers > 0:
+                self._cond.wait()
+            self._reader_threads[tid] = 1
+            self._readers += 1
+
+    def release_shared(self):
+        tid = threading.get_ident()
+        with self._cond:
+            if self._writer_tid == tid:
+                return
+            cnt = self._reader_threads.get(tid, 0)
+            if cnt <= 1:
+                self._reader_threads.pop(tid, None)
+            else:
+                self._reader_threads[tid] = cnt - 1
+            self._readers -= 1
+            if self._readers == 0 or self._waiting_writers > 0:
+                self._cond.notify_all()
+
+    @contextlib.contextmanager
+    def shared(self):
+        self.acquire_shared()
+        try:
+            yield
+        finally:
+            self.release_shared()
+
+
+_JSON_LOCK = _JsonBarrierLock()
+_JSON_CACHE_LOCK = threading.Lock()
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _get_path_lock(path: Path) -> threading.RLock:
+    key = os.path.abspath(str(path))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _path_lock(path: Path):
+    """单文件并发锁：先拿全局共享槽（与多文件独占事务互斥），再拿路径级 RLock。"""
+    with _JSON_LOCK.shared():
+        with _get_path_lock(path):
+            yield
 
 # 会话标识白名单：字母/数字/下划线/连字符，杜绝路径分隔符与 Windows 反斜杠穿越
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -38,7 +148,7 @@ _JSON_READ_CACHE_MAX = 32
 def _invalidate_json_cache(path) -> None:
     """使指定路径的读取缓存失效（写入后调用）。"""
     if path is not None:
-        with _JSON_LOCK:
+        with _JSON_CACHE_LOCK:
             _JSON_READ_CACHE.pop(str(path), None)
 
 
@@ -53,13 +163,13 @@ def _read_json_cached(path, default=None):
     except OSError:
         return _read_json(path, default)
     key = str(path)
-    with _JSON_LOCK:
+    with _JSON_CACHE_LOCK:
         cached = _JSON_READ_CACHE.get(key)
         if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
             _JSON_READ_CACHE.move_to_end(key)
             return cached[2]
     data = _read_json(path, default)
-    with _JSON_LOCK:
+    with _JSON_CACHE_LOCK:
         _JSON_READ_CACHE[key] = (stat.st_mtime_ns, stat.st_size, data)
         _JSON_READ_CACHE.move_to_end(key)
         while len(_JSON_READ_CACHE) > _JSON_READ_CACHE_MAX:
@@ -67,9 +177,9 @@ def _read_json_cached(path, default=None):
     return data
 
 def _write_json(path: Path, data):
-    content = json.dumps(data, ensure_ascii=False, indent=2)
+    content = json.dumps(data, ensure_ascii=False)
     tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    with _JSON_LOCK:
+    with _path_lock(path):
         # 拆分文件（data/kv/meta/<族>.json 等）所在的目录由写入方自保障：
         # ensure_account 只建 kv/，族目录是 T214 新增层，直写的调用方不该
         # 各自记得 mkdir（漏一个就是 FileNotFoundError）
@@ -84,8 +194,8 @@ def _write_json(path: Path, data):
 
 
 def _mutate_json(path: Path, updater, default=None):
-    """串行执行 JSON 文件的读-改-写，避免并发请求互相覆盖。"""
-    with _JSON_LOCK:
+    """串行执行同一 JSON 文件的读-改-写，不同文件间可并发执行。"""
+    with _path_lock(path):
         data = _read_json(path, default)
         result = updater(data)
         if result is not None:
@@ -593,13 +703,13 @@ def kv_write(key: str, value, account: str = DEFAULT_ACCOUNT) -> None:
 
 
 def kv_mutate(key: str, value_updater, default=None, account: str = DEFAULT_ACCOUNT):
-    """按键做锁内读-改-写（T525）：value_updater(现值) → 新值，整段持 _JSON_LOCK。
+    """按键做锁内读-改-写（T525）：value_updater(现值) → 新值，整段持该目标路径的 _path_lock。
 
     读现值、算新值、写回必须原子（如 graph: 键三方合并）的场景用它——kv_read＋
     kv_write 两段之间锁已释放，线程写者插入后其更新会被基于旧现值算出的整键
-    覆盖抹掉。value_updater 只做纯本地计算（不回调 kv_*、不做 IO），同线程
-    二次拿锁安全（RLock），但锁内拖 IO 会卡住全部 JSON 读写。返回变异后该键的
-    现值；value_updater 返回 None＝不动现值。
+    覆盖抹掉。value_updater 只做纯本地计算（不回调 kv_*、不升级独占 _JSON_LOCK、
+    不做 IO），同路径可重入（路径级 RLock），不同目标文件可并发写入。返回变异后
+    该键的现值；value_updater 返回 None＝不动现值。
     """
     paths = accounts.resolve_paths(account)
     target = _kv_target_path(key, account)
@@ -634,16 +744,17 @@ def kv_delete(key: str, account: str = DEFAULT_ACCOUNT) -> None:
         data.pop(key, None)
         return data
 
-    # T233：mutate＋空判＋unlink 必须整段持 _JSON_LOCK。_mutate_json 返回时锁已
-    # 释放，此时到 unlink 之间有个窗口：并发 kv_write 往同一拆分层写入新键，
+    # T233：mutate＋空判＋unlink 必须整段持同一目标路径的 _path_lock。_mutate_json
+    # 返回时锁已释放，此时到 unlink 之间有个窗口：并发 kv_write 往同一拆分层写入新键，
     # 外层再按「删完后读到的空 dict」判断就把整个文件 unlink 掉，新键一起蒸发。
-    # _JSON_LOCK 是 RLock 且 updater 只做纯本地 dict 操作（不回调 kv_*），同线程
-    # 二次拿锁安全，也没有再入死锁路径。
-    with _JSON_LOCK:
+    # _path_lock 内部是可重入共享屏障 + 路径级 RLock，updater 只做纯本地 dict 操作
+    # （不升级独占 _JSON_LOCK），同线程再入安全且不同文件可并发。
+    with _path_lock(path):
         result = _mutate_json(path, updater, default={})
         if target is not None and isinstance(result, dict) and not result:
             try:
                 target.unlink(missing_ok=True)
+                _invalidate_json_cache(target)
             except OSError:
                 pass
 
@@ -742,8 +853,8 @@ def kv_restore_bulk(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
     「清空主文件＋清空拆分层」与随后的组写入之间是裸窗口，导入期间并发的
     kv_write 落进窗口会被组整写（主文件键）或清层（拆分文件键）无声抹掉。收进
     临界区后，并发写要么整体赶在清层前（被 replace 语义如实抹掉——导入语义
-    如此，不算丢），要么排队到整段导入完成后做锁内合并、必然存活。RLock 同线程
-    再入安全（_write_json/_mutate_json 内部拿的是同一把锁）。
+    如此，不算丢），要么排队到整段导入完成后做锁内合并、必然存活。独占 _JSON_LOCK
+    支持同线程再入，且持有独占锁期间 _path_lock 的共享获取直接放行，不会自锁。
     """
     paths = accounts.resolve_paths(account)
     if not isinstance(data, dict):

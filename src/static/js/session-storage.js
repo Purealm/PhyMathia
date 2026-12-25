@@ -106,6 +106,7 @@
     //   - 知识：合并结果与本地不同才写
     // 调用方不得把它当「服务端可用性」用（服务端可达但无变化也是 false）。
     async function _syncFromServer() {
+      _lastSyncOk = false;
       // T271：删除进行中让位——本轮同步的旧名单快照会把刚删的画布并集回本地
       if (_sessionDeletionBusy) return false;
       // T70：不再先 _checkServer() 单独探活（它自己也 GET /api/sessions）再全量拉
@@ -120,6 +121,7 @@
       }
       let mergedSessions = null;  // T78：本轮回合后的会话全集，供 current 指针判悬空用
       let changed = false;        // T204：本轮是否确有数据落盘变化（决定返回值）
+      let uploadFailed = false;   // 本轮向服务端补传/收敛上传是否失败（失败时不缓存摘要）
       try {
         const [sessResp, knowResp, currResp, delResp, kdelResp, fdelResp] = await Promise.all([
           fetch('/api/sessions', { cache: 'no-cache', signal: AbortSignal.timeout(3000) }),
@@ -251,6 +253,7 @@
           for (const sid of Array.from(_serverGraphStats.keys())) {
             if (!(sid in serverSessions)) { _serverGraphStats.delete(sid); _badgeDirty = true; }
           }
+          _lastServerSessionIds = new Set(serverSessionIds);
           const allSessionIds = new Set([...localSessionIds, ...serverSessionIds]);
           for (const sid of allSessionIds) {
             try {
@@ -275,7 +278,10 @@
                 }
                 // 并集推回服务端，两边收敛一致
                 if (mergedJson !== JSON.stringify(serverMsgs)) {
-                  try { await _saveMessagesToServer(sid, mergedMsgs); } catch(e) { console.warn('[Storage] Upload failed:', e); }
+                  try {
+                    const pushed = await _saveMessagesToServer(sid, mergedMsgs);
+                    if (!pushed) uploadFailed = true;
+                  } catch(e) { uploadFailed = true; console.warn('[Storage] Upload failed:', e); }
                 }
               }
               // 服务端不存在的 session（本地独有），保留本地数据，同时上传到服务端
@@ -284,9 +290,11 @@
                 && !(localSessions[sid] && localSessions[sid].provisional)) {
                 console.log(`[Storage] Uploading local-only session ${sid} to server`);
                 try {
-                  await _postToServer('/api/sessions', localSessions[sid] || { id: sid, title: '未命名画布', sessionId: sid });
-                  await _saveMessagesToServer(sid, localMsgs);
-                } catch(e) { console.warn('[Storage] Upload local session failed:', e); }
+                  const sOk = await _postToServer('/api/sessions', localSessions[sid] || { id: sid, title: '未命名画布', sessionId: sid });
+                  const mOk = await _saveMessagesToServer(sid, localMsgs);
+                  if (!sOk || !mOk) uploadFailed = true;
+                  else _lastServerSessionIds.add(sid);
+                } catch(e) { uploadFailed = true; console.warn('[Storage] Upload local session failed:', e); }
               }
             } catch (e) { console.warn('[Storage] Failed to sync messages for', sid, e); }
           }
@@ -338,8 +346,15 @@
           } else if (localCount > 0) {
             // 本地有数据但服务端为空：上传补全服务端（走 _saveKnowledgeToServer，
             // payload 随带本地已删清单，526）
-            try { await _saveKnowledgeToServer(localKnow); } catch(e) { console.warn('[Storage] Upload knowledge failed:', e); }
+            _serverKnownKnowledgeEmpty = true;
+            try {
+              const kOk = await _saveKnowledgeToServer(localKnow);
+              if (!kOk) uploadFailed = true;
+              else _serverKnownKnowledgeEmpty = false;
+            } catch(e) { uploadFailed = true; console.warn('[Storage] Upload knowledge failed:', e); }
           }
+          if (serverCount > 0) _serverKnownKnowledgeEmpty = false;
+          else if (localCount === 0) _serverKnownKnowledgeEmpty = true;
         }
         // 537：公式墓碑登记表并入本地已删清单，已删 id 从本地公式表剔除——
         // 兄弟标签页删掉的公式不再借 loadFormulas「保留本地有而服务端没有的」
@@ -384,8 +399,18 @@
         // T348：同步尾部对本机会话缓存做一次 LRU——启动后台同步与 15 秒轮询都覆盖，
         // 清理点刻意只在启动/切会话（退出时机不可靠，见 T348 补充约束②）。
         pruneLocalSessionCaches('sync', mergedSessions);
+        const allOk = !uploadFailed
+          && !!(sessResp && sessResp.ok)
+          && !!(knowResp && knowResp.ok)
+          && !!(currResp && currResp.ok)
+          && (!delResp || delResp.ok)
+          && (!kdelResp || kdelResp.ok)
+          && (!fdelResp || fdelResp.ok);
+        _lastSyncOk = allOk;
+        if (allOk) _hasCompletedInitialSync = true;
         return changed;
       } catch (e) {
+        _lastSyncOk = false;
         console.warn('[Storage] Sync failed:', e);
         return false;
       }
@@ -518,7 +543,41 @@
             await _saveMessagesToServer(currentSessionId, chatHistory);
           }
         }
+        // P1 轻量摘要预检：先打 1 次 /api/sync/digest（纯 stat/scandir），仅当无本地待补传
+        // 数据、无徽标脏标记且服务端指纹与上次成功同步一致时，跳过 6 路全量拉取。
+        let skipFullSync = false;
+        let nextDigest = '';
+        const curAcct = (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+        const hasLocalPending = _hasLocalUnsyncedData();
+        if (!hasLocalPending && !_badgeDirty) {
+          try {
+            const dResp = await fetch('/api/sync/digest', { cache: 'no-cache', signal: AbortSignal.timeout(3000) });
+            if (dResp && dResp.ok) {
+              const dJson = await dResp.json();
+              if (dJson && typeof dJson.digest === 'string' && dJson.digest) {
+                nextDigest = dJson.digest;
+                if (_lastSyncDigest && _lastSyncDigestAccount === curAcct && nextDigest === _lastSyncDigest) {
+                  skipFullSync = true;
+                }
+              }
+            }
+          } catch (e) { /* 摘要端点不可用时静默回退全量 6 路同步 */ }
+        }
+        if (skipFullSync) return;
         const synced = await _syncFromServer();
+        if (_lastSyncOk) {
+          // 仅在全量同步确认成功（且无补传失败）时才记录摘要；若本轮没先取摘要（例如有
+          // 本地待上传数据刚收敛完成），也允许下一轮再取新摘要建立稳态基线。
+          if (nextDigest) {
+            _lastSyncDigest = nextDigest;
+            _lastSyncDigestAccount = curAcct;
+          } else {
+            _lastSyncDigest = '';
+          }
+        } else {
+          // 同步失败/中断时清空缓存摘要，绝不把失败轮次记成已同步
+          _lastSyncDigest = '';
+        }
         // T204 稳态空转除外：空徽标的服务端口径变化（别的设备只写图、sessions.json
         // 不 bump，changed 仍为 false）也要重画侧栏
         if (synced || _badgeDirty) {
@@ -543,12 +602,74 @@
         _periodicSyncInFlight = false;
       }
     }
-    (function _schedulePeriodicSync() {
-      setTimeout(async () => {
-        if (!document.hidden) await _periodicSyncTick();
-        _schedulePeriodicSync();
+    let _lastSyncDigest = '';
+    let _lastSyncDigestAccount = '';
+    let _lastSyncOk = false;
+    let _hasCompletedInitialSync = false;
+    let _lastServerSessionIds = new Set();
+    let _serverKnownKnowledgeEmpty = false;
+    // 判断本地是否存在尚未收敛到服务端的数据（有则禁止按服务端摘要跳过 _syncFromServer）
+    function _hasLocalUnsyncedData() {
+      if (phyIsReadonly()) return false;
+      if (!_hasCompletedInitialSync) return true;
+      if (_serverMsgGapSids.size > 0) return true;
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY_SESSIONS);
+        if (raw) {
+          const localSessions = JSON.parse(raw);
+          if (localSessions && typeof localSessions === 'object') {
+            for (const sid of Object.keys(localSessions)) {
+              if (_lastServerSessionIds.has(sid) || _tombstonedSids.has(sid)) continue;
+              if (localSessions[sid] && localSessions[sid].provisional) continue;
+              if ((localStorage.getItem('phymathia_msgs_' + sid) || '').length > 2) {
+                return true;
+              }
+            }
+          }
+        }
+      } catch (e) { return true; }
+      if (_serverKnownKnowledgeEmpty) {
+        try {
+          const kRaw = localStorage.getItem(STORAGE_KEY_KNOWLEDGE);
+          if (kRaw && kRaw.length > 2) {
+            const kObj = JSON.parse(kRaw);
+            if (kObj && typeof kObj === 'object' && Object.keys(kObj).length > 0) {
+              return true;
+            }
+          }
+        } catch (e) { return true; }
+      }
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('storage', (ev) => {
+        if (!ev || !ev.key || ev.key.startsWith('phymathia_')) {
+          _lastSyncDigest = '';
+        }
+      });
+    }
+    let _periodicSyncTimer = null;
+    function _schedulePeriodicSync() {
+      if (_periodicSyncTimer) { clearTimeout(_periodicSyncTimer); _periodicSyncTimer = null; }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      _periodicSyncTimer = setTimeout(async () => {
+        _periodicSyncTimer = null;
+        if (typeof document === 'undefined' || !document.hidden) {
+          await _periodicSyncTick();
+          _schedulePeriodicSync();
+        }
       }, 15000);
-    })();
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+          if (_periodicSyncTimer) { clearTimeout(_periodicSyncTimer); _periodicSyncTimer = null; }
+        } else {
+          _periodicSyncTick().finally(_schedulePeriodicSync);
+        }
+      });
+    }
+    _schedulePeriodicSync();
 
     // 页面关闭前保护
     // 注意：同步 XHR 在 Chrome 88+ 的卸载阶段会被丢弃，改用 sendBeacon

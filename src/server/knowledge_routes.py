@@ -188,12 +188,41 @@ def _continent_vectors(items: dict, accepted_families: list):
     fam_vecs = embedding.family_centroid_vectors(accepted_families, vecs)
     if not fam_vecs:
         return {}, {}
+    def _has_vec(v) -> bool:
+        try:
+            return v is not None and len(v) > 0
+        except TypeError:
+            return False
+
+    card_ids = [iid for iid in vecs if iid in texts and _has_vec(vecs[iid])]
+    fam_names = [d for d in fam_vecs if _has_vec(fam_vecs[d])]
     sims = {}
-    for iid, vec in vecs.items():
-        if iid in texts:
-            row = {d: embedding.cosine(vec, fv) for d, fv in fam_vecs.items()}
-            if row:
-                sims[iid] = row
+    if card_ids and fam_names:
+        try:
+            import numpy as np
+            card_mat = np.asarray([vecs[iid] for iid in card_ids], dtype=np.float64)
+            fam_mat = np.asarray([fam_vecs[d] for d in fam_names], dtype=np.float64)
+            if (
+                card_mat.ndim == 2
+                and fam_mat.ndim == 2
+                and card_mat.shape[1] > 0
+                and card_mat.shape[1] == fam_mat.shape[1]
+            ):
+                c_norms = np.linalg.norm(card_mat, axis=1, keepdims=True)
+                c_norms[c_norms == 0] = 1.0
+                f_norms = np.linalg.norm(fam_mat, axis=1, keepdims=True)
+                f_norms[f_norms == 0] = 1.0
+                sim_mat = (card_mat / c_norms) @ (fam_mat / f_norms).T
+                for iid, row_vals in zip(card_ids, sim_mat.tolist()):
+                    sims[iid] = dict(zip(fam_names, row_vals))
+            else:
+                raise ValueError("vector shape mismatch")
+        except Exception:
+            for iid in card_ids:
+                vec = vecs[iid]
+                row = {d: embedding.cosine(vec, fam_vecs[d]) for d in fam_names}
+                if row:
+                    sims[iid] = row
     card_vecs = {iid: vecs[iid] for iid in sims}  # 只回有相似度行的卡（聚类用）
     return sims, card_vecs
 
