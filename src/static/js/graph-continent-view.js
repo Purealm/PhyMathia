@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 知识大陆 · 视口与转场（平移缩放/捏合/全屏/warp 转场/开关图与下钻/面包屑/window.* 测试导出）=====
 // 自 graph-continent.js 拆出（2026-10-04，T36）。本组最后一个文件：文末 window.* 导出块在加载期立即执行，引用其余五件的全部导出函数，故必须排在最后（build_frontend.mjs entries 顺序即加载顺序）。
 // 变 25px）。乘 1/zoom 抵消即可当路牌用——缩放只该改变地图，不该改变文字大小。
@@ -13,14 +14,14 @@ function _continentSyncEdgeLabels() {
   const k = _continentEdgeLabelScale(_continentZoom);
   const labels = world.querySelectorAll('.continent-user-link-label');
   labels.forEach(el => {
-    if (el && el.style) el.style.transform = 'translate(-50%,-50%) scale(' + k + ')';
+    if (el && /** @type {HTMLElement} */ (el).style) /** @type {HTMLElement} */ (el).style.transform = 'translate(-50%,-50%) scale(' + k + ')';
   });
   // 命中层宽度也是「屏幕恒定」件：随缩放反算（14 屏幕 px）。出生时渲染段已写过一次，
   // 这里负责缩放后校准——漏了的话远景档命中带会跟着缩细，等于又点不中。
   const hitW = _continentRouteHitWidth(_continentZoom);
   world.querySelectorAll('.continent-route-hit').forEach(el => {
     // style 而非属性：CSS 里的兜底 stroke-width 会盖住 presentation attribute
-    el.style.strokeWidth = String(hitW);
+    /** @type {SVGElement} */ (el).style.strokeWidth = String(hitW);
   });
   return labels.length;
 }

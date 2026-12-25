@@ -56,6 +56,7 @@ function draftInputChanged(nodeId, value) {
 // 其实字还在框里。口径与画布「新会话」输入框一致：Enter 直接发、Shift+Enter 换行。
 // 中文输入法组字期的回车是「选候选词」不是「发送」：Chromium 给 isComposing=true、
 // 老 Safari 给 keyCode 229，两者都要放行，否则打拼音选词就把半句话发出去。
+/** @returns {boolean | void} */
 function draftInputKeydown(event, nodeId) {
   if (!event || event.key !== 'Enter' || event.shiftKey) return;
   if (event.isComposing || event.keyCode === 229) return;

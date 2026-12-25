@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 进度胶囊状态图标：105 点粒子动画（2026-11-18，按 ZCode「工作中」图标复刻） ======
 // 来源＝ZCode 客户端 app.asar 里 mun 组件的逆向还原（情报包 outputs/ZCode粒子动画-复刻情报.md，
 // 逐行对照版 outputs/zcode-particle-demo.html）。本体是一个 20×20 的 SVG：105 个 <circle>
@@ -168,10 +169,10 @@ function phyParticleGlyphMount(container) {
   for (let n = 0; n < PHY_GLYPH_COUNT; n++) {
     const mark = PHY_GLYPH_MARK_INDEX.get(n);
     const c = document.createElementNS(NS, 'circle');
-    c.setAttribute('cx', mark ? mark[0] : 10);
-    c.setAttribute('cy', mark ? mark[1] : 10);
-    c.setAttribute('r', PHY_GLYPH_DOT_R);
-    c.setAttribute('opacity', mark ? 1 : 0);
+    c.setAttribute('cx', /** @type {any} */ (mark ? mark[0] : 10));
+    c.setAttribute('cy', /** @type {any} */ (mark ? mark[1] : 10));
+    c.setAttribute('r', /** @type {any} */ (PHY_GLYPH_DOT_R));
+    c.setAttribute('opacity', /** @type {any} */ (mark ? 1 : 0));
     g.appendChild(c);
     circles[n] = c;
     // never＝任何 s 都不亮（非字形位且不是 n%3===0）：位置照算但不写 DOM，省掉约四成属性写入

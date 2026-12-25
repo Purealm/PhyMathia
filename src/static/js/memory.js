@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 用户画像（记忆）客户端封装 ======
 // 后端 data/profiles/{device_id}.json；开关关闭时后端不注入不写入。
 // 隐私：所有画像数据仅存本机 + 随请求发给模型服务商（与对话内容一致）。
@@ -403,7 +404,7 @@ async function memoryRenderPanel() {
   let profile;
   try { profile = await memoryGetProfile(); } catch (e) { profile = null; }
   const enabled = !!(profile && profile.enabled);
-  const toggle = document.getElementById('memoryEnabledToggle');
+  const toggle = /** @type {HTMLInputElement | null} */ (document.getElementById('memoryEnabledToggle'));
   const banner = document.getElementById('memoryDisabledBanner');
   if (toggle) toggle.checked = enabled;
   if (banner) banner.hidden = enabled;
@@ -603,7 +604,7 @@ async function memoryDeletePending(id) {
 
 // ---------- 清除记忆 ----------
 function memoryOpenClearDialog() {
-  document.getElementById('memoryClearIncludeLearning').checked = false;
+  /** @type {HTMLInputElement} */ (document.getElementById('memoryClearIncludeLearning')).checked = false;
   document.getElementById('memoryClearDialog').classList.add('show');
 }
 
@@ -616,7 +617,7 @@ async function memoryConfirmClear() {
   // 查阅态下备份已被拦（T187 拍板），继续走只会拿到「备份失败、已中止清除」的
   // 误导文案——入口直接说明白。
   if (phyIsReadonly()) { closeMemoryClearDialog(); phyReadonlyBlock('清除记忆'); return; }
-  const includeLearning = document.getElementById('memoryClearIncludeLearning').checked;
+  const includeLearning = /** @type {HTMLInputElement} */ (document.getElementById('memoryClearIncludeLearning')).checked;
   closeMemoryClearDialog();
   const results = { backup: false, profile: false, learning: includeLearning ? false : null };
   // 1. 自动备份（复用现有导出链路，产出与导入对称）。

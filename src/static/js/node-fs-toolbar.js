@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 节点全屏划词快捷工具（2026-10-25 计划落地）=====
 // 两层结构：动作层只此一份（本文件，在主应用里执行）；浮条 UI 两份——
 // ①本页全屏阅读层（.graph-node-fs-overlay）一份，选区提取＋动作就地执行；
@@ -483,7 +484,7 @@ function _nodeFsSearchCanvas(text) {
     return;
   }
   openGraphSearchPanel();
-  const input = document.getElementById('graphSearchInput');
+  const input = /** @type {HTMLInputElement | null} */ (document.getElementById('graphSearchInput'));
   if (input) input.value = q;
   if (typeof graphSearchInputChanged === 'function') graphSearchInputChanged(q); // 140ms 防抖后当场搜
 }
@@ -749,7 +750,7 @@ document.addEventListener('pointerdown', ev => {
 
 document.addEventListener('click', ev => {
   if (!_nfsBar) return;
-  const t = ev.target;
+  const t = /** @type {HTMLElement | null} */ (ev.target);
   const btn = t && t.closest ? t.closest('[data-act]') : null;
   if (btn && _nfsBar.contains(btn)) {
     ev.preventDefault();
@@ -772,7 +773,7 @@ document.addEventListener('keydown', ev => {
 // （2026-11-17 用户报「输入超过框长就自动关」）——来自浮条内部的滚动一律不算正文滚动。
 document.addEventListener('scroll', ev => {
   if (!_nfsBar) return;
-  const t = ev.target;
+  const t = /** @type {Node | null} */ (ev.target);
   if (t && t.nodeType === 1 && _nfsBar.contains(t)) return;
   _nodeFsHideBar();
 }, true);

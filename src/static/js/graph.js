@@ -1,3 +1,4 @@
+// @ts-check
 // ===== PhyMathia 知识网络画布：核心状态与节点属性（2026-10-24 T397 拆分）=====
 // 图数据构建在 graph-data.js、修改历史三件 graph-history*.js、图体检在 graph-consistency.js、
 // 画布事件与分组操作在 graph-events.js；色板与端口加口权限的唯一裁决处仍在本件。

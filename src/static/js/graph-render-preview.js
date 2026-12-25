@@ -1,3 +1,4 @@
+// @ts-check
 // ====== Φ 预览画布层：待确认节点/边的虚化渲染与居中（2026-10-10 自 graph-render.js 拆出，T261 纯搬家）=====
 // 独立成件不归 harness-preview.js：stage0/f3b 沙箱只装 Φ 面板模块不带 graph.js，
 // 画布侧函数须缺席让 typeof 守卫跳过（今日实测搬进面板件即在缺 graphView 的沙箱炸）。
@@ -45,7 +46,7 @@ function _renderGraphHarnessPreview() {
       if (event.button !== 0) return;
       event.stopPropagation();
       event.preventDefault();
-      el._harnessDrag = {
+      /** @type {any} */ (el)._harnessDrag = {
         node,
         zoom: state.zoom || 0.9,
         startX: node.x,
@@ -57,7 +58,7 @@ function _renderGraphHarnessPreview() {
       try { el.setPointerCapture(event.pointerId); } catch (e) {}
     };
     const moveDrag = event => {
-      const drag = el._harnessDrag;
+      const drag = /** @type {any} */ (el)._harnessDrag;
       if (!drag) return;
       event.stopPropagation();
       event.preventDefault();
@@ -66,10 +67,10 @@ function _renderGraphHarnessPreview() {
       _updateHarnessPreviewPositions();
     };
     const endDrag = event => {
-      if (!el._harnessDrag) return;
+      if (!/** @type {any} */ (el)._harnessDrag) return;
       event.stopPropagation();
       el.classList.remove('dragging');
-      el._harnessDrag = null;
+      /** @type {any} */ (el)._harnessDrag = null;
     };
     el.addEventListener('pointerdown', startDrag);
     el.addEventListener('pointermove', moveDrag);
@@ -139,7 +140,7 @@ function _harnessVisibleCanvasRect() {
     width: canvasRect.width,
     height: canvasRect.height,
   };
-  const panel = document.querySelector('.graph-harness-window');
+  const panel = /** @type {HTMLElement | null} */ (document.querySelector('.graph-harness-window'));
   if (panel && !panel.hidden) {
     const p = panel.getBoundingClientRect();
     const overlapLeft = Math.max(rect.left, p.left);

@@ -1,3 +1,4 @@
+// @ts-check
 /* ====== 知识检测：AI 出题/审题与题库 ====== */
 
 // 题库/错题跳转查看知识点后的返回现场（由 quiz-ui.js 消费）
@@ -213,7 +214,7 @@ function _quizImplicitOrder(items, implicit, labelOf) {
     const s = _quizImplicitScore(topic, topicCount);
     return { item, index, score: s.score, boost: s.boost };
   });
-  scored.sort((a, b) => (b.boost - a.boost) || (b.score - a.score) || (a.index - b.index));
+  scored.sort((a, b) => (/** @type {any} */ (b.boost) - /** @type {any} */ (a.boost)) || (b.score - a.score) || (a.index - b.index));
   return scored.map(x => x.item);
 }
 
@@ -228,6 +229,7 @@ function _quizDifficultyRatioHint(implicit, pool) {
     t.ans > 0 && labelKeys.some(k => k && k.length >= 2 && (k.includes(t.key) || t.key.includes(k))));
   if (!relevant.length) return '';
   const avgM = relevant.reduce((sum, t) => sum + t.m, 0) / relevant.length;
+  /** @type {Array<[number, string, string]>} */
   const bands = [
     [0.35, '6:3:1', 'easy 为主'],
     [0.55, '3:5:2', 'medium 为主'],

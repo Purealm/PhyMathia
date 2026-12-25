@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 官方配方包（P4 生态，2026-11-01）：官方写好但不常驻的示范配方，勾选添加 =====
 // D-R7：配方默认空、绝不预置；配方包以「可一键添加清单」形式（默认全不勾，勾选才添加，
 // 对齐模型预设侧「没主动添加的不进列表」哲学）。条目是完整八维度配方数据不是代码（D-R2），
@@ -222,7 +223,7 @@ function recipePackToggle(packKey, checked) {
 }
 
 function _recipePackSyncFooter() {
-  const btn = document.getElementById('recipePackAddBtn');
+  const btn = /** @type {HTMLButtonElement | null} */ (document.getElementById('recipePackAddBtn'));
   if (!btn) return;
   const count = Object.keys(recipePackSelection).filter(key => recipePackSelection[key]).length;
   btn.textContent = count ? '添加所选（' + count + '）' : '添加所选';

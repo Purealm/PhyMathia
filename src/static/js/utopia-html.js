@@ -1,3 +1,4 @@
+// @ts-check
 // ===== PhyMathia Utopia 单文件网页导出（主应用侧，不进 viewer 包） =====
 // 把「查看器 + 快照数据」打进一个自包含 .html：内联 viewer.html 模板引用的全部
 // CSS/JS/字体，快照 JSON 以 window.__UTOPIA_EMBEDDED__ 内嵌——双击即看（file:// 离线

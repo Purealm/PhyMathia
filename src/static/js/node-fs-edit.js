@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 节点全屏渲染态直接编辑（2026-11-18）=====
 // 用户要的是「像 Word 一样在渲染状态下改」：点头部「✎ 编辑」进入，正文直接打字/删除，
 // 点「保存」把编辑后的 DOM 重新拼成 Markdown 原文写回，点「取消」丢弃。写回走划词
@@ -644,11 +645,11 @@ function _nodeFsEditHeadButtonsHtml() {
 // 保存期间的忙态：两枚都禁用，保存钮换成小转圈（CSS 画，不再换「保存中…」文字）。
 function _nodeFsEditHeadBusy(on) {
   if (typeof document === 'undefined' || !document.querySelector) return;
-  const save = document.querySelector('.graph-node-fs-head-actions [data-node-fs-save]');
+  const save = /** @type {HTMLButtonElement | null} */ (document.querySelector('.graph-node-fs-head-actions [data-node-fs-save]'));
   if (save) {
     save.disabled = !!on;
     if (save.classList) save.classList.toggle('is-busy', !!on);
   }
-  const cancel = document.querySelector('.graph-node-fs-head-actions [data-node-fs-cancel]');
+  const cancel = /** @type {HTMLButtonElement | null} */ (document.querySelector('.graph-node-fs-head-actions [data-node-fs-cancel]'));
   if (cancel) cancel.disabled = !!on;
 }

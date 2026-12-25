@@ -1,3 +1,4 @@
+// @ts-check
 // ===== 修改历史：信封持久化与服务端镜像（2026-10-24 自 graph.js 拆出，T397 纯搬家）=====
 // 信封去重/水合/message 增量与 12h 兜底结算的落盘侧，服务端镜像瘦身（keep 60）与按会话作废。
 // 投影差异与撤销链在 graph-history-diff.js；面板、对比模型与分叉在 graph-history-panel.js。
@@ -202,6 +203,7 @@ function _persistGraphHistory() {
   const slim = _graphHistoryDedupe(arr);
   // T365：游标与「最新」锚点随盘——刷新后时间旅行位与重做能力都不丢。锚点单独
   // 序列化成全量实体（不进条目数组，checkpoint 不置引用标记，体量最多多一份快照）。
+  /** @type {{ sessionId: any, state: any, meta: any, messages?: any } | null} */
   let liveRow = null;
   if (graphHistoryLive) {
     liveRow = { sessionId: graphHistoryLive.sessionId, state: graphHistoryLive.state, meta: graphHistoryLive.meta || null };

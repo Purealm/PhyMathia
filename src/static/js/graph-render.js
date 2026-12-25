@@ -1,3 +1,4 @@
+// @ts-check
 // ===== T376：屏外卡免布局（content-visibility 按视口分片）=====
 // 全量重建一次性铺开 80+ 张内容卡是首屏布局的头号成本（2026-10-23 实测
 // LayoutDuration 0.39s / 87 卡）。content-visibility:auto 让浏览器只布局与
@@ -186,7 +187,7 @@ function _observeNodeGeometry() {
   if (!_nodeGeomRO) {
     _nodeGeomRO = new ResizeObserver(entries => {
       for (const entry of entries) {
-        const id = entry.target && entry.target.dataset ? entry.target.dataset.nodeId : '';
+        const id = entry.target && /** @type {HTMLElement} */ (entry.target).dataset ? /** @type {HTMLElement} */ (entry.target).dataset.nodeId : '';
         if (id) _nodeGeomPending.add(id);
       }
       if (_nodeGeomPending.size) _scheduleEdgeResync();
@@ -780,8 +781,8 @@ function _patchGraphStreaming(messages, state) {
       } else if (!nextBlankContent && oldBlankContent) {
         oldBlankContent.remove();
       }
-      const nextBlankInput = nextEl.querySelector('.graph-blank-input');
-      const oldBlankInput = existingEl.querySelector('.graph-blank-input');
+      const nextBlankInput = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (nextEl.querySelector('.graph-blank-input'));
+      const oldBlankInput = /** @type {HTMLInputElement | HTMLTextAreaElement | null} */ (existingEl.querySelector('.graph-blank-input'));
       if (nextBlankInput && oldBlankInput && nextBlankInput.value !== oldBlankInput.value) {
         oldBlankInput.value = nextBlankInput.value;
       }

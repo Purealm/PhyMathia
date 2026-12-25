@@ -1,3 +1,4 @@
+// @ts-check
 // ===== Φ 可视化助手主入口（已拆出 core/edit/ui/capture/longshot 五件） =====
 // ===== 运行错误（按文档代次隔离 + 改后新报错验收） =====
 function _vizPhiClearErrors(st, bumpGen) {

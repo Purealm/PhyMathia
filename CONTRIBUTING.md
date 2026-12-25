@@ -60,6 +60,7 @@ node scripts/gates/frontend_smoke.mjs      # 前端冒烟（需先 npm install�
 - **类型检查口径（`tsconfig.json`）**：
   - `module: "none"` 是必需项：前端把 `entries` 里全部脚本拼成一个 `<script>` 共享全局作用域，跨文件裸名调用依赖「脚本模式」；改成 `esnext` 会令文件互不可见、检查失效。
   - `checkJs: false` + `// @ts-check` 渐进点亮：只对首行带 `// @ts-check` 的文件做类型检查（不开启 `checkJs: true` 或 `strict: true`），避免对存量无类型代码一次性炸出海量报错。
+  - 全局类型声明放在 `src/static/types/globals.d.ts`（`tsconfig.json` 的 `include` 已纳入，不参与构建打包）：`window.*` 导出、`PhySession`/`PhyGraphNode` 等核心结构跨文件共享；新增跨文件全局符号时补这里，别写进业务 JS。
   - 棘轮门禁（`npm run check:ts-ratchet`）：`src/static/js/` 下任何**新增** `.js` 文件必须在首行写 `// @ts-check` 并通过 `tsc --noEmit`；已点亮文件不得回退去掉标记。新点亮或拆出文件后跑 `node scripts/gates/check_ts_ratchet.mjs --update` 锁定进 `scripts/gates/ts_ratchet_baseline.json`。
 - **加载顺序门禁（`scripts/gates/check_load_order.mjs`）**：
   - 判定口径：按 `build_frontend.mjs` 的 `entries` 顺序扫描每个文件的**顶层 TDZ 声明**（`const`/`let`/`class`）与**加载期顶层引用**，**只报一定错的前向引用**（B 在 A 之前加载期读 A 的顶层 TDZ 声明，运行时必抛 `ReferenceError`）；函数体内的运行期引用不误报，IIFE 体内的加载期引用为已知静态边界，不强行追进。

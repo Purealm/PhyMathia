@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 可视化 iframe 划词追问桥（2026-12-16） ======
 // viz iframe 是 sandbox="allow-scripts"（无 allow-same-origin），父页面读不到内部
 // DOM/Selection，所以选区提取、浮条、复制拦截都必须在 iframe 内完成，跨边界只走
@@ -113,7 +114,7 @@ function _vizSelectionPreviewConfig() {
 function vizSelectionSettingsChanged() {
   try {
     const fsCfg = _vizSelectionHostConfig('fullscreen');
-    const fs = document.getElementById('vizFullscreenIframe');
+    const fs = /** @type {HTMLIFrameElement | null} */ (document.getElementById('vizFullscreenIframe'));
     if (fs && fs.contentWindow) {
       try { fs.contentWindow.postMessage({ type: 'phymathia-viz-sel-cfg', cfg: fsCfg }, '*'); } catch (e) {}
     }

@@ -1,3 +1,4 @@
+// @ts-check
 // ===== PhyMathia 排队台：AI 忙的时候先收下，轮到它再跑 =====
 //
 // 为什么有这个东西（docs/backlog.md T42）：
