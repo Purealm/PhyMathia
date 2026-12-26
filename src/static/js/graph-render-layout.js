@@ -259,23 +259,6 @@ function _graphLayerIndexMap(nodes, edges, overrides) {
   return map;
 }
 
-// 父节点表（自动整理列内聚类用）：每个节点只认第一条结构入边，草稿/联系横连不算——
-// 与 _graphLayerIndexMap 的分层口径逐条一致，别单独放宽。返回 {子 id: {parent, port}}；
-// port 是这条入边的 fromPort，团内按父卡输出端口排序时要用（2026-11-29）。
-function _graphParentMap(nodes, edges) {
-  const map = {};
-  const byId = {};
-  (nodes || []).forEach(n => { if (n && n.kind !== 'draft') byId[n.id] = n; });
-  (edges || []).forEach(e => {
-    if (!e || e.draft || e.link) return;
-    if (!byId[e.from] || !byId[e.to]) return; // 指向图外/草稿的边不建父关系
-    if (!Object.prototype.hasOwnProperty.call(map, e.to)) {
-      map[e.to] = { parent: e.from, port: e.fromPort || '' };
-    }
-  });
-  return map;
-}
-
 // fromPort（out-0/out-1/…）→ 端口序号；缺端口/旧数据落到 Infinity（团内排最后，再按 y）。
 function _graphPortIndex(port) {
   const m = /^out-(\d+)$/.exec(String(port || ''));
@@ -864,7 +847,258 @@ function _squeezeLayersRightForNode(node, opts) {
   return _realignGraphColumns({ force: true });
 }
 
-function autoArrangeGraph(preservePinned) {
+// 自动整理专用的全量左侧父映射（与 _graphLayerIndexMap 的分层口径分开：层级仍认首条入边，
+// 列内锚定认全部严格在左侧列的父边）。对每个节点收集所有左侧列的非草稿、非联系入边；
+// 同父多边保留最小端口序号，消除对 edges 数组顺序的依赖。
+// 返回列表首项为确定性主父（左侧最近列优先 → 端口升序 → 父 id 字典序），用于归簇与团内排序。
+function _graphLeftParentsMap(nodes, edges, colIndexOf) {
+  const map = {};
+  const byId = {};
+  (nodes || []).forEach(n => { if (n && n.kind !== 'draft') byId[n.id] = n; });
+  (edges || []).forEach(e => {
+    if (!e || e.draft || e.link) return;
+    if (!byId[e.from] || !byId[e.to]) return;
+    const pci = colIndexOf[e.from];
+    const ci = colIndexOf[e.to];
+    if (pci == null || ci == null || pci >= ci) return;
+    let perParent = map[e.to];
+    if (!perParent) {
+      perParent = new Map();
+      map[e.to] = perParent;
+    }
+    const port = _graphPortIndex(e.fromPort || '');
+    const prev = perParent.get(e.from);
+    if (!prev || port < prev.port) {
+      perParent.set(e.from, { parent: e.from, pci: pci, port: port });
+    }
+  });
+  const out = {};
+  Object.keys(map).forEach(id => {
+    const list = Array.from(map[id].values());
+    list.sort((A, B) => {
+      if (A.pci !== B.pci) return B.pci - A.pci;
+      if (A.port !== B.port) {
+        if (A.port === Infinity) return 1;
+        if (B.port === Infinity) return -1;
+        return A.port - B.port;
+      }
+      return A.parent < B.parent ? -1 : (A.parent > B.parent ? 1 : 0);
+    });
+    out[id] = list;
+  });
+  return out;
+}
+
+// 一维加权保序回归（PAV）：在保持给定顺序与相邻最小净距 gap 的约束下，
+// 最小化 sum(weight_i * (y_i - targetY_i)^2)。
+// 有锚卡给 weight = 1，无锚卡给 weight = 0（整块全无锚时退回等权均值），
+// 使无锚卡让位时不反推有锚卡，保证二次整理严格定点；
+// 相邻最小心距用 Math.ceil((h1 + h2) / 2 + gap) 取整，避免奇数高度 0.5px 舍入误差。
+function _solveColumn1DPav(items, gap) {
+  const n = items ? items.length : 0;
+  if (!n) return [];
+  const off = new Array(n);
+  off[0] = 0;
+  for (let i = 1; i < n; i++) {
+    off[i] = off[i - 1] + Math.ceil((items[i - 1].h + items[i].h) / 2 + gap);
+  }
+  const blocks = [];
+  for (let i = 0; i < n; i++) {
+    const w = items[i].weight > 0 ? items[i].weight : 0;
+    const z = items[i].targetY - off[i];
+    const blk = {
+      start: i,
+      end: i,
+      wSum: w,
+      wzSum: w * z,
+      rawSum: z,
+      count: 1,
+      val: z,
+    };
+    blocks.push(blk);
+    while (blocks.length >= 2) {
+      const prev = blocks[blocks.length - 2];
+      const cur = blocks[blocks.length - 1];
+      if (prev.val <= cur.val) break;
+      blocks.pop();
+      prev.end = cur.end;
+      prev.wSum += cur.wSum;
+      prev.wzSum += cur.wzSum;
+      prev.rawSum += cur.rawSum;
+      prev.count += cur.count;
+      prev.val = prev.wSum > 0 ? (prev.wzSum / prev.wSum) : (prev.rawSum / prev.count);
+    }
+  }
+  const ys = new Array(n);
+  for (let b = 0; b < blocks.length; b++) {
+    const blk = blocks[b];
+    const base = Math.round(blk.val);
+    for (let i = blk.start; i <= blk.end; i++) {
+      ys[i] = base + off[i];
+    }
+  }
+  return ys;
+}
+
+// 自动整理纯布局计算：输入已按层排好序的列与边表，不碰 DOM / graphView / state，
+// 只返回列成员的目标坐标 { [id]: { x, y } }，方便快照锁死与算法演进。
+function _computeAutoArrangeLayout(input) {
+  const opts = input || {};
+  const colsInOrder = Array.isArray(opts.cols) ? opts.cols : [];
+  const edges = Array.isArray(opts.edges) ? opts.edges : [];
+  const stackGap = Number.isFinite(opts.stackGap) ? opts.stackGap : GRAPH_COL_STACK_GAP;
+  const allMembers = [];
+  const colIndexOf = {};
+  colsInOrder.forEach((col, ci) => {
+    (col.members || []).forEach(n => {
+      allMembers.push(n);
+      colIndexOf[n.id] = ci;
+    });
+  });
+  const leftParentsOf = _graphLeftParentsMap(allMembers, edges, colIndexOf);
+  const finalY = {};
+  const positions = {};
+
+  colsInOrder.forEach((col, ci) => {
+    const members = col.members || [];
+    if (!members.length) return;
+    const clusters = new Map();
+    const singles = [];
+    members.forEach(n => {
+      const parents = leftParentsOf[n.id];
+      const validParents = parents ? parents.filter(p => finalY[p.parent] != null) : [];
+      if (!validParents.length) { singles.push(n); return; }
+      const primary = validParents[0];
+      let wSum = 0;
+      let wySum = 0;
+      validParents.forEach(p => {
+        const w = 1 / Math.max(1, ci - p.pci);
+        wSum += w;
+        wySum += w * finalY[p.parent];
+      });
+      const targetY = wSum > 0 ? (wySum / wSum) : finalY[primary.parent];
+      let cluster = clusters.get(primary.parent);
+      if (!cluster) {
+        cluster = { pid: primary.parent, pci: primary.pci, py: finalY[primary.parent], items: [] };
+        clusters.set(primary.parent, cluster);
+      }
+      cluster.items.push({ node: n, port: primary.port, targetY: targetY });
+    });
+
+    // 全列无左侧父锚点（如首列或纯孤立列）：保持原上下序，按 stackGap 紧凑堆叠并居中到 y = 0。
+    if (!clusters.size) {
+      const ordered = singles.slice().sort((a, b) => {
+        if (a.y !== b.y) return a.y - b.y;
+        return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+      });
+      let total = 0;
+      ordered.forEach(n => { total += _layoutNodeSize(n).h; });
+      total += stackGap * (ordered.length - 1);
+      let cursor = -total / 2;
+      ordered.forEach(n => {
+        const h = _layoutNodeSize(n).h;
+        const y = Math.round(cursor + h / 2);
+        cursor += h + stackGap;
+        finalY[n.id] = y;
+        positions[n.id] = { x: col.cx, y: y };
+      });
+      return;
+    }
+
+    const clusterList = Array.from(clusters.values()).sort((A, B) => {
+      if (A.py !== B.py) return A.py - B.py;       // 簇序 = 主父节点自上而下的顺序
+      if (A.pci !== B.pci) return A.pci - B.pci;   // 主父同高时，靠左的列先
+      return A.pid < B.pid ? -1 : (A.pid > B.pid ? 1 : 0);
+    });
+    clusterList.forEach(cluster => {
+      cluster.items.sort((A, B) => {
+        if (A.port !== B.port) {
+          if (A.port === Infinity) return 1;
+          if (B.port === Infinity) return -1;
+          return A.port - B.port;                  // 团内 = 主父输出端口顺序
+        }
+        if (A.node.y !== B.node.y) return A.node.y - B.node.y; // 同端口再按用户 y
+        return A.node.id < B.node.id ? -1 : (A.node.id > B.node.id ? 1 : 0);
+      });
+    });
+    // 团内顺序定完后台账由「仅锚卡的 PAV 参考解」给出：单调、间距达标，且与最终目标同一坐标系，
+    // 无锚卡据此分团前/团间/团后空隙，不再拿旧 y 坐标跨度去套新簇序。
+    const anchoredItems = [];
+    clusterList.forEach(cluster => {
+      cluster.items.forEach(item => {
+        anchoredItems.push({ h: _layoutNodeSize(item.node).h, targetY: item.targetY, weight: 1 });
+      });
+    });
+    const anchoredYs = _solveColumn1DPav(anchoredItems, stackGap);
+    let anchoredIdx = 0;
+    clusterList.forEach(cluster => {
+      cluster.top = Infinity;
+      cluster.bottom = -Infinity;
+      cluster.items.forEach(item => {
+        const h = _layoutNodeSize(item.node).h;
+        const y = anchoredYs[anchoredIdx++];
+        cluster.top = Math.min(cluster.top, y - h / 2);
+        cluster.bottom = Math.max(cluster.bottom, y + h / 2);
+      });
+      cluster.mid = (cluster.top + cluster.bottom) / 2;
+    });
+
+    // 无锚卡按自身 y 分到团与团之间的空隙；夹在团内就按离团心远近让到团前/团后，不拆团。
+    const gaps = Array.from({ length: clusterList.length + 1 }, () => []);
+    singles.forEach(n => {
+      let best = null;
+      let bestDist = Infinity;
+      clusterList.forEach((cluster, idx) => {
+        if (n.y >= cluster.top && n.y <= cluster.bottom) {
+          const dist = Math.abs(n.y - cluster.mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { idx: idx, before: n.y < cluster.mid };
+          }
+        }
+      });
+      if (!best) {
+        clusterList.forEach((cluster, idx) => {
+          const dist = Math.abs(n.y - cluster.mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { idx: idx, before: n.y < cluster.mid };
+          }
+        });
+      }
+      if (!best) gaps[0].push(n);
+      else gaps[best.before ? best.idx : best.idx + 1].push(n);
+    });
+    gaps.forEach(gap => gap.sort((a, b) => {
+      if (a.y !== b.y) return a.y - b.y;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    }));
+
+    // 统一送入 1D 加权 PAV 约束求解：有锚卡按父重心目标（weight = 1），无锚卡按自身 y（weight = 0）。
+    const ordered = [];
+    for (let i = 0; i <= clusterList.length; i++) {
+      gaps[i].forEach(n => {
+        ordered.push({ node: n, h: _layoutNodeSize(n).h, targetY: n.y, weight: 0 });
+      });
+      if (i < clusterList.length) {
+        clusterList[i].items.forEach(item => {
+          ordered.push({ node: item.node, h: _layoutNodeSize(item.node).h, targetY: item.targetY, weight: 1 });
+        });
+      }
+    }
+    const solvedYs = _solveColumn1DPav(ordered, stackGap);
+    ordered.forEach((entry, i) => {
+      const y = solvedYs[i];
+      finalY[entry.node.id] = y;
+      positions[entry.node.id] = { x: col.cx, y: y };
+    });
+  });
+
+  return positions;
+}
+
+// 自动整理总是清掉列成员的钉住标记（自由节点一动不动），不保留列成员钉住。
+function autoArrangeGraph() {
   if (!graphView.nodes.length) return;
   _pushGraphUndo(false, { layout: true });
   _measureNodes();
@@ -905,107 +1139,19 @@ function autoArrangeGraph(preservePinned) {
   // 3) 列几何重算：成员回列心（换列/宽度变化都在这里统一落位）。
   _realignGraphColumns({ force: true, silentUpdate: true, silentEdges: true });
 
-  // 4) 列内排序：同一父节点的子卡聚成一簇，簇与簇之间按父节点的纵向顺序排；
-  //    簇内按父卡输出端口（out-N）排，同一端口再按用户摆的 y。
-  //    父节点必须先定序，所以按列从左到右处理，用父节点的终点 y 当簇锚。
-  //    无锚卡（无父边、父节点同列或在右侧、父节点不在本图）不再整段落列尾：
-  //    按自身 y 插到团与团之间的空隙；正好夹在某个团内部时，挪到该团上方或下方
-  //    （离团心近的那一侧），团保持完整。2026-11-29 用户拍板。
-  const parentOf = _graphParentMap(graphView.nodes, graphView.edges);
+  // 4) 纯函数计算各列成员的目标坐标并回写。
   const colsInOrder = _graphColumns().slice().sort((a, b) => a.layer - b.layer);
-  const colIndexOf = {};
-  colsInOrder.forEach((col, ci) => col.members.forEach(n => { colIndexOf[n.id] = ci; }));
-  const finalY = {};
-  colsInOrder.forEach((col, ci) => {
-    if (!col.members.length) return;
-    const clusters = new Map();
-    const singles = [];
-    col.members.forEach(n => {
-      const info = parentOf[n.id];
-      const pid = info ? info.parent : null;
-      const pci = pid != null ? colIndexOf[pid] : undefined;
-      const anchored = pci != null && pci < ci && finalY[pid] != null;
-      if (!anchored) { singles.push(n); return; }
-      let cluster = clusters.get(pid);
-      if (!cluster) {
-        cluster = { pid: pid, pci: pci, py: finalY[pid], items: [] };
-        clusters.set(pid, cluster);
-      }
-      cluster.items.push({ node: n, port: _graphPortIndex(info.port) });
-    });
-    const clusterList = Array.from(clusters.values()).sort((A, B) => {
-      if (A.py !== B.py) return A.py - B.py;       // 簇序 = 父节点自上而下的顺序
-      if (A.pci !== B.pci) return A.pci - B.pci;   // 父节点同高时，靠左的列先
-      return A.pid < B.pid ? -1 : (A.pid > B.pid ? 1 : 0);
-    });
-    clusterList.forEach(cluster => {
-      cluster.items.sort((A, B) => {
-        if (A.port !== B.port) {
-          if (A.port === Infinity) return 1;
-          if (B.port === Infinity) return -1;
-          return A.port - B.port;                  // 团内 = 父卡输出端口顺序
-        }
-        if (A.node.y !== B.node.y) return A.node.y - B.node.y; // 同端口再按用户 y
-        return A.node.id < B.node.id ? -1 : (A.node.id > B.node.id ? 1 : 0);
-      });
-      // 预计算本团当前纵向跨度：给无锚卡选「团前/团后」用。
-      cluster.top = Infinity;
-      cluster.bottom = -Infinity;
-      cluster.items.forEach(item => {
-        const h = _layoutNodeSize(item.node).h;
-        cluster.top = Math.min(cluster.top, item.node.y - h / 2);
-        cluster.bottom = Math.max(cluster.bottom, item.node.y + h / 2);
-      });
-      cluster.mid = (cluster.top + cluster.bottom) / 2;
-    });
-    // 无锚卡按自身 y 分到团与团之间的空隙；夹在团内就按离团心远近让到团前/团后。
-    const gaps = Array.from({ length: clusterList.length + 1 }, () => []);
-    singles.forEach(n => {
-      let best = null;
-      let bestDist = Infinity;
-      clusterList.forEach((cluster, idx) => {
-        if (n.y >= cluster.top && n.y <= cluster.bottom) {
-          const dist = Math.abs(n.y - cluster.mid);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = { idx: idx, before: n.y < cluster.mid };
-          }
-        }
-      });
-      if (!best) {
-        clusterList.forEach((cluster, idx) => {
-          const dist = Math.abs(n.y - cluster.mid);
-          if (dist < bestDist) {
-            bestDist = dist;
-            best = { idx: idx, before: n.y < cluster.mid };
-          }
-        });
-      }
-      if (!best) gaps[0].push(n);
-      else gaps[best.before ? best.idx : best.idx + 1].push(n);
-    });
-    gaps.forEach(gap => gap.sort((a, b) => {
-      if (a.y !== b.y) return a.y - b.y;
-      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
-    }));
-    const ordered = [];
-    for (let i = 0; i <= clusterList.length; i++) {
-      gaps[i].forEach(n => ordered.push(n));
-      if (i < clusterList.length) {
-        clusterList[i].items.forEach(item => ordered.push(item.node));
-      }
-    }
-    let total = 0;
-    ordered.forEach(n => { total += _layoutNodeSize(n).h; });
-    total += GRAPH_COL_STACK_GAP * (ordered.length - 1);
-    let cursor = -total / 2;
-    ordered.forEach(n => {
-      const h = _layoutNodeSize(n).h;
-      n.y = Math.round(cursor + h / 2);
-      cursor += h + GRAPH_COL_STACK_GAP;
-      finalY[n.id] = n.y;
-    });
+  const arrangedPos = _computeAutoArrangeLayout({
+    cols: colsInOrder,
+    edges: graphView.edges,
+    stackGap: GRAPH_COL_STACK_GAP,
   });
+  colsInOrder.forEach(col => col.members.forEach(n => {
+    const pos = arrangedPos[n.id];
+    if (!pos) return;
+    n.x = pos.x;
+    n.y = pos.y;
+  }));
 
   // 4.5) 实体落座（2026-11-24）：列成员按整理结果先落座——一格不动；压到它们的自由卡
   //      让位（滑到最近空位）。自由卡之间压着的按节点表顺序，先建的先落座。

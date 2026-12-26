@@ -515,6 +515,394 @@ check('自动整理: 物理列框外归最近列，不新建列', () => {
   } finally { restore(prev); }
 });
 
+check('自动整理·纯函数: _computeAutoArrangeLayout 不改输入、快照锁死现行输出', () => {
+  const inputCols = [
+    {
+      layer: 0, cx: 140,
+      members: [
+        { id: 'a', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'b', x: 140, y: 200, w: 200, h: 60 },
+      ],
+    },
+    {
+      layer: 1, cx: 452,
+      members: [
+        { id: 'a2', x: 452, y: -100, w: 200, h: 60 },
+        { id: 'a1', x: 452, y: -300, w: 200, h: 60 },
+        { id: 'u', x: 452, y: 0, w: 200, h: 60 },
+        { id: 'b1', x: 452, y: 200, w: 200, h: 60 },
+      ],
+    },
+  ];
+  const inputEdges = [
+    { from: 'a', to: 'a1', fromPort: 'out-0', type: 'primary' },
+    { from: 'a', to: 'a2', fromPort: 'out-1', type: 'primary' },
+    { from: 'b', to: 'b1', fromPort: 'out-0', type: 'primary' },
+  ];
+  const before = JSON.stringify(inputCols);
+  const out = JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: { cols: inputCols, edges: inputEdges } })
+  ));
+  if (JSON.stringify(inputCols) !== before) throw new Error('纯函数修改了输入对象');
+  const expected = {
+    a: { x: 140, y: -54 },
+    b: { x: 140, y: 54 },
+    a1: { x: 452, y: -162 },
+    a2: { x: 452, y: -54 },
+    u: { x: 452, y: 54 },
+    b1: { x: 452, y: 162 },
+  };
+  if (JSON.stringify(out) !== JSON.stringify(expected)) {
+    throw new Error('纯函数快照漂移：' + JSON.stringify(out) + ' vs ' + JSON.stringify(expected));
+  }
+  return true;
+});
+
+check('自动整理·PAV: 单支子卡对齐父节点 y（不强拉回 y=0），多列传递且二次整理定点', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'r1', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'r2', x: 140, y: -100, w: 200, h: 60 },
+        { id: 'r3', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'r4', x: 140, y: 100, w: 200, h: 60 },
+        { id: 'r5', x: 140, y: 200, w: 200, h: 60 },
+        { id: 'c5', x: 452, y: -300, w: 200, h: 60 },
+        { id: 'g5', x: 764, y: -400, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'r5', to: 'c5', type: 'primary' },
+        { from: 'c5', to: 'g5', type: 'primary' },
+      ],
+      layerOf: { r1: 0, r2: 0, r3: 0, r4: 0, r5: 0, c5: 1, g5: 2 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+    if (byId.r5.y !== 216) throw new Error('首列 r5 应在 y=216：' + byId.r5.y);
+    if (byId.c5.y !== byId.r5.y || byId.g5.y !== byId.r5.y) {
+      throw new Error('子卡与孙卡应水平对齐父节点 r5.y=216：' + JSON.stringify([byId.r5.y, byId.c5.y, byId.g5.y]));
+    }
+    const once = ySnapshot(nodes);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodes) !== once) throw new Error('二次整理不是定点：' + once + ' vs ' + ySnapshot(nodes));
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理·多父重心: 主父归簇、跨列加权重心、对 edges 顺序无关且忽略同列/右侧父', () => {
+  const mkCols = () => [
+    {
+      layer: 0, cx: 140,
+      members: [
+        { id: 'r1', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'r2', x: 140, y: -100, w: 200, h: 60 },
+        { id: 'r3', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'r4', x: 140, y: 100, w: 200, h: 60 },
+        { id: 'r5', x: 140, y: 200, w: 200, h: 60 },
+      ],
+    },
+    {
+      layer: 1, cx: 452,
+      members: [
+        { id: 'p1', x: 452, y: 0, w: 200, h: 60 },
+      ],
+    },
+    {
+      layer: 2, cx: 764,
+      members: [
+        { id: 'm', x: 764, y: 400, w: 200, h: 60 },
+        { id: 's', x: 764, y: -400, w: 200, h: 60 },
+      ],
+    },
+    {
+      layer: 3, cx: 1076,
+      members: [
+        { id: 'pRight', x: 1076, y: -900, w: 200, h: 60 },
+      ],
+    },
+  ];
+  const edgesA = [
+    { from: 'r5', to: 'p1', fromPort: 'out-0', type: 'primary' },
+    { from: 'r1', to: 'm', fromPort: 'out-0', type: 'primary' },
+    { from: 'p1', to: 'm', fromPort: 'out-0', type: 'primary' },
+    { from: 'p1', to: 's', fromPort: 'out-1', type: 'primary' },
+    { from: 's', to: 'm', fromPort: 'out-0', type: 'primary' },      // 同列父，应忽略
+    { from: 'pRight', to: 'm', fromPort: 'out-0', type: 'primary' }, // 右侧父，应忽略
+  ];
+  const edgesB = edgesA.slice().reverse();
+  const runPure = edges => JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: { cols: mkCols(), edges } })
+  ));
+  const outA = runPure(edgesA);
+  const outB = runPure(edgesB);
+  if (JSON.stringify(outA) !== JSON.stringify(outB)) {
+    throw new Error('多父结果依赖 edges 顺序：' + JSON.stringify(outA) + ' vs ' + JSON.stringify(outB));
+  }
+  // r1=-216 (ci=0, w=0.5), p1=216 (ci=1, w=1.0) => m targetY = (-108 + 216) / 1.5 = 72; s targetY = 216
+  if (outA.m.y !== 72 || outA.s.y !== 216) {
+    throw new Error('多父重心或同簇兄弟坐标不符预期（m=72, s=216）：' + JSON.stringify({ m: outA.m, s: outA.s }));
+  }
+  // 二次整理定点
+  const cols2 = mkCols();
+  cols2.forEach(c => c.members.forEach(n => { n.x = outA[n.id].x; n.y = outA[n.id].y; }));
+  const out2 = JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: { cols: cols2, edges: edgesA } })
+  ));
+  if (JSON.stringify(out2) !== JSON.stringify(outA)) {
+    throw new Error('多父二次整理不是定点：' + JSON.stringify(outA) + ' vs ' + JSON.stringify(out2));
+  }
+  return true;
+});
+
+check('自动整理·PAV: 无锚卡让位不反推有锚卡；父序翻转后无锚卡插空且二次整理定点', () => {
+  const prev = capture();
+  try {
+    // 场景 A：无锚卡 u 紧贴在有锚卡 c5 上方，u 应自行上让，不能把 c5 推离父节点 r5.y=216
+    const nodesA = seed({
+      nodes: [
+        { id: 'r1', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'r2', x: 140, y: -100, w: 200, h: 60 },
+        { id: 'r3', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'r4', x: 140, y: 100, w: 200, h: 60 },
+        { id: 'r5', x: 140, y: 200, w: 200, h: 60 },
+        { id: 'u', x: 452, y: 180, w: 200, h: 60 },
+        { id: 'c5', x: 452, y: 216, w: 200, h: 60 },
+      ],
+      edges: [{ from: 'r5', to: 'c5', type: 'primary' }],
+      layerOf: { r1: 0, r2: 0, r3: 0, r4: 0, r5: 0, u: 1, c5: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const byIdA = Object.fromEntries(nodesA.map(n => [n.id, n]));
+    if (byIdA.c5.y !== 216 || byIdA.u.y !== 108) {
+      throw new Error('无锚卡应自行让位而不推走有锚卡（预期 u=108, c5=216）：' + JSON.stringify([byIdA.u.y, byIdA.c5.y]));
+    }
+    const onceA = ySnapshot(nodesA);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodesA) !== onceA) throw new Error('场景 A 二次整理不是定点：' + onceA + ' vs ' + ySnapshot(nodesA));
+
+    // 场景 B：父序翻转（a1 旧坐标在下方 300、b1 旧坐标在上方 -300）+ 无锚卡 u 在 -100 + 奇数高度
+    const nodesB = seed({
+      nodes: [
+        { id: 'pTop', x: 140, y: -200, w: 200, h: 61 },
+        { id: 'pBot', x: 140, y: 200, w: 200, h: 73 },
+        { id: 'a1', x: 452, y: 300, w: 200, h: 61 },
+        { id: 'b1', x: 452, y: -300, w: 200, h: 73 },
+        { id: 'u', x: 452, y: -100, w: 200, h: 85 },
+      ],
+      edges: [
+        { from: 'pTop', to: 'a1', type: 'primary' },
+        { from: 'pBot', to: 'b1', type: 'primary' },
+      ],
+      layerOf: { pTop: 0, pBot: 0, a1: 1, b1: 1, u: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const col1 = nodesB.filter(n => n.id === 'a1' || n.id === 'b1' || n.id === 'u').sort((a, b) => a.y - b.y);
+    if (col1.map(n => n.id).indexOf('a1') > col1.map(n => n.id).indexOf('b1')) {
+      throw new Error('父序翻转后 a1 应在 b1 上方：' + col1.map(n => n.id).join(','));
+    }
+    for (let i = 1; i < col1.length; i++) {
+      const gap = (col1[i].y - col1[i].h / 2) - (col1[i - 1].y + col1[i - 1].h / 2);
+      if (gap < 48 - 1e-6) throw new Error('奇数高度卡片净距不足 48：' + gap);
+    }
+    const onceB = ySnapshot(nodesB);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodesB) !== onceB) throw new Error('场景 B 二次整理不是定点：' + onceB + ' vs ' + ySnapshot(nodesB));
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理·无锚卡: 团跨度按锚卡参考解的新坐标系插空（旧跨度单调但已平移）', () => {
+  const solve = input => JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: input })
+  ));
+  const input = {
+    cols: [
+      {
+        layer: 0, cx: 140,
+        members: [
+          { id: 'pA', x: 140, y: -54, w: 200, h: 60 },
+          { id: 'pB', x: 140, y: 54, w: 200, h: 60 },
+        ],
+      },
+      {
+        layer: 1, cx: 452,
+        members: [
+          { id: 'a1', x: 452, y: -500, w: 200, h: 60 },
+          { id: 'b1', x: 452, y: 300, w: 200, h: 60 },
+          { id: 'u', x: 452, y: -200, w: 200, h: 60 },
+        ],
+      },
+    ],
+    edges: [
+      { from: 'pA', to: 'a1', fromPort: 'out-0', type: 'primary' },
+      { from: 'pB', to: 'b1', fromPort: 'out-0', type: 'primary' },
+    ],
+  };
+  const out = solve(input);
+  if (out.u.y !== -200 || !(out.u.y < out.a1.y && out.a1.y < out.b1.y)) {
+    throw new Error('无锚卡应在新参考坐标系落到 a1 上方：' + JSON.stringify(out));
+  }
+  if (out.a1.y !== -54 || out.b1.y !== 54) {
+    throw new Error('锚卡应与父节点对齐（a1=-54, b1=54）：' + JSON.stringify(out));
+  }
+  const next = JSON.parse(JSON.stringify(input));
+  next.cols.forEach(c => c.members.forEach(n => { n.y = out[n.id].y; n.x = out[n.id].x; }));
+  const out2 = solve(next);
+  if (Object.keys(out).some(id => out2[id].x !== out[id].x || out2[id].y !== out[id].y)) {
+    throw new Error('新参考系整理后二次求解不是定点：' + JSON.stringify({ out, out2 }));
+  }
+  return true;
+});
+
+check('自动整理·无锚卡: 远处无锚卡保留原 y、不反推有锚卡，二次整理定点', () => {
+  const solve = input => JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: input })
+  ));
+  const input = {
+    cols: [
+      { layer: 0, cx: 140, members: [{ id: 'p', x: 140, y: 0, w: 200, h: 60 }] },
+      {
+        layer: 1, cx: 452,
+        members: [
+          { id: 'c', x: 452, y: 0, w: 200, h: 60 },
+          { id: 'u', x: 452, y: 500, w: 200, h: 60 },
+        ],
+      },
+    ],
+    edges: [{ from: 'p', to: 'c', fromPort: 'out-0', type: 'primary' }],
+  };
+  const out = solve(input);
+  if (out.p.y !== 0 || out.c.y !== 0 || out.u.y !== 500) {
+    throw new Error('远处无锚卡应保留原 y 且不牵动锚卡（p=0,c=0,u=500）：' + JSON.stringify(out));
+  }
+  const next = JSON.parse(JSON.stringify(input));
+  next.cols.forEach(col => col.members.forEach(n => { n.y = out[n.id].y; n.x = out[n.id].x; }));
+  const out2 = solve(next);
+  if (Object.keys(out).some(id => out2[id].x !== out[id].x || out2[id].y !== out[id].y)) {
+    throw new Error('远处无锚卡二次求解不是定点：' + JSON.stringify({ out, out2 }));
+  }
+  return true;
+});
+
+check('自动整理·父边口径: 同父多条入边取最小端口、link/草稿边不参与、edges 顺序无关', () => {
+  const solve = input => JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: input })
+  ));
+  const mk = edges => ({
+    cols: [
+      {
+        layer: 0, cx: 140,
+        members: [
+          { id: 'p', x: 140, y: 0, w: 200, h: 60 },
+          { id: 'q', x: 140, y: 0, w: 200, h: 60 },
+        ],
+      },
+      {
+        layer: 1, cx: 452,
+        members: [
+          { id: 'm', x: 452, y: 100, w: 200, h: 60 },
+          { id: 's', x: 452, y: -100, w: 200, h: 60 },
+        ],
+      },
+    ],
+    edges,
+  });
+  const edges = [
+    { from: 'p', to: 'm', fromPort: 'out-2', type: 'primary' },
+    { from: 'p', to: 'm', fromPort: 'out-1', type: 'primary' },
+    { from: 'p', to: 's', fromPort: 'out-2', type: 'primary' },
+    { from: 'q', to: 'm', fromPort: 'out-0', link: true },
+    { from: 'q', to: 's', fromPort: 'out-0', draft: true },
+  ];
+  const outA = solve(mk(edges));
+  const outB = solve(mk(edges.slice().reverse()));
+  if (JSON.stringify(outA) !== JSON.stringify(outB)) {
+    throw new Error('父边结果依赖 edges 顺序：' + JSON.stringify({ outA, outB }));
+  }
+  if (outA.m.y !== -108 || outA.s.y !== 0) {
+    throw new Error('同父最小端口未生效或 link/草稿边未忽略（预期 m=-108,s=0）：' + JSON.stringify(outA));
+  }
+  return true;
+});
+
+check('自动整理·PAV 不变量: 固定种子随机构造下最小间距、根列保序与二次求解定点', () => {
+  const solve = input => JSON.parse(vm.runInContext(
+    'JSON.stringify(_computeAutoArrangeLayout(__gcPureInput))',
+    Object.assign(sandbox, { __gcPureInput: input })
+  ));
+  let seed = 20261226;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const pick = arr => arr[Math.floor(rand() * arr.length)];
+  for (let t = 0; t < 50; t++) {
+    const cols = [
+      { layer: 0, cx: 140, members: [] },
+      { layer: 1, cx: 452, members: [] },
+      { layer: 2, cx: 764, members: [] },
+    ];
+    const mkNodes = (prefix, n) => Array.from({ length: n }, (_, i) => ({
+      id: prefix + i,
+      x: 0,
+      y: Math.round((rand() * 2 - 1) * 600),
+      w: 200,
+      h: 40 + Math.floor(rand() * 61),
+    }));
+    const root = mkNodes('r', 2 + Math.floor(rand() * 3));
+    const mid = mkNodes('m', 2 + Math.floor(rand() * 5));
+    const leaf = mkNodes('l', 1 + Math.floor(rand() * 4));
+    cols[0].members = root;
+    cols[1].members = mid;
+    cols[2].members = leaf;
+    cols.forEach(col => col.members.forEach(n => { n.x = col.cx; }));
+    const edges = [];
+    const addEdges = (nodes, parents) => {
+      nodes.forEach(n => {
+        if (rand() < 0.3) return;
+        edges.push({ from: pick(parents).id, to: n.id, fromPort: 'out-' + Math.floor(rand() * 3), type: 'primary' });
+        if (rand() < 0.25) {
+          edges.push({ from: pick(parents).id, to: n.id, fromPort: 'out-' + Math.floor(rand() * 3), type: 'primary' });
+        }
+      });
+    };
+    addEdges(mid, root);
+    addEdges(leaf, mid.concat(root));
+    const input = { cols, edges };
+    const before = JSON.stringify(input);
+    const out = solve(input);
+    if (JSON.stringify(input) !== before) throw new Error('纯函数修改了随机用例输入');
+    cols.forEach(col => {
+      const ys = col.members.map(n => ({ n, p: out[n.id] })).sort((a, b) => a.p.y - b.p.y);
+      ys.forEach(({ n, p }) => {
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) throw new Error('输出坐标非有限值：' + JSON.stringify(p));
+      });
+      for (let i = 1; i < ys.length; i++) {
+        const gap = (ys[i].p.y - ys[i].n.h / 2) - (ys[i - 1].p.y + ys[i - 1].n.h / 2);
+        // 无左侧父锚点的列仍走旧分支（逐卡 round 中心），奇数高度可能少 0.5px；PAV 列严格 ≥48。
+        if (gap < 47.5 - 1e-6) throw new Error('随机用例同列净距不足 47.5：' + gap);
+      }
+    });
+    const rootIn = root.slice().sort((a, b) => (a.y - b.y) || (a.id < b.id ? -1 : 1)).map(n => n.id);
+    const rootOut = root.slice().sort((a, b) => out[a.id].y - out[b.id].y).map(n => n.id);
+    if (rootIn.join(',') !== rootOut.join(',')) throw new Error('无父根列未保持原上下序');
+    const next = JSON.parse(JSON.stringify(input));
+    next.cols.forEach(col => col.members.forEach(n => { n.x = out[n.id].x; n.y = out[n.id].y; }));
+    const out2 = solve(next);
+    if (Object.keys(out).some(id => out2[id].x !== out[id].x || out2[id].y !== out[id].y)) {
+      throw new Error('随机用例二次求解不是定点：' + JSON.stringify({ out, out2 }));
+    }
+  }
+  return true;
+});
+
 check('自动整理: 分组成员各归其列、组框随成员重算、不掉组', () => {
   const prev = capture();
   try {
