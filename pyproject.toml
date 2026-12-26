@@ -1,6 +1,6 @@
 [project]
 name = "phymathia"
-version = "1.5.2"  # 与 src/static/js/config.js 的 APP_VERSION 同步；本包仅作依赖清单，不打包项目代码
+version = "1.5.3"  # 与 src/static/js/config.js 的 APP_VERSION 同步；本包仅作依赖清单，不打包项目代码
 requires-python = ">=3.11"
 # Python 依赖唯一真源（原 requirements.txt 已并入此处）
 dependencies = [

@@ -1,6 +1,6 @@
 {
   "name": "phymathia-frontend",
-  "version": "1.5.2",
+  "version": "1.5.3",
   "private": true,
   "scripts": {
     "build:js": "node scripts/build/build_frontend.mjs",
