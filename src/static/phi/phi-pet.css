@@ -178,6 +178,43 @@ html[data-theme="light"][data-panel-skin="inkstone"] .phi-pet {
   --phi-lamp-off-dark: #5f7f86;
 }
 
+/* 家族材质语言（2026-12-26，T465）：上面各块只换配色，四族本质仍是同一只宠物换色，
+   只有 inkstone 有形体例外。这里给三族各补一条材质——全部挂在 .phi-character（角色
+   轮廓层）上：.phi-pet-root 已有落地影/悬停光、.phi-pet 已有激活光，直接覆写 filter
+   会把它们冲掉；.phi-character 现无任何 filter，drop-shadow 沿像素剪影投射，正好让
+   材质包住轮廓。星夜（aurora）不挂属性零改动，山影（inkstone）已有墨身月白不碰。 */
+
+/* 霓虹：外发光＝双层光晕——贴边一圈亮芯（accent 混白，2px）＋外圈饱和光（accent 75%，
+   10px），像灯管边缘放电。浅色底上强度减半，免得白底糊成紫团。 */
+html[data-panel-skin="neon"] .phi-character {
+  filter:
+    drop-shadow(0 0 2px color-mix(in srgb, var(--accent) 75%, #fff))
+    drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 75%, transparent));
+}
+html[data-theme="light"][data-panel-skin="neon"] .phi-character {
+  filter:
+    drop-shadow(0 0 1px color-mix(in srgb, var(--accent) 45%, #fff))
+    drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 32%, transparent));
+}
+
+/* 糖果：柔光＝粉白糖霜光晕（accent 混 55% 白再降透明，宽半径 12px）＋整体提亮一点、
+   压一点饱和度出「奶味」。浅色 accent 自带深粉档，同一块规则两模式通用。 */
+html[data-panel-skin="candy"] .phi-character {
+  --phi-glow: color-mix(in srgb, var(--accent) 55%, #fff);
+  filter:
+    brightness(1.04) saturate(0.94)
+    drop-shadow(0 0 12px color-mix(in srgb, var(--phi-glow) 60%, transparent));
+}
+
+/* 素纸：印刷硬边＝零模糊 2px 偏移实影（铅印错版/木刻边），与面板 3px 3px 0 实影同向。
+   浅色纸面用墨褐实影，深色炭纸底黑影贴上去看不见，改用暖纸色压印凸边。 */
+html[data-panel-skin="blueprint"] .phi-character {
+  filter: drop-shadow(2px 2px 0 rgba(245, 239, 228, 0.42));
+}
+html[data-theme="light"][data-panel-skin="blueprint"] .phi-character {
+  filter: drop-shadow(2px 2px 0 rgba(74, 56, 34, 0.62));
+}
+
 .phi-code-symbols {
   position: absolute;
   inset: 0;
