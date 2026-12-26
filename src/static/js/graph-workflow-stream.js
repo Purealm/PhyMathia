@@ -109,6 +109,7 @@ async function* _sseContentFrames(resp, opts) {
   const meter = (!opts || opts.meter !== false) && typeof _streamMeterBegin === 'function'
     ? _streamMeterBegin()
     : null;
+  const infoOut = (opts && opts.info) ? opts.info : null;
   const decoder = new TextDecoder();
   let buffer = '';
   let frameCount = 0;
@@ -133,6 +134,11 @@ async function* _sseContentFrames(resp, opts) {
             const message = data.detail || data.error.detail || data.error.message || JSON.stringify(data.error);
             throw new Error('AI 流式返回错误：' + message);
           }
+          if (infoOut && data && Array.isArray(data.choices)) {
+            for (const choice of data.choices) {
+              if (choice && choice.finish_reason) infoOut.finishReason = String(choice.finish_reason);
+            }
+          }
           if (data && data.usage && typeof _streamMeterUsage === 'function') {
             _streamMeterUsage(meter, data.usage);
           }
@@ -155,6 +161,7 @@ async function* _sseContentFrames(resp, opts) {
 // 的时候前台在接待下一条提问，胶囊是那条提问的，不能被这条 viz 的字流覆盖。
 async function _streamCustomNodeResponse(resp, node, opts) {
   const _bg = opts && opts.foreground === false;
+  const streamInfo = {};
   let content = '';
   let renderPending = false;
   let saveTimer = null;
@@ -204,7 +211,7 @@ async function _streamCustomNodeResponse(resp, node, opts) {
   }
 
   try {
-    for await (const piece of _sseContentFrames(resp, { meter: !_bg })) {
+    for await (const piece of _sseContentFrames(resp, { meter: !_bg, info: streamInfo })) {
       content += piece;
       if (!_bg) _scheduleWorkflowStreamProgress(content.length);
       scheduleRender();
@@ -213,7 +220,10 @@ async function _streamCustomNodeResponse(resp, node, opts) {
   } catch (err) {
     // 半成品随错误一起交出去（T359）：连接断在半路时，字只攒在这个局部变量里，抛出去
     // 调用方就再也看不到「屏幕上已经出现过的内容」了——挂在 err 上让它能兜住。
-    if (err && typeof err === 'object') err.streamPartial = content;
+    if (err && typeof err === 'object') {
+      err.streamPartial = content;
+      err.streamFinishReason = streamInfo.finishReason || null;
+    }
     throw err;
   }
 
@@ -247,6 +257,9 @@ async function _streamCustomNodeResponse(resp, node, opts) {
   _saveGraphNodeTail(live);
   if (node.kind === 'blank') _renderBlankNodeLive(node, cleaned);
   _refreshWorkflowNodeStatusUi(live);
+  // 把流尾 finish_reason 交给 _finishCustomNodeGeneration 统一结算（length 空正文识别），
+  // 这里本身不改 busy/status 语义（老调用方忽略返回值即可）。
+  return { finishReason: streamInfo.finishReason || null };
 }
 
 // ===== skill 计划块（2026-11-16）=====

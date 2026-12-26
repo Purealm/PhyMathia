@@ -1468,7 +1468,7 @@ check('生成速度胶囊（2026-11-23）：实时估算 tok/s＋结束精确值
     throw new Error('chat.js 没把结束帧的 usage 接给速度读数——精确值永远出不来');
   }
   const stream = fs.readFileSync('src/static/js/graph-workflow-stream.js', 'utf8');
-  if (!/_sseContentFrames\(resp, \{ meter: !_bg \}\)/.test(stream)) {
+  if (!/_sseContentFrames\(resp, \{ meter: !_bg(?:, info: streamInfo)? \}\)/.test(stream)) {
     throw new Error('后台 viz 没被排除在胶囊读数外——前台速度会把后台吞吐算进去');
   }
   if (!stream.includes('_streamMeterAddDelta(meter, delta)')) {
@@ -2626,6 +2626,227 @@ check('T330 手建分析链生成入口：反馈卡闸收窄＋analysis 判内�
     throw new Error('_generateAnalysis 提示词丢了 requirements 通道——带要求重新分析不改变输出');
   }
 });
+// ===== 2026-12-27 阶段 2 先行两项：兜底取消真停 + length 思考耗尽明确提示 =====
+// 全走本文件既有 checkSync 串行链（在下方 await syncTail / drain() 之前注册并收口），
+// 单条内部改动的沙箱词法绑定一律在 vm 内 try/finally 原样还原，不外溢给其他域。
+checkSync('阶段2·collectStreamText 识别 finish_reason=length 且保持两参数旧契约', async () => {
+  const collect = vm.runInContext('collectStreamText', sandbox);
+  const enc = new TextEncoder();
+  const mkResp = (frames) => {
+    let i = 0;
+    return { body: { getReader: () => ({
+      read: async () => (i < frames.length ? { done: false, value: enc.encode(frames[i++]) } : { done: true }),
+      cancel: async () => {},
+    }) } };
+  };
+  const info = {};
+  const t1 = await collect(mkResp([
+    'data: {"choices":[{"delta":{"reasoning_content":"想想"}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+  ]), null, { info });
+  if (t1 !== '' || info.finishReason !== 'length') {
+    throw new Error('length 空正文未识别：' + JSON.stringify({ t1, info }));
+  }
+  const legacy = await collect(mkResp([
+    'data: {"choices":[{"delta":{"content":"abc"}}]}\n\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+  ]));
+  if (legacy !== 'abc') throw new Error('两参数旧调用返回值变了：' + JSON.stringify(legacy));
+});
+
+checkSync('阶段2·_requestVisualizationHtml length 耗尽报错、用户停止立即中断且不试第二模型', async () => {
+  const RealAC = AbortController;
+  sandbox.__vgRealAC = RealAC;
+  try {
+    return await vm.runInContext(`(async () => {
+      const origProxy = proxyChatWithModel;
+      const calls = [];
+      const mkSse = (frames) => {
+        const enc = new TextEncoder();
+        let i = 0;
+        return { body: { getReader: () => ({
+          read: async () => (i < frames.length ? { done: false, value: enc.encode(frames[i++]) } : { done: true }),
+          cancel: async () => {},
+        }) } };
+      };
+      try {
+        proxyChatWithModel = async (model) => {
+          calls.push(model.id);
+          return mkSse(['data: {"choices":[{"delta":{"reasoning_content":"长思考"}}]}\\n\\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\\n\\n']);
+        };
+        const opts = { quiet: true, htmlModel: { id: 'h1' }, agentModel: { id: 'a1' }, htmlThinking: 'off', agentThinking: 'off' };
+        let lenErr = null;
+        try { await _requestVisualizationHtml('源文本', undefined, undefined, opts); } catch (e) { lenErr = e; }
+        if (!lenErr || lenErr.code !== 'finish_length_empty' || lenErr.message !== '思考耗尽输出预算，建议换模型') {
+          throw new Error('未抛 length 专用错误：' + JSON.stringify(lenErr && { code: lenErr.code, msg: lenErr.message }));
+        }
+        if (calls.join(',') !== 'h1,a1') throw new Error('非中止失败仍应回退第二个模型（h1,a1）：' + calls.join(','));
+
+        // 用户在第 1 个模型流中点停止：必须立刻以 AbortError 结束，绝不接着打 a1。
+        calls.length = 0;
+        const ac = new __vgRealAC();
+        proxyChatWithModel = async (model) => {
+          calls.push(model.id);
+          if (model.id === 'h1') {
+            ac.abort();
+            const e = new Error('aborted'); e.name = 'AbortError'; throw e;
+          }
+          return mkSse(['data: {"choices":[{"delta":{"content":"晚到"}}]}\\n\\n']);
+        };
+        let abErr = null;
+        try { await _requestVisualizationHtml('源文本', ac.signal, undefined, opts); } catch (e) { abErr = e; }
+        if (!abErr || abErr.name !== 'AbortError') throw new Error('用户停止未抛 AbortError：' + (abErr && abErr.name));
+        if (calls.join(',') !== 'h1') throw new Error('停止后仍发了第二个模型请求：' + calls.join(','));
+
+        // 已中止信号进来：一次请求都不许发。
+        calls.length = 0;
+        const ac2 = new __vgRealAC(); ac2.abort();
+        let preErr = null;
+        try { await _requestVisualizationHtml('源文本', ac2.signal, undefined, opts); } catch (e) { preErr = e; }
+        if (!preErr || preErr.name !== 'AbortError' || calls.length !== 0) {
+          throw new Error('预中止信号未在入口拦下：calls=' + calls.length);
+        }
+        return true;
+      } finally {
+        proxyChatWithModel = origProxy;
+      }
+    })()`, sandbox);
+  } finally {
+    sandbox.__vgRealAC = null;
+  }
+});
+
+checkSync('阶段2·_applyNodeRegenerate 绑定真实取消句柄与任务行，停止后不写回消息', async () => {
+  const RealAC = AbortController;
+  sandbox.__vgRealAC = RealAC;
+  try {
+    return await vm.runInContext(`(async () => {
+      const origAC = AbortController;
+      const origBegin = _taskBeginNodeJob, origPatch = _taskPatch, origBind = _taskBindCancel, origFinish = _taskFinish;
+      const origRegen = _regenerateModuleContent, origFind = _findGraphNode, origGetHist = _getChatHistory;
+      const origWave = vizHtmlWaveNeeded, origSave = saveCurrentSession, origRender = renderCurrentChat;
+      const origWaveTarget = (typeof vizHtmlWaveIsTarget === 'function') ? vizHtmlWaveIsTarget : null;
+      let cancelCb = null;
+      let gotSignal = null;
+      let finished = null;
+      let writes = 0;
+      try {
+        AbortController = __vgRealAC;
+        _taskBeginNodeJob = () => 'task_vg_1';
+        _taskPatch = () => {};
+        _taskBindCancel = (id, cb) => { cancelCb = cb; };
+        _taskFinish = (id, st, note) => { finished = { id, st, note }; };
+        _regenerateModuleContent = (m, k, c, sig) => {
+          gotSignal = sig;
+          return new Promise((resolve, reject) => {
+            if (sig && sig.aborted) { reject(_regenAbortError()); return; }
+            sig.addEventListener('abort', () => reject(_regenAbortError()), { once: true });
+          });
+        };
+        _findGraphNode = () => ({ id: 'vg-n1', kind: 'module', moduleKey: 'physics', messageIndex: 0 });
+        _getChatHistory = () => [{ role: 'assistant', content: '<physics>旧</physics>', timestamp: 1 }];
+        vizHtmlWaveNeeded = () => false;
+        if (origWaveTarget) vizHtmlWaveIsTarget = () => false;
+        saveCurrentSession = async () => { writes++; };
+        renderCurrentChat = async () => { writes++; };
+
+        const p = _applyNodeRegenerate('vg-n1', '换个讲法');
+        await Promise.resolve();
+        if (typeof cancelCb !== 'function') throw new Error('未把取消句柄绑到任务行');
+        cancelCb();
+        let caught = null;
+        try { await p; } catch (e) { caught = e; }
+        if (!gotSignal || typeof gotSignal.addEventListener !== 'function') throw new Error('未传真实 signal 给修订内核');
+        if (!caught || caught.name !== 'AbortError') throw new Error('停止未以 AbortError 结束：' + (caught && caught.message));
+        if (!finished || finished.st !== 'stopped') throw new Error('任务行未结 stopped：' + JSON.stringify(finished));
+        if (writes !== 0) throw new Error('停止后仍写回/保存了消息');
+        return true;
+      } finally {
+        AbortController = origAC;
+        _taskBeginNodeJob = origBegin; _taskPatch = origPatch; _taskBindCancel = origBind; _taskFinish = origFinish;
+        _regenerateModuleContent = origRegen; _findGraphNode = origFind; _getChatHistory = origGetHist;
+        vizHtmlWaveNeeded = origWave; saveCurrentSession = origSave; renderCurrentChat = origRender;
+        if (origWaveTarget) vizHtmlWaveIsTarget = origWaveTarget;
+      }
+    })()`, sandbox);
+  } finally {
+    sandbox.__vgRealAC = null;
+  }
+});
+
+check('阶段2·静态契约：孤儿 AbortController 清零、length 结算与重试中止 break 挂点', () => {
+  const giSrc = readJs('src/static/js/graph-interact-regen.js');
+  const cfSrc = fs.readFileSync('src/static/js/chat-features.js', 'utf8');
+  const genSrc = readJs('src/static/js/graph-workflow-generate.js');
+  const pickFn = (src, head) => {
+    const s = src.indexOf(head);
+    if (s < 0) throw new Error('找不到函数：' + head);
+    let depth = 0, seen = false;
+    for (let i = s; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '{') { depth++; seen = true; }
+      else if (ch === '}') { depth--; if (seen && depth === 0) return src.slice(s, i + 1); }
+    }
+    throw new Error('函数花括号未闭合：' + head);
+  };
+  const regenBody = pickFn(giSrc, 'async function _regenerateModuleContent');
+  if (regenBody.includes('new AbortController().signal')) {
+    throw new Error('_regenerateModuleContent 仍传孤儿 AbortController.signal（#506 回退）');
+  }
+  if (!regenBody.includes('finish_length_empty') && !regenBody.includes('_regenLengthError')) {
+    throw new Error('_regenerateModuleContent 未区分 length 思考耗尽');
+  }
+  const bgBody = pickFn(cfSrc, 'async function scheduleVisualizationInBackground');
+  if (bgBody.includes('new AbortController().signal') || !bgBody.includes('_taskBindCancel')) {
+    throw new Error('后台补可视化仍是孤儿取消或没绑任务行取消');
+  }
+  const settleBody = pickFn(genSrc, 'async function _finishCustomNodeGeneration');
+  if (!settleBody.includes('思考耗尽输出预算，建议换模型') || !settleBody.includes('vizLengthExhausted')) {
+    throw new Error('viz 结算未识别 length 思考耗尽提示');
+  }
+  if (!settleBody.includes('if (_workflowNodeAborted(nodeSignal) || (signal && signal.aborted)) break;')) {
+    throw new Error('viz 自动重试循环缺用户停止即停闸');
+  }
+});
+
+checkSync('阶段2·_finishCustomNodeGeneration 非 viz 空正文按 finishReason 分流提示（真执行不裸跑字符串）', async () => {
+  return await vm.runInContext(`(async () => {
+    const origFind = _findGraphNodeTail, origRestore = _restoreWorkflowNodeVersion, origSave = _saveGraphNodeTail;
+    const origUi = _refreshWorkflowNodeStatusUi, origToast = showToast, origRender = renderGraphCanvas;
+    const origCommit = _commitWorkflowNodeVersion, origWave = workflowRunActive;
+    try {
+      workflowRunActive = false;
+      renderGraphCanvas = () => {};
+      _restoreWorkflowNodeVersion = () => {};
+      _commitWorkflowNodeVersion = () => {};
+      _saveGraphNodeTail = () => {};
+      _refreshWorkflowNodeStatusUi = () => {};
+      const toasts = [];
+      showToast = (m) => { toasts.push(String(m)); };
+      const node = { id: 'vg-fin-nonviz', kind: 'module', moduleKey: 'physics', content: '', busy: true, status: 'running' };
+      _findGraphNodeTail = () => node;
+
+      await _finishCustomNodeGeneration(node, { streamError: null, finishReason: 'length', background: false });
+      if (node.status !== 'error' || node.busy) throw new Error('length 空正文未落 error：' + JSON.stringify({ status: node.status, busy: node.busy }));
+      if (toasts.length !== 1 || toasts[0] !== '生成失败：思考耗尽输出预算，建议换模型') {
+        throw new Error('length 空正文提示不对：' + JSON.stringify(toasts));
+      }
+      toasts.length = 0;
+      node.busy = true; node.status = 'running';
+      await _finishCustomNodeGeneration(node, { streamError: null, finishReason: 'stop', background: false });
+      if (toasts.length !== 1 || toasts[0] !== '生成失败：模型返回了空内容，请点击该节点重试') {
+        throw new Error('普通空正文旧提示被误改：' + JSON.stringify(toasts));
+      }
+      return true;
+    } finally {
+      _findGraphNodeTail = origFind; _restoreWorkflowNodeVersion = origRestore; _saveGraphNodeTail = origSave;
+      _refreshWorkflowNodeStatusUi = origUi; showToast = origToast; renderGraphCanvas = origRender;
+      _commitWorkflowNodeVersion = origCommit; workflowRunActive = origWave;
+    }
+  })()`, sandbox);
+});
+
 await syncTail;
 
 await drain();

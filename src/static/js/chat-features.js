@@ -665,6 +665,21 @@
       return norm(a.provider) === norm(b.provider) && norm(a.baseUrl) === norm(b.baseUrl);
     }
 
+    function _makeVizAbortError() {
+      const err = new Error('已停止');
+      err.name = 'AbortError';
+      return err;
+    }
+
+    // 阶段 2 第 3 条（2026-12-27）：思考耗尽输出预算（finish_reason='length' 且未产出可用 HTML）
+    // 与「模型没写好」区分开，带稳定 code 供结算层识别；文案简短结论（规则 9）。
+    function _makeVizLengthError() {
+      const err = new Error('思考耗尽输出预算，建议换模型');
+      err.code = 'finish_length_empty';
+      err.finishReason = 'length';
+      return err;
+    }
+
     async function _requestVisualizationHtml(sourceContent, signal, extraInstruction, options) {
       const opts = options || {};
       const pick = (key, fallback) => (Object.prototype.hasOwnProperty.call(opts, key) ? opts[key] : fallback);
@@ -680,6 +695,8 @@
 
       let lastError = null;
       for (let index = 0; index < models.length; index++) {
+        // 用户停止后不再发起下一个槽位模型，也不再进下一轮请求。
+        if (signal && signal.aborted) throw _makeVizAbortError();
         const model = models[index];
         try {
           const retryInstruction = index > 0
@@ -701,16 +718,24 @@
             session_bucket: 'phymathia-viz',
             thinking,
           }, signal);
+          const streamInfo = {};
           const reply = await collectStreamText(resp, quiet ? null : (progress, length) => {
             const pct = progress !== null && progress !== undefined
               ? Math.max(88, Math.min(93, progress))
               : Math.min(93, 88 + Math.min(length / 20000, 1) * 5);
             _setProgress(pct, '正在生成交互可视化');
-          });
+          }, { signal, info: streamInfo });
+          if (signal && signal.aborted) throw _makeVizAbortError();
           const html = extractHtmlFromModelReply(reply);
           if (_looksLikeCompleteHtml(html)) return html;
-          lastError = new Error('模型未返回完整 HTML 页面');
+          lastError = streamInfo.finishReason === 'length'
+            ? _makeVizLengthError()
+            : new Error('模型未返回完整 HTML 页面');
         } catch (err) {
+          // 用户主动停止：立刻向上抛 AbortError，绝不顺着模型列表继续重试烧 token。
+          if ((signal && signal.aborted) || (err && err.name === 'AbortError')) {
+            throw (err && err.name === 'AbortError') ? err : _makeVizAbortError();
+          }
           lastError = err;
           const next = models[index + 1];
           // 同一个上游服务已经明确限流时，继续用同服务另一个模型只会再撞一次 429。
@@ -722,12 +747,22 @@
       throw lastError || new Error('交互可视化生成失败');
     }
 
-    async function collectStreamText(resp, onProgress) {
+    // opts 可选：{ signal, info }。info 为外部传入对象时按帧写入 finishReason（与后端
+    // _StreamObs 同口径：取 choices 里最后一个非空 finish_reason），返回值仍是正文字符串，
+    // 老调用方（两参数）行为逐字节不变。
+    async function collectStreamText(resp, onProgress, opts) {
+      const options = opts || {};
+      const signal = options.signal || null;
+      const info = options.info || null;
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
       let content = '';
       while (true) {
+        if (signal && signal.aborted) {
+          try { reader.cancel(); } catch (e) { /* 已结束忽略 */ }
+          throw _makeVizAbortError();
+        }
         // 读帧静默看门狗（T359）：这条读流喂的是画布侧的 viz 生成/带字修订，上游字出完
         // 却不断连时 for-await 永不结束、节点一直转圈。走 graph-workflow 的同一支看门狗
         // （超时取消读流抛 TimeoutError，落各调用方既有 catch）；函数缺席时退回裸读。
@@ -748,6 +783,11 @@
               if (data.error) {
                 const errMsg = data.detail || data.error?.detail || data.error?.message || JSON.stringify(data.error);
                 throw new Error('AI 流式返回错误：' + errMsg);
+              }
+              if (info && Array.isArray(data.choices)) {
+                for (const choice of data.choices) {
+                  if (choice && choice.finish_reason) info.finishReason = String(choice.finish_reason);
+                }
               }
               if (typeof onProgress === 'function' && typeof data.progress === 'number') {
                 onProgress(data.progress, content.length);
@@ -807,12 +847,40 @@
         // 后台补齐，不阻塞主回答保存和下一次提问。
         // 这条是真正的后台补生成：不写前台进度胶囊（模型槽也用刚才取到的这份，
         // 别在补生成途中被换槽影响）。
-        const html = await _requestVisualizationHtml(content, new AbortController().signal, undefined, {
-          quiet: true, htmlModel, agentModel,
-          htmlThinking: typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole('html') : undefined,
-          agentThinking: typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole('agent') : undefined,
-        });
-        onReady(_insertVisualizationHtml(content, html));
+        // #506（2026-12-27）：原先传一颗无人持有控制器的孤儿中止信号进来，
+        // 后台补可视化在任务列表不可见也停不掉。改挂一颗真实 controller ＋ 任务列表可取消行
+        // （行内「取消」与面板顶部「全部停止」都能掐断；不写前台进度胶囊、不发 gen_task_id）。
+        const controller = new AbortController();
+        const sid = (typeof currentSessionId !== 'undefined' && currentSessionId)
+          ? currentSessionId
+          : (typeof window.getCurrentSessionId === 'function' ? window.getCurrentSessionId() : '');
+        const task = (typeof _taskCreate === 'function') ? _taskCreate({
+          kind: 'send', title: '补生成可视化', state: 'running', sessionId: sid || undefined,
+        }) : null;
+        const taskId = task ? task.id : null;
+        if (taskId && typeof _taskBindCancel === 'function') {
+          _taskBindCancel(taskId, () => controller.abort());
+        }
+        try {
+          const html = await _requestVisualizationHtml(content, controller.signal, undefined, {
+            quiet: true, htmlModel, agentModel,
+            htmlThinking: typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole('html') : undefined,
+            agentThinking: typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole('agent') : undefined,
+          });
+          if (controller.signal.aborted) {
+            if (taskId && typeof _taskFinish === 'function') _taskFinish(taskId, 'stopped', '已停止');
+            return;
+          }
+          await onReady(_insertVisualizationHtml(content, html));
+          if (taskId && typeof _taskFinish === 'function') _taskFinish(taskId, 'done');
+        } catch (innerErr) {
+          const aborted = controller.signal.aborted || (innerErr && innerErr.name === 'AbortError');
+          if (taskId && typeof _taskFinish === 'function') {
+            _taskFinish(taskId, aborted ? 'stopped' : 'error',
+              aborted ? '已停止' : ((innerErr && innerErr.message) || '补生成失败'));
+          }
+          if (!aborted) console.warn('Background HTML model generation failed:', innerErr);
+        }
       } catch (err) {
         console.warn('Background HTML model generation failed:', err);
       }

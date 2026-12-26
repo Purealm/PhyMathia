@@ -399,10 +399,13 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       throw new Error('HTTP ' + resp.status + ': ' + errText.substring(0, 200));
     }
     let streamError = null;
+    let streamFinishReason = '';
     try {
-      await _streamCustomNodeResponse(resp, node, { foreground: !_bg });
+      const streamResult = await _streamCustomNodeResponse(resp, node, { foreground: !_bg });
+      streamFinishReason = (streamResult && streamResult.finishReason) || '';
     } catch (err) {
       streamError = err;
+      streamFinishReason = (err && err.streamFinishReason) || '';
       // 484：连接死亡（刷新/导航掐死 fetch 抛 TypeError）直通外层统一处理——
       // 这里的 failedLive 处置会剥 busy 清 content，把「服务端还在跑的任务」提前
       // 结算成失败，刷新后的收编器就永远轮不上了。用户主动停（AbortError）与
@@ -455,6 +458,7 @@ async function _generateCustomNode(node, nodeSignal, opts) {
     // 调度路与续跑路共用同一把尺子，防两处口径漂移）
     await _finishCustomNodeGeneration(node, {
       streamError, workflowContext, recipe, prompt, signal, nodeSignal,
+      finishReason: streamFinishReason,
       background: !!_bg,
       snapshot: _bg ? _bg.snapshot : null,
       slotRole: slotCall ? slotCall.role : '',
@@ -494,6 +498,7 @@ async function _finishCustomNodeGeneration(node, ctx) {
   const prompt = ctx.prompt || '';
   const signal = ctx.signal || null;
   const nodeSignal = ctx.nodeSignal || null;
+  const streamFinishReason = ctx.finishReason || '';
   // viz 后台（2026-11-22）：重试也走后台口径——不写前台胶囊、模型沿用开跑快照。
   const background = !!ctx.background;
   const snapshot = ctx.snapshot || null;
@@ -533,6 +538,9 @@ async function _finishCustomNodeGeneration(node, ctx) {
     }
     let normalized = _normalizeWorkflowVizContent(live.content || '');
     let vizRetryMessage = streamError && streamError.message ? streamError.message : '';
+    // 思考耗尽输出预算（finish_reason='length' 且未产出完整 HTML）：重试仍失败时按明确原因提示。
+    let vizLengthExhausted = !normalized && (streamFinishReason === 'length'
+      || (streamError && streamError.code === 'finish_length_empty'));
     let vizRetryAttempted = false;
     let vizRetryAttempts = 0;
     let vizRetryStartedAt = 0;
@@ -558,6 +566,8 @@ async function _finishCustomNodeGeneration(node, ctx) {
       if (background && typeof vizBgNote === 'function') vizBgNote(node.id, '可视化不完整，正在自动重试');
       if (typeof __pm570Log === 'function') __pm570Log('retry-begin', { id: String(node.id).slice(0, 10), bg: background, max: maxRetries });
       for (let attempt = 0; attempt < maxRetries && !normalized; attempt++) {
+        // 用户已停（节点单停或总闸）：不再发起后续兜底尝试（#506 / 阶段 2 取消收口）。
+        if (_workflowNodeAborted(nodeSignal) || (signal && signal.aborted)) break;
         vizRetryAttempts++;
         try {
           const retryOpts = { quiet: background };
@@ -569,7 +579,10 @@ async function _finishCustomNodeGeneration(node, ctx) {
           normalized = '```html\n' + retryHtml + '\n```';
         } catch (retryErr) {
           vizRetryMessage = retryErr && retryErr.message ? retryErr.message : String(retryErr || '');
+          if (retryErr && retryErr.code === 'finish_length_empty') vizLengthExhausted = true;
           console.warn('Viz module automatic retry failed:', retryErr);
+          if ((retryErr && retryErr.name === 'AbortError')
+              || _workflowNodeAborted(nodeSignal) || (signal && signal.aborted)) break;
         }
       }
       // 570（2026-11-23 插桩定罪后修复）：重试窗口最长十几分钟，期间工作流任务会终结
@@ -595,7 +608,7 @@ async function _finishCustomNodeGeneration(node, ctx) {
       });
     }
     if (!normalized) {
-      const wasAborted = _workflowNodeAborted(nodeSignal);
+      const wasAborted = _workflowNodeAborted(nodeSignal) || !!(signal && signal.aborted);
       live.content = '';
       live.summary = '';
       live.status = wasAborted ? 'waiting' : 'error';
@@ -607,7 +620,8 @@ async function _finishCustomNodeGeneration(node, ctx) {
       if (workflowRunActive) _refreshWorkflowNodeUi(live);
       else renderGraphCanvas();
       if (!wasAborted && typeof showToast === 'function') {
-        showToast('可视化生成失败：' + (vizRetryMessage || '点击节点重试'));
+        if (vizLengthExhausted) showToast('可视化生成失败：思考耗尽输出预算，建议换模型');
+        else showToast('可视化生成失败：' + (vizRetryMessage || '点击节点重试'));
       }
       return;
     }
@@ -642,7 +656,10 @@ async function _finishCustomNodeGeneration(node, ctx) {
     _restoreWorkflowNodeVersion(live);
     _saveGraphNodeTail(live);
     _refreshWorkflowNodeStatusUi(live);
-    if (typeof showToast === 'function') showToast('生成失败：模型返回了空内容，请点击该节点重试');
+    if (typeof showToast === 'function') {
+      if (streamFinishReason === 'length') showToast('生成失败：思考耗尽输出预算，建议换模型');
+      else showToast('生成失败：模型返回了空内容，请点击该节点重试');
+    }
     return;
   }
   // 版本账（T339）：成功收账（放在 mermaid 归一之后——归一改写过的 content 才是落定的版本）
@@ -729,7 +746,7 @@ async function _reattachOneNode(node, entry) {
       const question = (typeof _findQuestionContentUpstream === 'function') ? _findQuestionContentUpstream(live) : '';
       await _streamAnalysisResponse(resp, live, question || ' ');
     } else {
-      await _streamCustomNodeResponse(resp, live);
+      const streamResult = await _streamCustomNodeResponse(resp, live);
       // 共享收口：viz 归一/版本收账/on_generated/苏格拉底派生——与调度路同一把尺子
       const socratic = live.socraticMeta && typeof live.socraticMeta === 'object' ? live.socraticMeta : null;
       const recipe = live.recipeId && live.recipe ? live.recipe : null;
@@ -739,6 +756,7 @@ async function _reattachOneNode(node, entry) {
       const resumeSlot = typeof _slotCallForWorkflowNode === 'function' ? _slotCallForWorkflowNode(live) : null;
       await _finishCustomNodeGeneration(live, {
         streamError: null, workflowContext, recipe, prompt,
+        finishReason: (streamResult && streamResult.finishReason) || '',
         signal: controller.signal, nodeSignal: controller.signal,
         // 续跑本质就是后台：重试也不许抢前台胶囊。
         background: true,

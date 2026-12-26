@@ -219,13 +219,26 @@ function _replaceModuleContent(content, moduleKey, reply) {
   return text + '\n<' + moduleKey + '>\n' + newSection.trim() + '\n</' + moduleKey + '>';
 }
 
-async function _regenerateModuleContent(message, moduleKey, confusion) {
+function _regenLengthError() {
+  const err = /** @type {any} */ (new Error('思考耗尽输出预算，建议换模型'));
+  err.code = 'finish_length_empty';
+  err.finishReason = 'length';
+  return err;
+}
+
+function _regenAbortError() {
+  const err = new Error('已停止');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function _regenerateModuleContent(message, moduleKey, confusion, signal) {
   if (moduleKey === 'viz') {
     // 可视化模块必须返回完整 HTML 页面，优先使用专门的 HTML 模型，失败时回退主模型。
     if (typeof _requestVisualizationHtml !== 'function') throw new Error('可视化生成模块未加载，请刷新页面后重试');
     const html = await _requestVisualizationHtml(
       message?.content || '',
-      new AbortController().signal,
+      signal || undefined,
       '用户对当前版本有反馈/新要求：' + (confusion || '整体重新生成一版，换一种讲法')
     );
     return _replaceModuleContent(message?.content || '', moduleKey, '## 交互探索\n\n```html\n' + html + '\n```');
@@ -262,9 +275,14 @@ async function _regenerateModuleContent(message, moduleKey, confusion) {
         session_bucket: 'phymathia-module',
         // 槽位思考（2026-10-11）：苏格拉底/进阶学习重生成走 branch 槽，其余跟主模型槽
         thinking: getSlotThinkingForRole(moduleKey === 'socratic' || moduleKey === 'learn' ? 'branch' : 'agent'),
-      });
-      reply = await collectStreamText(resp);
+      }, signal || undefined);
+      const streamInfo = {};
+      reply = await collectStreamText(resp, null, { signal, info: streamInfo });
+      if (signal && signal.aborted) throw _regenAbortError();
       if (reply.trim()) return _replaceModuleContent(message?.content || '', moduleKey, reply);
+      // 模型明明配了却空回复：不再误报「未配置 AI 模型」；思考耗尽预算单独点名原因。
+      if (streamInfo.finishReason === 'length') throw _regenLengthError();
+      throw new Error('模型返回了空内容');
     }
   }
 
@@ -339,6 +357,7 @@ async function generateVizNode(nodeId, fromQueue = false, handoffTaskId = null) 
     if (snapshot && snapshot.htmlThinking !== undefined) vizOpts.htmlThinking = snapshot.htmlThinking;
     if (snapshot && snapshot.agentThinking !== undefined) vizOpts.agentThinking = snapshot.agentThinking;
     const nextContent = await ensureVisualization(message.content || '', signal, vizOpts);
+    if (signal && signal.aborted) throw (typeof _regenAbortError === 'function' ? _regenAbortError() : new Error('已停止'));
     if (nextContent === message.content) {
       throw new Error('模型未返回完整 HTML 页面，请检查模型配置后重试');
     }
@@ -537,8 +556,21 @@ const _regeneratingNodes = new Set();
 
 async function _applyNodeRegenerate(nodeId, confusion) {
   if (_regeneratingNodes.has(nodeId)) return;
-  _regeneratingNodes.add(nodeId);
   const preRegenNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+  const preModuleLabel = (preRegenNode && GRAPH_MODULE_META[preRegenNode.moduleKey]
+    && GRAPH_MODULE_META[preRegenNode.moduleKey].label) || '节点';
+  // #506（2026-12-27）：消息模块重生成过去既无 controller 也无任务行（viz 分支还另建孤儿
+  // AbortController），用户在 UI 上没有任何办法停它。补齐与 _applyWorkflowNodeRegenerate
+  // 同款的 jobAbort＋任务列表可取消行；replay 记成 kind:'regen'，历史行「重试」走 regenNodeWith。
+  const jobAbort = new AbortController();
+  const taskId = (typeof _taskBeginNodeJob === 'function')
+    ? _taskBeginNodeJob({ title: '重新生成' + preModuleLabel, nodeId: nodeId, nodeKind: 'regen' })
+    : null;
+  if (taskId && typeof _taskPatch === 'function') {
+    _taskPatch(taskId, { replay: { nodeJob: { id: nodeId, kind: 'regen', text: confusion || '' } } });
+  }
+  if (taskId && typeof _taskBindCancel === 'function') _taskBindCancel(taskId, () => jobAbort.abort());
+  _regeneratingNodes.add(nodeId);
   if (preRegenNode && typeof vizHtmlWaveNeeded === 'function' && vizHtmlWaveNeeded(preRegenNode)
       && typeof _refreshWorkflowNodeUi === 'function') {
     _refreshWorkflowNodeUi(preRegenNode);
@@ -549,7 +581,8 @@ async function _applyNodeRegenerate(nodeId, confusion) {
     const messages = _getChatHistory();
     const message = messages[node.messageIndex];
     if (!message) throw new Error('节点已不在画布上');
-    const newContent = await _regenerateModuleContent(message, node.moduleKey, confusion);
+    const newContent = await _regenerateModuleContent(message, node.moduleKey, confusion, jobAbort.signal);
+    if (jobAbort.signal.aborted) throw _regenAbortError();
     const _updRegenMsg = /** @type {any} */ (window).updateChatHistoryMessage;
     const updated = typeof _updRegenMsg === 'function'
       ? _updRegenMsg(message.timestamp, item => ({ ...item, content: newContent }))
@@ -561,6 +594,13 @@ async function _applyNodeRegenerate(nodeId, confusion) {
     }
     if (typeof invalidateKnowledgeCache === 'function') invalidateKnowledgeCache();
     if (typeof renderCurrentChat === 'function') await renderCurrentChat();
+    if (taskId && typeof _taskFinish === 'function') _taskFinish(taskId, 'done');
+  } catch (err) {
+    const aborted = jobAbort.signal.aborted || (err && err.name === 'AbortError');
+    if (taskId && typeof _taskFinish === 'function') {
+      _taskFinish(taskId, aborted ? 'stopped' : 'error', aborted ? '已停止' : ((err && err.message) || '重新生成失败'));
+    }
+    throw err;
   } finally {
     _regeneratingNodes.delete(nodeId);
     const postRegenNode = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
@@ -631,8 +671,13 @@ async function _regenWorkflowNodeContent(node, text, signal, oldContent) {
   const resp = typeof _sendWithImagesFallback === 'function'
     ? await _sendWithImagesFallback(images, imgs => proxyChatWithModel(model, buildBody(imgs), signal))
     : await proxyChatWithModel(model, buildBody(null), signal);
-  const reply = await collectStreamText(resp);
-  if (!(reply || '').trim()) throw new Error('模型返回了空内容');
+  const streamInfo = {};
+  const reply = await collectStreamText(resp, null, { signal, info: streamInfo });
+  if (signal && signal.aborted) throw _regenAbortError();
+  if (!(reply || '').trim()) {
+    if (streamInfo.finishReason === 'length') throw _regenLengthError();
+    throw new Error('模型返回了空内容');
+  }
   return reply;
 }
 
@@ -803,18 +848,24 @@ async function submitRegenerateNode(nodeId) {
     }
   } catch (err) {
     console.warn('Regenerate module failed:', err);
-    // 修订式（工作流节点）一开工就把节点刷进「生成中」忙态、面板随重绘收走——
-    // 此刻错误只剩 toast＋任务面板两条路；消息模块路不重绘，面板还挂着，照旧写回面板
+    // 用户主动停不是失败：不写「重新生成失败：已停止」进面板、不弹错误 toast，只给停止结论。
+    const aborted = !!(err && err.name === 'AbortError');
     if (panel.isConnected) {
-      const errorEl = panel.querySelector('.graph-regenerate-error');
-      if (errorEl) errorEl.textContent = '重新生成失败：' + (err.message || err);
-      else panel.insertAdjacentHTML('beforeend', '<div class="graph-regenerate-error">重新生成失败：' + escapeHtml(err.message || String(err)) + '</div>');
+      if (aborted) {
+        const errEl = panel.querySelector('.graph-regenerate-error');
+        if (errEl) errEl.remove();
+      } else {
+        const errorEl = panel.querySelector('.graph-regenerate-error');
+        if (errorEl) errorEl.textContent = '重新生成失败：' + (err.message || err);
+        else panel.insertAdjacentHTML('beforeend', '<div class="graph-regenerate-error">重新生成失败：' + escapeHtml(err.message || String(err)) + '</div>');
+      }
       buttons.forEach(btn => { btn.disabled = false; });
       input.disabled = false;
       panel.classList.remove('busy');
-    } else if (typeof showToast === 'function') {
-      const aborted = err && err.name === 'AbortError';
-      showToast(aborted ? '已停止重新生成' : '重新生成失败：' + (err.message || String(err)));
+    }
+    if (typeof showToast === 'function') {
+      if (aborted) showToast('已停止重新生成');
+      else if (!panel.isConnected) showToast('重新生成失败：' + (err.message || String(err)));
     }
   }
 }

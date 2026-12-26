@@ -31,7 +31,8 @@ let seq = 0;
 const nextId = () => 'mock-' + Date.now() + '-' + (++seq);
 
 // 剧本计数器（长驻进程按全局；verify 脚本按增量读 /__stats）
-const stats = { chatRequests: 0, retryScripts: {}, selfcheckResultState: 0, semanticRecall: 0, graphStats: 0, coachReport: 0 };
+const stats = { chatRequests: 0, retryScripts: {}, selfcheckResultState: 0, semanticRecall: 0, graphStats: 0, coachReport: 0,
+  dripStats: { lengthExhausted: 0, dripStarted: 0, dripAborted: 0, dripCompleted: 0, lastDripAbortAt: 0 } };
 const rateLimitSeen = {};
 
 // 从请求 messages 里抽取"要看什么"的判据文本
@@ -516,24 +517,27 @@ function replyOf(body) {
 }
 
 const server = http.createServer((req, res) => {
-  if (req.method === 'GET' && (req.url === '/health' || req.url === '/')) {
+  // 归一路径：兼容经 HTTP 代理转发时的 absolute-form（http://host/v1/chat/completions）与查询串。
+  const rawUrl = String(req.url || '');
+  const urlPath = rawUrl.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
+  if (req.method === 'GET' && (urlPath === '/health' || urlPath === '/')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ status: 'ok', mock: true, seq }));
     return;
   }
-  if (req.method === 'GET' && req.url === '/v1/models') {
+  if (req.method === 'GET' && urlPath === '/v1/models') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-1', object: 'model' }] }));
     return;
   }
-  if (req.method === 'GET' && req.url === '/__stats') {
+  if (req.method === 'GET' && urlPath === '/__stats') {
     // 真机脚本核对观测点（通道⑪）：chat_requests 总次数 + 各剧本关键词的
     // attempts（本关键词收到的 /chat/completions 次数）/ rejected_429（真的 429 了几次）
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ mock: true, seq, chat_requests: stats.chatRequests, retry_scripts: stats.retryScripts, selfcheck_result_state: stats.selfcheckResultState, semantic_recall: stats.semanticRecall, graph_stats: stats.graphStats, coach_report: stats.coachReport }));
+    res.end(JSON.stringify({ mock: true, seq, chat_requests: stats.chatRequests, retry_scripts: stats.retryScripts, selfcheck_result_state: stats.selfcheckResultState, semantic_recall: stats.semanticRecall, graph_stats: stats.graphStats, coach_report: stats.coachReport, drip_stats: stats.dripStats }));
     return;
   }
-  if (req.method === 'POST' && (req.url === '/v1/chat/completions' || req.url === '/chat/completions')) {
+  if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/chat/completions')) {
     let raw = '';
     req.on('data', chunk => { raw += chunk; });
     req.on('end', () => {
@@ -541,6 +545,46 @@ const server = http.createServer((req, res) => {
       try { body = JSON.parse(raw); } catch (e) {}
       stats.chatRequests += 1;
       const j = judgeOf(body);
+      // —— 阶段 2 护栏演练剧本（2026-12-27，verify_viz_fallback_cancel.mjs 专用）——
+      // ① 演练思考耗尽预算：只吐 reasoning_content，末帧 finish_reason='length'，正文 0 字后 [DONE]。
+      // 排在所有通用分支最前，避免被主链路「物理/可视化」等通用关键词截胡。
+      if (body.stream && j.allText.includes('演练思考耗尽预算')) {
+        stats.dripStats.lengthExhausted += 1;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        const rc = (s) => 'data: ' + JSON.stringify({ id: nextId(), choices: [{ delta: { reasoning_content: s } }] }) + '\n\n';
+        const fin = 'data: ' + JSON.stringify({ id: nextId(), choices: [{ delta: {}, finish_reason: 'length' }], usage: { prompt_tokens: 100, completion_tokens: 8000 } }) + '\n\n';
+        res.end(rc('思考片段一') + rc('思考片段二') + fin + 'data: [DONE]\n\n');
+        return;
+      }
+      // ② 演练慢思考可停止：每 120ms 滴一段 reasoning_content（不吐正文、不发 [DONE]），最多约 18s。
+      // 客户端点停止掐断 fetch（直连 proxy_stream 关上游）→ 本连接 res 'close' 立刻触发并记 dripAborted，
+      // 供真机脚本断言「上游连接真的断了」，而不只是前端不再收字。正常跑满不计入 dripAborted。
+      if (body.stream && j.allText.includes('演练慢思考可停止')) {
+        stats.dripStats.dripStarted += 1;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        let sent = 0, closed = false;
+        const timer = setInterval(() => {
+          if (closed) return;
+          sent += 1;
+          res.write('data: ' + JSON.stringify({ id: nextId(), choices: [{ delta: { reasoning_content: '第' + sent + '段思考\n' } }] }) + '\n\n');
+          if (sent >= 150) {
+            closed = true;
+            clearInterval(timer);
+            stats.dripStats.dripCompleted += 1;
+            res.end('data: [DONE]\n\n');
+          }
+        }, 120);
+        const onClose = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(timer);
+          stats.dripStats.dripAborted += 1;
+          stats.dripStats.lastDripAbortAt = Date.now();
+        };
+        res.on('close', onClose);
+        req.on('aborted', onClose);
+        return;
+      }
       const rlEntry = (j.userText.includes('限流演练'))
         ? (stats.retryScripts['限流演练'] = stats.retryScripts['限流演练'] || { attempts: 0, rejected_429: 0 })
         : null;
