@@ -42,7 +42,7 @@
 
 ### 现役真机档 / 发送链与专项验证
 
-`verify_send_channels.mjs`、`verify_regen_channels.mjs`、`verify_phi_sessions.mjs`、`verify_generation_resume.mjs`、`verify_history_export.mjs`、`verify_image_send_chains.mjs`、`verify_source_image_send.mjs`、`verify_stream_interrupt_persist.mjs`、`verify_graph_merge_two_devices.mjs`、`verify_load_defer.mjs`、`verify_muya_bundle.mjs`、`verify_node_fs_muya.mjs`、`verify_node_fs_edit_toolbar.mjs`、`verify_utopia_html_export.mjs`、`verify_viz_selection.mjs`、`verify_viz_node_stale_size.mjs`
+`verify_send_channels.mjs`、`verify_regen_channels.mjs`、`verify_phi_sessions.mjs`、`verify_generation_resume.mjs`、`verify_history_export.mjs`、`verify_image_send_chains.mjs`、`verify_source_image_send.mjs`、`verify_stream_interrupt_persist.mjs`、`verify_graph_merge_two_devices.mjs`、`verify_knowledge_undo_e2e.mjs`、`verify_load_defer.mjs`、`verify_muya_bundle.mjs`、`verify_node_fs_muya.mjs`、`verify_node_fs_edit_toolbar.mjs`、`verify_utopia_html_export.mjs`、`verify_viz_selection.mjs`、`verify_viz_node_stale_size.mjs`
 
 （隔离实例统一走 `scripts/lib/test_server.mjs`；领域触发条件与耗时见 `docs/dev/testing.md`。）
 

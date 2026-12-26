@@ -267,5 +267,39 @@ class FormulaTombstoneTest(unittest.TestCase):
         self.assertEqual(storage_mod._read_json(self.fp), {})
 
 
+    # ---- 撤销删除恢复接口（#637，与知识侧同口径） ----
+
+    def test_restore_route_unregisters_tombstone_and_allows_undo_save(self):
+        """删除公式后调 POST /api/formulas/{id}/restore 清除服务端墓碑，
+        后续推回带删前 createdAt 的快照不再被闸门拒收，deleted-ids 也不再包含该 id。"""
+        t0 = _now_ms() - 5000
+        storage_mod._write_json(self.fp, {"f1": _formula("f1", t0)})
+        r_del = self.client.delete("/api/formulas/f1")
+        self.assertEqual(r_del.status_code, 200)
+        self.assertIn("f1", self._registry())
+        self.assertIn("f1", self.client.get("/api/formulas/deleted-ids").json()["deleted"])
+
+        r_res = self.client.post("/api/formulas/f1/restore")
+        self.assertEqual(r_res.status_code, 200)
+        self.assertEqual(r_res.json(), {"ok": True})
+        self.assertNotIn("f1", self._registry())
+        self.assertNotIn("f1", self.client.get("/api/formulas/deleted-ids").json()["deleted"])
+
+        # 撤销推回删前旧快照（createdAt=t0 <= 原删除时刻）：应被接受并落盘
+        r_save = self.client.post("/api/formulas", json={"items": [_formula("f1", t0)]})
+        self.assertEqual(r_save.status_code, 200)
+        self.assertIn("f1", storage_mod._read_json(self.fp))
+        self.assertNotIn("f1", self.client.get("/api/formulas/deleted-ids").json()["deleted"])
+
+    def test_restore_route_is_idempotent_for_unknown_id(self):
+        """未登记墓碑的公式 id 调 restore 幂等返回 200 ok，不误伤其他墓碑。"""
+        t0 = _now_ms() - 5000
+        storage_mod._write_json(self.fp, {"f1": _formula("f1", t0)})
+        self.client.delete("/api/formulas/f1")
+        r = self.client.post("/api/formulas/nonexistent_formula/restore")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"ok": True})
+        self.assertIn("f1", self._registry())
+
 if __name__ == "__main__":
     unittest.main()

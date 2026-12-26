@@ -74,6 +74,8 @@ from server.knowledge_routes import (  # noqa: F401
     api_get_family_suggestions,
     api_get_formulas,
     api_get_knowledge,
+    api_restore_formula,
+    api_restore_knowledge,
     api_save_formulas,
     api_save_knowledge,
     api_utopia_inbox_get,

@@ -542,6 +542,19 @@ async def api_delete_knowledge(item_id: str, request: Request = None):
     return {"ok": True}
 
 
+@router.post("/api/knowledge/{item_id}/restore")
+async def api_restore_knowledge(item_id: str, request: Request = None):
+    """撤销知识删除时清除服务端墓碑登记（#637）。
+
+    只摘除 _deleted_knowledge.json 中的墓碑，不直接写库存；前端撤销链紧接着把
+    快照走 POST /api/knowledge 推回——墓碑先除名后，带删前 createdAt 的快照不再
+    被 POST 闸门拒收，15 秒定时同步与快速刷新拉取 deleted-ids 也不会再清掉它。
+    """
+    paths = _account_paths(request)
+    await asyncio.to_thread(trash.knowledge_tombstone_unregister, paths, [item_id])
+    return {"ok": True}
+
+
 @router.get("/api/knowledge/deleted-ids")
 async def api_deleted_knowledge_ids(request: Request = None):
     """已删知识条目墓碑登记表（526，id→删除毫秒时刻）。前端 15 秒同步轮询它清
@@ -800,6 +813,18 @@ async def api_delete_formula(formula_id: str, request: Request = None):
         return data
 
     await asyncio.to_thread(_mutate_json, paths.formulas_path, updater)
+    return {"ok": True}
+
+
+@router.post("/api/formulas/{formula_id}/restore")
+async def api_restore_formula(formula_id: str, request: Request = None):
+    """撤销公式删除时清除服务端墓碑登记（#637，与知识侧同口径）。
+
+    只摘除 _deleted_formulas.json 中的墓碑，不直接写库存；前端撤销链紧接着把
+    快照走 POST /api/formulas 推回，避免被 POST 闸门拒收或被 15 秒同步/面板刷新清掉。
+    """
+    paths = _account_paths(request)
+    await asyncio.to_thread(trash.formula_tombstone_unregister, paths, [formula_id])
     return {"ok": True}
 
 

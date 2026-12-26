@@ -319,7 +319,13 @@ async function saveKnowledgeItems(items) {
 // 链路最短最可靠——打开面板后几百毫秒内即为服务端最新数据。
 async function _quickRefreshKnowledge() {
   try {
-    const fetchPromise = Promise.all([
+    // #637：先等在途保存/撤销恢复链落盘再发拉取——若并行先拉 deleted-ids，刚点撤销时
+    // 可能在 POST /restore 到达服务端前拿到旧墓碑，把刚恢复的条目再次从本地清掉
+    await Promise.all([
+      kpKnowledgeSaveQueue.catch(() => false),
+      kpFormulaSaveQueue.catch(() => false),
+    ]);
+    const [knowResp, formulaResp, kdelResp, fdelResp] = await Promise.all([
       fetch('/api/knowledge', { cache: 'no-cache' }),
       fetch('/api/formulas', { cache: 'no-cache' }),
       // 526：墓碑登记表（自带 catch 落 null，网络挂了不拖垮整轮刷新）
@@ -327,11 +333,6 @@ async function _quickRefreshKnowledge() {
       // 537：公式墓碑登记表（同款 catch 兜底）
       fetch('/api/formulas/deleted-ids', { cache: 'no-cache' }).catch(() => null),
     ]);
-    await Promise.all([
-      kpKnowledgeSaveQueue.catch(() => false),
-      kpFormulaSaveQueue.catch(() => false),
-    ]);
-    const [knowResp, formulaResp, kdelResp, fdelResp] = await fetchPromise;
     if (knowResp.ok) {
       const serverMap = await knowResp.json();
       if (serverMap && typeof serverMap === 'object' && !Array.isArray(serverMap)) {
@@ -395,6 +396,36 @@ async function _deleteKnowledgeOnServer(ids) {
     } catch (err) {
       console.warn('Delete knowledge on server failed:', id, err);
     }
+  }
+}
+
+async function _restoreKnowledgeOnServer(id) {
+  if (!id) return false;
+  try {
+    const resp = await fetch('/api/knowledge/' + encodeURIComponent(id) + '/restore', {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) console.warn('Restore knowledge on server not ok:', id, resp.status);
+    return resp.ok;
+  } catch (err) {
+    console.warn('Restore knowledge on server failed:', id, err);
+    return false;
+  }
+}
+
+async function _restoreFormulaOnServer(id) {
+  if (!id) return false;
+  try {
+    const resp = await fetch('/api/formulas/' + encodeURIComponent(id) + '/restore', {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) console.warn('Restore formula on server not ok:', id, resp.status);
+    return resp.ok;
+  } catch (err) {
+    console.warn('Restore formula on server failed:', id, err);
+    return false;
   }
 }
 
@@ -819,16 +850,23 @@ function _undoKpDelete() {
   _hideKpUndoToast();
   if (!snap || !snap.item) return;
   if (snap.kind === 'knowledge') {
-    // 526 补：撤销＝显式还原，先从本地已删清单摘除——否则推送的 deleted 载荷
-    // 会把墓碑再登记一遍，还原的条目被闸门拒收、15s 同步再从本地清掉
+    // #637：撤销＝显式还原，先摘除本地已删清单，再在 kpKnowledgeSaveQueue 内串行
+    // 「POST /restore 清服务端墓碑 → POST /api/knowledge 推回快照」；不先清服务端墓碑
+    // 会被 POST 闸门拒收，且 15s 定时同步/快速刷新拉回 deleted-ids 后会再次清掉
     _knowledgeUnmarkDeleted([snap.item.id]);
     const items = getKnowledgeItems();
     items[snap.item.id] = snap.item;
+    kpKnowledgeSaveQueue = /** @type {Promise<void>} */ (kpKnowledgeSaveQueue
+      .catch(() => false)
+      .then(() => _restoreKnowledgeOnServer(snap.item.id)));
     saveKnowledgeItems(items); // 走保存队列：本地写回 + POST merge 推回服务端
     showToast('已撤销删除：' + String(snap.item.title || '').slice(0, 16));
   } else {
-    // 537：公式撤销同款先摘除本地已删清单，再走写回路径
+    // #637：公式撤销同款——摘除本地已删清单 → 排队清服务端公式墓碑 → 排队 POST 推回
     _formulaUnmarkDeleted([snap.item.id]);
+    kpFormulaSaveQueue = /** @type {Promise<void>} */ (kpFormulaSaveQueue
+      .catch(() => false)
+      .then(() => _restoreFormulaOnServer(snap.item.id)));
     // 公式走 saveFormulasToServer 同款写入路径（语义归一 + 入缓存 + 排队 POST）
     saveFormulasToServer([snap.item]).then(() => {
       // 被语义校验（_looksLikeFormula）拦下的废条目不会经它入缓存：仅本地写回兜底
