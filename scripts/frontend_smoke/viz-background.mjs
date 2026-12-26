@@ -44,11 +44,21 @@ export async function run() {
     if (!stream.includes('if (!_bg) _scheduleWorkflowStreamProgress(content.length)')) {
       throw new Error('viz 后台进度串到了前台胶囊');
     }
-    // 610 正文进度看门狗：按正文增量计时（字节滴流喂不死它），超时按 TimeoutError 失败
-    if (!stream.includes('GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS = 240000')) throw new Error('正文进度看门狗没落');
-    if (!stream.includes("contentIdleErr.name = 'TimeoutError'")) throw new Error('正文超时没按 TimeoutError 失败结算');
-    if (!/armContentIdle\(\);[^\n]*\n\s*yield delta\.content/.test(stream)) throw new Error('正文增量没重置看门狗');
-    if (!stream.includes('if (contentIdleErr) throw contentIdleErr;')) throw new Error('正文超时错误没有抛出');
+    // 2026-12-26 用户拍板：拆除 610「4 分钟无正文硬超时」看门狗（实测误杀首正文 281s/897s 的正常长思考），
+    // 不得回加；字节静默看门狗改为 190s（服务端 httpx 180s 读超时先报错，前端只做最后兜底）。
+    if (stream.includes('GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS') || stream.includes('armContentIdle')) {
+      throw new Error('4 分钟无正文硬超时看门狗已拍板拆除，不得回加');
+    }
+    if (!stream.includes('const GRAPH_STREAM_IDLE_TIMEOUT_MS = 190000')) {
+      throw new Error('字节静默看门狗应为 190s（略大于服务端 180s 读超时）');
+    }
+    // #636：主路失败进兜底前必须取消服务端旧 484 任务，并作废落盘旧 genTaskId 防刷新重接
+    if (!gen.includes('_cancelServerGeneration(abandonedGenTaskId)') || !gen.includes("failedLive.genTaskId = '';")) {
+      throw new Error('主路失败进兜底前未取消旧 484 任务或作废旧 genTaskId（#636）');
+    }
+    if (!(gen.indexOf('_cancelServerGeneration(abandonedGenTaskId)') < gen.indexOf('await _finishCustomNodeGeneration(node,'))) {
+      throw new Error('取消旧 484 任务必须发生在进入收尾/兜底之前');
+    }
     if (!gen.includes('if (!_bg && typeof _nodeGenBegin') || !gen.includes('if (!_bg && typeof _nodeGenEnd')) {
       throw new Error('viz 后台仍进节点级排队闸');
     }

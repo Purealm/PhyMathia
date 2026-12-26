@@ -137,7 +137,40 @@ def normalize_wf(wf):
     return out or None
 
 
-def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=None):
+_OBS_INT_KEYS = ("ttfc_ms", "reasoning_chars", "content_chars", "max_frame_gap_ms")
+
+
+def _normalize_obs(obs):
+    """流式思考观测字段消毒（2026-12-26 方案 B 阶段 0）：只收白名单 5 键。
+
+    存 entry 的 "obs" 嵌套对象（与 "wf" 同模式，不进顶层、不进 summarize 面板聚合）：
+    ttfc_ms / max_frame_gap_ms 允许 None；finish_reason 为字符串（≤32 字）或 None。
+    非 dict / 空 dict 返回 None（调用方不带 obs 键，旧记录形状完全不变）。
+    """
+    if not isinstance(obs, dict):
+        return None
+    out = {}
+    for key in _OBS_INT_KEYS:
+        value = obs.get(key)
+        if value is None:
+            out[key] = None
+        elif isinstance(value, bool):
+            continue
+        else:
+            try:
+                num = int(value)
+            except (TypeError, ValueError):
+                continue
+            out[key] = max(0, num)
+    fr = obs.get("finish_reason")
+    if fr is None:
+        out["finish_reason"] = None
+    elif isinstance(fr, str):
+        out["finish_reason"] = fr[:32] or None
+    return out or None
+
+
+def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=None, obs=None):
     """解析并追加一条成功用量记录；解析不出任何 token 数时静默跳过。
 
     返回写入的条目 dict（测试/调用方可用），未写入返回 None。
@@ -161,6 +194,9 @@ def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=
     norm_wf = normalize_wf(wf)
     if norm_wf:
         entry["wf"] = norm_wf
+    norm_obs = _normalize_obs(obs)
+    if norm_obs:
+        entry["obs"] = norm_obs
     return _write_entry(entry)
 
 
@@ -184,7 +220,7 @@ def failure_detail(exc) -> str:
         return type(exc).__name__
 
 
-def record_failure(provider, model, kind, session_id, error, duration_ms=None, wf=None):
+def record_failure(provider, model, kind, session_id, error, duration_ms=None, wf=None, obs=None):
     """失败调用也进账：HTTP 非 200/连接异常/正文不可用等落一条 status=error
     记录（token 数为 null，error 存截断到 200 字符的原因）。
 
@@ -212,6 +248,9 @@ def record_failure(provider, model, kind, session_id, error, duration_ms=None, w
     norm_wf = normalize_wf(wf)
     if norm_wf:
         entry["wf"] = norm_wf
+    norm_obs = _normalize_obs(obs)
+    if norm_obs:
+        entry["obs"] = norm_obs
     return _write_entry(entry)
 
 

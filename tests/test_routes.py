@@ -380,7 +380,11 @@ class NonStreamUsagePassthroughTest(RouteTestBase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["choices"][0]["message"]["reasoning_content"], "token 烧光")
         record.assert_called_once_with("deepseek", "deepseek-chat", "legacy", "sess-t149", usage,
-                                       duration_ms=mock.ANY, wf=None)  # wf=None：无工作流标签（T326）
+                                       duration_ms=mock.ANY, wf=None, obs=mock.ANY)  # wf=None：无工作流标签（T326）
+        self.assertEqual(record.call_args.kwargs["obs"], {
+            "ttfc_ms": None, "reasoning_chars": 8, "content_chars": 0,
+            "finish_reason": None, "max_frame_gap_ms": None,
+        })  # "token 烧光" 8 字符；message 缺 content 计 0 不抛错
         hit_rate.assert_called_once_with(usage)
         fail_record.assert_not_called()
 
@@ -392,7 +396,7 @@ class NonStreamUsagePassthroughTest(RouteTestBase):
                 "choices": [{"message": {"content": "pong"}}], "usage": usage}))
         self.assertEqual(resp.status_code, 200)
         record.assert_called_once_with("deepseek", "deepseek-chat", "legacy", "sess-t149", usage,
-                                       duration_ms=mock.ANY, wf=None)  # wf=None：无工作流标签（T326）
+                                       duration_ms=mock.ANY, wf=None, obs=mock.ANY)  # wf=None：无工作流标签（T326）
         hit_rate.assert_called_once_with(usage)
         fail_record.assert_not_called()
 

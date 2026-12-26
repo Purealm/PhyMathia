@@ -114,8 +114,8 @@ export async function run() {
     let saves = 0;
     // 沙箱的 setTimeout 是空实现（定时器不跑）——这里临时换成「立即执行」，用来观察
     // 流式过程中有没有落盘动作；测完原样还原。
-    // 短延时（250ms 渲染／400ms 落盘）立即执行；120s 看门狗只登记不触发（否则读第一帧
-    // 前就被自己的看门狗掐断——真实浏览器里它显然不会立刻到点）
+    // 短延时（250ms 渲染／400ms 落盘）立即执行；看门狗级长定时器（>=120s）只登记不触发
+    // （否则读第一帧前就被自己的看门狗掐断——真实浏览器里它显然不会立刻到点）
     sandbox.setTimeout = (fn, ms) => {
       if (!(ms >= 120000)) { try { fn(); } catch (e) { /* 渲染桩无 DOM：忽略 */ } }
       return 0;
@@ -156,7 +156,7 @@ export async function run() {
     try {
       const reader = { read: () => new Promise(() => {}), cancel: () => { cancelled++; } };
       const pending = sandbox._readStreamChunk(reader);
-      if (!armed || armed.ms !== 120000) throw new Error('未按 120 秒注册静默看门狗');
+      if (!armed || armed.ms !== 190000) throw new Error('未按 190 秒注册静默看门狗（应略大于服务端 180s 读超时）');
       armed.fn();
       let err = null;
       try { await pending; } catch (e) { err = e; }
@@ -192,6 +192,87 @@ export async function run() {
       throw new Error('module 流式路没接周期落盘');
     }
     return true;
+  });
+
+  serialCheck('2026-12-26 拍板：连续 7 分钟纯思考不被无正文看门狗掐，正文后照常出', async () => {
+    const realSetTimeout = sandbox.setTimeout;
+    const realClearTimeout = sandbox.clearTimeout;
+    let nowMs = 0;
+    let nextId = 1;
+    const timers = new Map();
+    const seenMs = new Set();
+    let cancelled = 0;
+    const fireDue = () => {
+      for (const [id, t] of [...timers.entries()].sort((a, b) => a[1].due - b[1].due)) {
+        if (t.due <= nowMs) { timers.delete(id); try { t.fn(); } catch (e) {} }
+      }
+    };
+    sandbox.setTimeout = (fn, ms) => {
+      if (typeof ms === 'number' && ms >= 60000) {
+        const id = nextId++;
+        seenMs.add(ms);
+        timers.set(id, { fn, due: nowMs + ms });
+        return id;
+      }
+      try { fn(); } catch (e) { /* 渲染桩忽略 */ }
+      return 0;
+    };
+    sandbox.clearTimeout = (id) => { timers.delete(id); };
+    try {
+      const encoder = new TextEncoder();
+      // 6 段纯 reasoning（每段间隔 70 秒虚拟时间＝420 秒纯思考、正文 0），随后正文 1 段＋[DONE]
+      const rLines = Array.from({ length: 6 }, () =>
+        'data: {"choices":[{"delta":{"reasoning_content":"一段思考"}}]}\n\n');
+      const chunks = [...rLines, 'data: {"choices":[{"delta":{"content":"<html>ok</html>"}}]}\n\n', 'data: [DONE]\n\n'];
+      let i = 0;
+      const reader = {
+        read: async () => {
+          nowMs += 70 * 1000;   // 每次 read 推进 70 秒并触发到点定时器
+          fireDue();
+          return i < chunks.length ? { done: false, value: encoder.encode(chunks[i++]) } : { done: true };
+        },
+        cancel: () => { cancelled++; },
+      };
+      let text = '';
+      for await (const piece of sandbox._sseContentFrames({ body: { getReader: () => reader } })) {
+        text += piece;
+      }
+      if (text !== '<html>ok</html>') throw new Error('长思考后的正文没完整收到：' + text);
+      if (cancelled !== 0) throw new Error('纯思考期间读流被取消（无正文硬超时仍在）');
+      if (seenMs.size !== 1 || !seenMs.has(190000)) throw new Error('读流只应挂 190s 字节静默看门狗，实际：' + [...seenMs].join(','));
+      return true;
+    } finally {
+      timers.clear();
+      sandbox.setTimeout = realSetTimeout;
+      sandbox.clearTimeout = realClearTimeout;
+    }
+  });
+
+  serialCheck('2026-12-26 连接保护仍在：完全无字节达 190s 仍抛 TimeoutError', async () => {
+    const realSetTimeout = sandbox.setTimeout;
+    const realClearTimeout = sandbox.clearTimeout;
+    let savedFn = null;
+    let cancelled = 0;
+    sandbox.setTimeout = (fn) => { savedFn = fn; return 1; };
+    sandbox.clearTimeout = () => {};
+    try {
+      const reader = { read: () => new Promise(() => {}), cancel: () => { cancelled++; } };
+      const pending = sandbox._sseContentFrames({ body: { getReader: () => reader } }).next();
+      // 让 generator 先推进到 await _readStreamChunk
+      await Promise.resolve();
+      await Promise.resolve();
+      if (typeof savedFn !== 'function') throw new Error('静默看门狗未挂上');
+      savedFn();
+      let err = null;
+      try { await pending; } catch (e) { err = e; }
+      if (!err || err.name !== 'TimeoutError') throw new Error('预期 TimeoutError，实得 ' + (err && err.name));
+      if (!/190\s*秒/.test(String(err.message || ''))) throw new Error('超时报错文案未对齐 190 秒：' + err.message);
+      if (cancelled !== 1) throw new Error('超时未取消读流');
+      return true;
+    } finally {
+      sandbox.setTimeout = realSetTimeout;
+      sandbox.clearTimeout = realClearTimeout;
+    }
   });
 
   await _serialTail;

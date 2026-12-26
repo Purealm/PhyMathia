@@ -323,6 +323,104 @@ def _build_upstream_chat_body(
     return body, thinking_params
 
 
+class _StreamObs:
+    """单次上游流式读取的思考/正文进度观测（方案 B 阶段 0，2026-12-26）。
+
+    只记录不改行为：不改写、不增删任何下发帧，不设任何掐断计时器。
+    口径：
+    - ttfc_ms：从请求计时起点 call_t0 到首个非空 delta.content 的毫秒；全程无正文为 None。
+    - reasoning_chars / content_chars：分别累加字符串型 delta.reasoning_content / delta.content 的字符数。
+    - finish_reason：读到的最后一个非空 choices[*].finish_reason（字符串）。
+    - max_frame_gap_ms：相邻两次 aiter_lines() 产出行（含空行/心跳行）的最大间隔毫秒；
+      首行不计（首帧前等待由 ttfc_ms / durationMs 覆盖），不足 2 行为 None。
+    """
+
+    def __init__(self, t0: float):
+        self.t0 = t0
+        self.ttfc_ms = None
+        self.reasoning_chars = 0
+        self.content_chars = 0
+        self.finish_reason = None
+        self.max_frame_gap_ms = None
+        self._last_line_at = None
+
+    def on_line(self, line) -> None:
+        now = time.monotonic()
+        if self._last_line_at is not None:
+            gap = max(0, int((now - self._last_line_at) * 1000))
+            if self.max_frame_gap_ms is None or gap > self.max_frame_gap_ms:
+                self.max_frame_gap_ms = gap
+        self._last_line_at = now
+        if not isinstance(line, str) or not line.startswith("data: "):
+            return
+        payload = line[6:].strip()
+        if not payload or payload == "[DONE]":
+            return
+        try:
+            data = json.loads(payload)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        choices = data.get("choices")
+        if not isinstance(choices, list):
+            return
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            fr = choice.get("finish_reason")
+            if fr:
+                self.finish_reason = str(fr)
+            delta = choice.get("delta")
+            if not isinstance(delta, dict):
+                continue
+            reasoning = delta.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                self.reasoning_chars += len(reasoning)
+            content = delta.get("content")
+            if isinstance(content, str) and content:
+                self.content_chars += len(content)
+                if self.ttfc_ms is None:
+                    self.ttfc_ms = max(0, int((now - self.t0) * 1000))
+
+    def snapshot(self) -> dict:
+        return {
+            "ttfc_ms": self.ttfc_ms,
+            "reasoning_chars": self.reasoning_chars,
+            "content_chars": self.content_chars,
+            "finish_reason": self.finish_reason,
+            "max_frame_gap_ms": self.max_frame_gap_ms,
+        }
+
+
+def _nonstream_obs(data) -> dict:
+    """非流式响应的 obs 同形兜底（ttfc_ms / max_frame_gap_ms 无流式过程记 None）。"""
+    out = {
+        "ttfc_ms": None,
+        "reasoning_chars": 0,
+        "content_chars": 0,
+        "finish_reason": None,
+        "max_frame_gap_ms": None,
+    }
+    if not isinstance(data, dict):
+        return out
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return out
+    first = choices[0]
+    if first.get("finish_reason"):
+        out["finish_reason"] = str(first["finish_reason"])
+    msg = first.get("message")
+    if isinstance(msg, dict):
+        reasoning = msg.get("reasoning_content")
+        content = msg.get("content")
+        if isinstance(reasoning, str):
+            out["reasoning_chars"] = len(reasoning)
+        if isinstance(content, str):
+            out["content_chars"] = len(content)
+    return out
+
+
 @router.post("/api/models/chat")
 async def api_models_chat(request: Request):
     """代理请求到 AI API，流式返回 OpenAI 格式 SSE。
@@ -774,7 +872,8 @@ async def api_models_chat(request: Request):
             usage_stats.record_usage(provider, model_name,
                                      "chat" if prompt else "legacy",
                                      session_id or session_bucket, data["usage"],
-                                     duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                     duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                     obs=_nonstream_obs(data))
             _log_cache_hit_rate(data["usage"])
         try:
             content = data["choices"][0]["message"]["content"]
@@ -804,6 +903,7 @@ async def api_models_chat(request: Request):
         async def _generation_reader():
             # proxy_stream 同一套读帧/记账，只是落点从 HTTP 响应换成任务缓冲——
             # 断连后 usage/苏格拉底状态照样收尾（旧透传路径断连即丢，这里顺带补上）。
+            stream_obs = _StreamObs(call_t0)
             try:
                 streamed_content = []
                 streamed_len = 0
@@ -814,6 +914,7 @@ async def api_models_chat(request: Request):
                 if profile_usage is not None:
                     await gen_task.append_frame(f"data: {json.dumps({'profile_usage': profile_usage}, ensure_ascii=False)}\n\n")
                 async for line in resp.aiter_lines():
+                    stream_obs.on_line(line)
                     if line.startswith("data: "):
                         data_str = line[6:].strip()
                         if data_str != "[DONE]":
@@ -855,7 +956,8 @@ async def api_models_chat(request: Request):
                     usage_stats.record_usage(provider, model_name,
                                              "chat" if prompt else "legacy",
                                              session_id or session_bucket, last_usage,
-                                             duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                             duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                             obs=stream_obs.snapshot())
                     _log_cache_hit_rate(last_usage)
                 _update_socratic_state_from_content("".join(streamed_content), socratic_ref, account)
                 await gen_task.finish("done")
@@ -867,7 +969,8 @@ async def api_models_chat(request: Request):
                 logger.error(f"AI proxy error: {e}")
                 usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
                                            session_id or session_bucket, f"流中断: {e}",
-                                           usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                           usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                           obs=stream_obs.snapshot())
                 await gen_task.append_frame(f"data: {json.dumps({'error': 500, 'detail': str(e)})}\n\n")
                 await gen_task.finish("error")
             finally:
@@ -889,6 +992,7 @@ async def api_models_chat(request: Request):
         return StreamingResponse(_relay_from_task(), media_type="text/event-stream")
 
     async def proxy_stream():
+        stream_obs = _StreamObs(call_t0)
         try:
             streamed_content = []
             streamed_len = 0
@@ -900,6 +1004,7 @@ async def api_models_chat(request: Request):
             if profile_usage is not None:
                 yield f"data: {json.dumps({'profile_usage': profile_usage}, ensure_ascii=False)}\n\n"
             async for line in resp.aiter_lines():
+                stream_obs.on_line(line)
                 if line.startswith("data: "):
                     data_str = line[6:].strip()
                     if data_str != "[DONE]":
@@ -939,14 +1044,16 @@ async def api_models_chat(request: Request):
                 usage_stats.record_usage(provider, model_name,
                                          "chat" if prompt else "legacy",
                                          session_id or session_bucket, last_usage,
-                                         duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                         duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                         obs=stream_obs.snapshot())
                 _log_cache_hit_rate(last_usage)
             _update_socratic_state_from_content("".join(streamed_content), socratic_ref, account)
         except Exception as e:
             logger.error(f"AI proxy error: {e}")
             usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
                                        session_id or session_bucket, f"流中断: {e}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                       obs=stream_obs.snapshot())
             yield f"data: {json.dumps({'error': 500, 'detail': str(e)})}\n\n"
             yield "data: [DONE]\n\n"
         finally:

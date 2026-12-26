@@ -49,20 +49,18 @@ function _scheduleGraphSync() {
 // 那是 2026-09-15「旋度那座岛全程静默消失」的根因（docs/dev/knowledge-pipeline.md）。
 // 将来真要思维链，在这里显式加第二个 yield，不许改回或的那个。
 //
-// 读帧静默看门狗（T359，2026-10-17）：上游把字出完却不断连（没有 [DONE]、也不再发帧）
-// 时，reader.read() 永远挂着、for-await 永不结束——屏幕上是全文，收尾落盘那一行却永远
-// 执行不到，换设备/刷新后就是空卡。这里给每次读帧配一个静默上限：超时即取消读流并抛出，
-// 落到各调用方的 catch（复位忙账＋版本账兜回上一版＋落盘）——坏连接从「静默丢内容」变成
-// 一次可见的生成失败。名字用 TimeoutError 不用 AbortError：中止是用户动作（回等待态），
-// 超时是失败（该报错、该可重试）。上限取 2 分钟：思考型模型两次增量之间偶有长静默，
-// 别把正常慢流误判成挂死。
-const GRAPH_STREAM_IDLE_TIMEOUT_MS = 120000;
-// 正文进度看门狗（610，2026-11-25 夜实锤后落地）：静默看门狗只看「有没有字节」——
-// 病态上游滴 reasoning／保活字节就能把它无限喂着，正文一个不出用户就永远转圈
-// （当夜一条流 27 分钟零正文；另有两条挂 14／8 分钟才断）。按「正文增量」另设一只
-// 表：超时掐连接、按 TimeoutError 失败结算——思考慢可以等（4 分钟余量足够思考型
-// 出首段正文），黑洞不行。
-const GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS = 240000;
+// 读帧静默看门狗（T359，2026-10-17；2026-12-26 调参）：上游把字出完却不断连（没有
+// [DONE]、也不再发帧）时，reader.read() 永远挂着、for-await 永不结束——收尾落盘永远
+// 执行不到。超时即取消读流并抛 TimeoutError（区别于用户主动停的 AbortError）。
+// 上限 190s（原 120s）：服务端上游读超时已是 httpx 180s（models_routes.py），120s 会让
+// 前端抢在服务端正常报错之前掐死「思考期缓冲 2~3 分钟不发字节」的慢流；190s 让服务端
+// 180s 断流保护先说话，本表只做连接彻底卡死时的最后兜底。
+const GRAPH_STREAM_IDLE_TIMEOUT_MS = 190000;
+// 610 正文进度看门狗已于 2026-12-26 用户拍板拆除：实测正常长思考首正文延迟远超 4 分钟
+// （viz-model-ab.json：glm-5.3-flash 897.5s、qwen 默认档 281.6s 均产出完整页），按
+// 「N 分钟没正文」硬掐必然误杀好模型，且掐订阅掐不死服务端 484 任务反而诱发双路并发烧。
+// 思考期不再设中途时间铡刀，后续阈值等阶段 0 观测数据校准后再议（计划：
+// docs/viz思考失控护栏与生成链治理-计划-2026-12-26.md）。勿把该常量或等效计时器加回。
 function _readStreamChunk(reader) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -114,23 +112,10 @@ async function* _sseContentFrames(resp, opts) {
   const decoder = new TextDecoder();
   let buffer = '';
   let frameCount = 0;
-  let contentIdleTimer = null;
-  let contentIdleErr = null;
   try {
     const reader = resp.body.getReader();
-    // 正文进度看门狗（GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS）：只按「正文增量」重置，
-    // 非正文字节（reasoning／保活）喂不死它；到点火先 cancel 读流（挂起的 read 以
-    // done 收场、循环退出），循环外把攒下的 err 抛出去——流按失败结算而非静默收尾。
-    const armContentIdle = () => {
-      if (contentIdleTimer) clearTimeout(contentIdleTimer);
-      contentIdleTimer = setTimeout(() => {
-        if (contentIdleErr) return;
-        contentIdleErr = new Error('AI 流式内容超时：' + Math.round(GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS / 60000) + ' 分钟没有任何正文增量，已断开');
-        contentIdleErr.name = 'TimeoutError';
-        try { reader.cancel(); } catch (e) { /* 已结束/已取消：忽略 */ }
-      }, GRAPH_STREAM_CONTENT_IDLE_TIMEOUT_MS);
-    };
-    armContentIdle();
+    // 只设「完全无字节」连接看门狗（_readStreamChunk），不设「没正文」时间看门狗：
+    // 思考期 reasoning／保活字节照常流动时让模型想完（2026-12-26 拍板）。
     while (true) {
       const { done, value } = await _readStreamChunk(reader);
       if (done) break;
@@ -154,7 +139,6 @@ async function* _sseContentFrames(resp, opts) {
           const delta = data && data.choices && data.choices[0] && data.choices[0].delta;
           if (delta && typeof _streamMeterAddDelta === 'function') _streamMeterAddDelta(meter, delta);
           if (delta && delta.content) {
-            armContentIdle();   // 正文到账＝重置正文进度表（读帧本身到账不重置）
             yield delta.content;
             frameCount++;
             if (frameCount % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
@@ -162,9 +146,7 @@ async function* _sseContentFrames(resp, opts) {
         }
       }
     }
-    if (contentIdleErr) throw contentIdleErr;
   } finally {
-    if (contentIdleTimer) clearTimeout(contentIdleTimer);
     if (typeof _streamMeterEnd === 'function') _streamMeterEnd(meter);
   }
 }

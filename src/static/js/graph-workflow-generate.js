@@ -410,6 +410,13 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       if (err && err.name === 'TypeError' && node.genTaskId) throw err;
       console.warn('Viz module direct stream failed, will try fallback:', err);
       const failedLive = _findGraphNodeTail(node.id);
+      // 2026-12-26（#636）：前端放弃主路（超时/断流失败，非连接死亡 deferred）转结算或
+      // 兜底前，先取消服务端 484 后台任务——订阅断开只起 10 分钟无人宽限，不取消旧任务
+      // 就会在后台继续烧 token，且刷新后可能凭旧 genTaskId 重接回来。取消幂等无害。
+      const abandonedGenTaskId = (failedLive && failedLive.genTaskId) || node.genTaskId;
+      if (abandonedGenTaskId && typeof _cancelServerGeneration === 'function') {
+        _cancelServerGeneration(abandonedGenTaskId);
+      }
       const vizCarrier = (node.kind === 'module' && node.moduleKey === 'viz')
         || !!(recipe && recipe.content_kind === 'html_iframe');
       const partial = String((err && err.streamPartial) || '');
@@ -436,6 +443,10 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       if (failedLive) {
         failedLive.content = '';
         failedLive.busy = false;
+        // 兜底重试可能跑数分钟：进兜底前把旧 genTaskId 作废并立即落盘同步，确保窗口期
+        // 刷新时 484 收编器不会把节点接回旧任务（#636）。
+        failedLive.genTaskId = '';
+        _saveGraphNodeTail(failedLive);
       }
       if (failedLive && typeof __pm570Log === 'function') __pm570Log('hop1-clear', { id: String(node.id).slice(0, 10), t: __pm570Tag(failedLive), err: err && err.name, vizC: !!vizCarrier });
     }
