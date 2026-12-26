@@ -75,15 +75,31 @@ function _applyNodeLazyLayout(state) {
   _mountNodeLazyLayout(_nodeLazyLayoutPairs(graphView.nodes, elById, sizes));
 }
 
-function _measureNodes() {
+// 拖拽热路径缓存（端口锚点快照/列缓存）在节点尺寸、端口 DOM 或边表变化时立即作废：
+// 否则拖拽中邻卡流式长高/换端口后，下一帧仍按旧快照画线，端点会短暂悬空或回跳。
+function _invalidateDragPerfCache() {
+  if (typeof graphView !== 'undefined' && graphView && graphView.dragPerfCache) {
+    graphView.dragPerfCache = null;
+  }
+}
+
+function _measureNodes(onlyIds) {
   if (!graphInner) return;
+  const subset = (onlyIds && (onlyIds.length || onlyIds.size))
+    ? (onlyIds instanceof Set ? onlyIds : new Set(onlyIds))
+    : null;
   // 一次 querySelectorAll 建 id->元素映射：旧实现对每个节点各做一次全子树
-  // querySelector（O(n²) 次子树扫描）。同时读写分离——矩形读取（触发布局）全部
-// 先做完，zigzag 等写操作挪到后面，不再每节点交替「写样式→读矩形」强制重排。
-  const elById = new Map();
-  graphInner.querySelectorAll('.graph-node[data-node-id]').forEach(el => {
-    elById.set(el.dataset.nodeId, el);
-  });
+  // querySelector（O(n²) 次子树扫描）。传入 onlyIds 时只测子集（流式补丁增量路径），
+  // 跳过全表扫描与未变动卡片的 getBoundingClientRect()。
+  const elById = subset ? null : new Map();
+  if (elById) {
+    graphInner.querySelectorAll('.graph-node[data-node-id]').forEach(el => {
+      elById.set(el.dataset.nodeId, el);
+    });
+  }
+  const targets = subset
+    ? Array.from(subset).map(id => graphView.nodeById && graphView.nodeById[id]).filter(Boolean)
+    : graphView.nodes;
   const zigzagNodes = [];
   const composite = _graphCompositeScale();
   // 2026-11-25 占位判据补「整盒在画布视口外」前提：__cvPlaceholder 是插入瞬间量的，
@@ -96,8 +112,10 @@ function _measureNodes() {
   const canvasRect = (typeof graphCanvas !== 'undefined' && graphCanvas && graphCanvas.getBoundingClientRect)
     ? graphCanvas.getBoundingClientRect()
     : null;
-  graphView.nodes.forEach(node => {
-    const el = elById.get(String(node.id));
+  let anySizeChanged = false;
+  let anyGeomChanged = false;
+  targets.forEach(node => {
+    const el = elById ? elById.get(String(node.id)) : _graphNodeEl(node.id);
     if (!el) return;
     const r = el.getBoundingClientRect();
     const w = r.width / composite;
@@ -122,15 +140,22 @@ function _measureNodes() {
     node.w = w;
     node.h = h;
     if (node.kind === 'ai_eval') zigzagNodes.push(node);
+    const sizeDelta = Math.abs(w - prevW) > 0.5 || Math.abs(h - prevH) > 0.5;
+    if (sizeDelta) {
+      anyGeomChanged = true;
+      _invalidateDragPerfCache();
+    }
     // 实体落座的「先落座」名单（2026-11-24）：量过真身之后尺寸又变了的才是「刚长高/
     // 变宽」——它原地不动，被它压到的邻居让位。首测（0→真身，从没量过的新节点）不算：
     // 新卡给老卡让位，不反过来。
-    if (prevW > 0 && prevH > 0 && (Math.abs(w - prevW) > 0.5 || Math.abs(h - prevH) > 0.5)) {
+    if (prevW > 0 && prevH > 0 && sizeDelta) {
+      anySizeChanged = true;
       if (typeof _noteGraphNodeResized === 'function') _noteGraphNodeResized(node.id);
     }
   });
   for (const node of zigzagNodes) _updateAiEvalZigzag(node);
-  _syncGroupMembersByContainment();
+  // 子集测量时只要几何变过（含 0→有尺寸）也同步组归属；全量路径维持旧行为恒同步
+  if (!subset || anyGeomChanged) _syncGroupMembersByContainment();
 }
 
 // ===== 卡的真身尺寸后到，边得跟着重锚（T394，2026-10-24 用户报「连线在卡外悬空」）=====
@@ -157,7 +182,9 @@ function _scheduleEdgeResync() {
     const ids = Array.from(_nodeGeomPending);
     _nodeGeomPending.clear();
     if (!ids.length || !graphInner) return;
-    _measureNodes();
+    // 只测 RO 报变的那几张卡：流式内容增长会让 RO 每拍触发，无参全量 _measureNodes
+    // 会把增量路径省下的全图 gBCR 又补回来（与原设计目标相抵）。
+    _measureNodes(ids);
     // 卡真身尺寸到位（KaTeX/图片等）也可能改变最宽节点：列宽跟着重算。
     const aligned = typeof _realignGraphColumns === 'function'
       ? _realignGraphColumns({ silentUpdate: true, silentEdges: true })
@@ -170,9 +197,10 @@ function _scheduleEdgeResync() {
       const grown = _takeGraphResizedNodeIds();
       pushed = _resolveGraphNodeOverlaps({ prior: grown, grown, skip: _graphNodesInGesture() });
     }
-    const transformed = _updateNodeTransforms() || [];
+    const dirtyIds = Array.from(new Set(ids.concat(alignedMoved, pushed)));
+    const transformed = _updateNodeTransforms(dirtyIds) || [];
     if (typeof _scheduleGraphLayerBands === 'function') _scheduleGraphLayerBands();
-    const touched = Array.from(new Set(ids.concat(alignedMoved, pushed, transformed)));
+    const touched = Array.from(new Set(dirtyIds.concat(transformed)));
     const keys = _edgesTouchingNodeIds(touched);
     if (!keys.length || !_refreshEdgeGeometry(keys)) _redrawEdges();
   });
@@ -527,14 +555,93 @@ function _edgesTouchingNodeIds(ids) {
     .map(edge => _edgeKey(edge));
 }
 
-function _refreshEdgeGeometry(edgeKeys) {
+// 起拖快照：一次性量好受影响边两端端口的本地偏移（被拖卡）或固定图坐标（静止邻居），
+// 拖拽每帧直接复用，彻底跳过写 transform 后的 getBoundingClientRect() 同步回流。
+// 屏外量不到端口（content-visibility 跳过等）记为 fallback，不缓存假值；松手后整体作废。
+function _captureDragAnchorCache(moveIds) {
+  const idSet = moveIds instanceof Set ? moveIds : new Set(moveIds || []);
+  const edgeKeys = _edgesTouchingNodeIds(idSet);
+  const edgeKeySet = new Set(edgeKeys);
+  const portCache = new Map();
+  const edgesSig = _edgeTableSig();
+  if (!graphInner || !edgeKeys.length) {
+    return { moveIds: idSet, edgeKeys: edgeKeys, edgesSig: edgesSig, portCache: portCache };
+  }
+  const innerRect = typeof graphInner.getBoundingClientRect === 'function'
+    ? graphInner.getBoundingClientRect()
+    : null;
+  const innerOk = !!(innerRect && (innerRect.width > 0 || innerRect.height > 0));
+  const zoom = innerOk ? _graphCompositeScale(innerRect) : (graphView.zoom || 1);
+
+  const recordPort = (node, nodeId, portId, isOutput) => {
+    const pKey = nodeId + '::' + (portId || '') + '::' + (isOutput ? '1' : '0');
+    if (portCache.has(pKey)) return;
+    const portEl = _graphPortEl(nodeId, portId);
+    if (portEl && innerOk && typeof portEl.getBoundingClientRect === 'function') {
+      const rect = portEl.getBoundingClientRect();
+      if (rect.width > 0 || rect.height > 0) {
+        const ax = (rect.left + rect.width / 2 - innerRect.left) / zoom;
+        const ay = (rect.top + rect.height / 2 - innerRect.top) / zoom;
+        if (idSet.has(nodeId)) {
+          portCache.set(pKey, { moved: true, dx: ax - node.x, dy: ay - node.y, el: portEl });
+        } else {
+          portCache.set(pKey, { moved: false, x: ax, y: ay, el: portEl });
+        }
+        return;
+      }
+    }
+    portCache.set(pKey, { fallback: true });
+  };
+
+  for (const edge of graphView.edges) {
+    if (!edgeKeySet.has(_edgeKey(edge))) continue;
+    const a = graphView.nodeById[edge.from];
+    const b = graphView.nodeById[edge.to];
+    if (!a || !b) continue;
+    recordPort(a, edge.from, edge.fromPort, true);
+    recordPort(b, edge.to, edge.toPort, false);
+  }
+  return { moveIds: idSet, edgeKeys: edgeKeys, edgesSig: edgesSig, portCache: portCache };
+}
+
+function _refreshEdgeGeometry(edgeKeys, dragAnchorCache) {
   if (!graphEdgeLayer || !graphInner) return false;
   const cache = _graphElCache();
   if (!cache) return false;
   const keySet = new Set(edgeKeys);
+  if (!keySet.size) return true;
   // 曲线编辑手柄也依赖端点坐标，走全量保证 guides/knobs 一起更新
   if (graphView.edgeCurveEditKey && keySet.has(graphView.edgeCurveEditKey)) return false;
-  const innerRect = graphInner.getBoundingClientRect();
+  // 边表在起拖快照之后变过（增/删边）：缓存里的 edgeKeys 也过期了，作废缓存并退回整层重建，
+  // 下一帧起走实时增量路径（新边也能跟着拖）
+  if (dragAnchorCache && dragAnchorCache.edgesSig && dragAnchorCache.edgesSig !== _edgeTableSig()) {
+    _invalidateDragPerfCache();
+    return false;
+  }
+  const portCache = dragAnchorCache && dragAnchorCache.portCache ? dragAnchorCache.portCache : null;
+  // 拖拽期若所有端口命中起拖缓存，完全跳过 graphInner.getBoundingClientRect()，避免写 transform 后强制回流
+  let innerRect = portCache ? null : graphInner.getBoundingClientRect();
+  const resolveAnchor = (node, nodeId, portId, isOutput) => {
+    if (portCache) {
+      const pKey = nodeId + '::' + (portId || '') + '::' + (isOutput ? '1' : '0');
+      const hit = portCache.get(pKey);
+      if (hit) {
+        if (hit.fallback) {
+          const halfW = (node.w || 120) / 2;
+          return { x: node.x + (isOutput ? halfW : -halfW), y: node.y };
+        }
+        if (hit.el && hit.el.isConnected === false) {
+          portCache.delete(pKey);
+        } else {
+          return hit.moved
+            ? { x: node.x + hit.dx, y: node.y + hit.dy }
+            : { x: hit.x, y: hit.y };
+        }
+      }
+    }
+    if (!innerRect) innerRect = graphInner.getBoundingClientRect();
+    return _portAnchor(node, _graphPortEl(nodeId, portId), isOutput, innerRect);
+  };
   // 读写分离：先集中读取端口几何，再统一写入 SVG 属性，避免拖拽期读写交错触发强制重排
   const updates = [];
   for (const edge of graphView.edges) {
@@ -556,8 +663,8 @@ function _refreshEdgeGeometry(edgeKeys) {
       };
       cache.edges.set(key, entry);
     }
-    const p1 = _portAnchor(a, _graphPortEl(edge.from, edge.fromPort), true, innerRect);
-    const p2 = _portAnchor(b, _graphPortEl(edge.to, edge.toPort), false, innerRect);
+    const p1 = resolveAnchor(a, edge.from, edge.fromPort, true);
+    const p2 = resolveAnchor(b, edge.to, edge.toPort, false);
     const cp = _linkEdgeControlPoints(p1, p2, edge);
     const d = _edgePathD(p1, p2, cp);
     let labelGeom = null;
@@ -693,8 +800,12 @@ function _patchGraphStreaming(messages, state) {
   const nextIds = new Set(data.nodes.map(n => n.id));
   const oldById = graphView.nodeById || {};
 
+  let removedCount = 0;
   graphInner.querySelectorAll('.graph-node').forEach(el => {
-    if (!nextIds.has(el.dataset.nodeId)) el.remove();
+    if (!nextIds.has(el.dataset.nodeId)) {
+      el.remove();
+      removedCount++;
+    }
   });
 
   const nextNodes = [];
@@ -702,6 +813,7 @@ function _patchGraphStreaming(messages, state) {
   // T452：本轮补丁**新建**的节点与它们的元素（只给这些挂 c-v，已在 DOM 里的一个都不碰）
   const freshNodes = [];
   const freshElById = new Map();
+  const changedIds = [];
   for (const next of data.nodes) {
     const old = oldById[next.id];
     const existingEl = graphInner.querySelector('[data-node-id="' + next.id + '"]');
@@ -746,6 +858,7 @@ function _patchGraphStreaming(messages, state) {
       const oldInputHtml = existingEl.querySelector('.graph-input-col')?.outerHTML || '';
       const nextOutputHtml = nextEl.querySelector('.graph-output-col')?.outerHTML || '';
       const oldOutputHtml = existingEl.querySelector('.graph-output-col')?.outerHTML || '';
+      const portsChanged = nextInputHtml !== oldInputHtml || nextOutputHtml !== oldOutputHtml;
       if (nextInputHtml !== oldInputHtml) {
         existingEl.querySelector('.graph-input-col')?.remove();
         if (nextInputHtml) existingEl.insertAdjacentHTML('afterbegin', nextInputHtml);
@@ -753,6 +866,16 @@ function _patchGraphStreaming(messages, state) {
       if (nextOutputHtml !== oldOutputHtml) {
         existingEl.querySelector('.graph-output-col')?.remove();
         if (nextOutputHtml) existingEl.insertAdjacentHTML('beforeend', nextOutputHtml);
+      }
+      if (portsChanged) {
+        const elCache = _graphElCache();
+        if (elCache && elCache.ports) {
+          // _graphPortEl 的缓存键是 "nodeId:portId"（单冒号），前缀必须同口径
+          const prefix = String(old.id) + ':';
+          for (const k of Array.from(elCache.ports.keys())) {
+            if (k.startsWith(prefix)) elCache.ports.delete(k);
+          }
+        }
       }
       if (labelChanged) {
         const labelEl = existingEl.querySelector('.graph-node-label');
@@ -792,6 +915,7 @@ function _patchGraphStreaming(messages, state) {
         existingEl.className = nextEl.className;
       }
       old._patchSig = nextSig;
+      changedIds.push(old.id);
       nextNodes.push(old);
     } else {
       graphInner.insertAdjacentHTML('beforeend', _renderNodeHtml(next, messages, state));
@@ -813,16 +937,30 @@ function _patchGraphStreaming(messages, state) {
   graphView.nodeById = nextById;
   graphView.defaultEdges = data.edges;
   graphView.edges = _resolveGraphEdges(state, data.edges, nextById);
-  // T452：只给本轮新建的卡挂 c-v，且必须赶在下面 _measureNodes 之前（首帧布局一过，
-  // 占位盒就量不到了）。有持久化尺寸的才挂；全新流式卡此刻 sizes 还空着，自然落空。
-  if (freshNodes.length) {
-    const sizes = (state && state.sizes) || (_graphState() || {}).sizes;
-    _mountNodeLazyLayout(_nodeLazyLayoutPairs(freshNodes, freshElById, sizes));
+  const edgeSigOk = _edgeLayerSigOk();
+  const structuralChange = freshNodes.length > 0 || removedCount > 0 || !edgeSigOk;
+  // 流式内容/端口/边表任何变化都可能改端口位置或拖拽受影响边：拖拽缓存立即作废，
+  // 下一帧拖动走实时测量，不会把线画回旧端点（空 tick 不动缓存）
+  if (structuralChange || changedIds.length) _invalidateDragPerfCache();
+  if (structuralChange) {
+    // T452：只给本轮新建的卡挂 c-v，且必须赶在下面 _measureNodes 之前（首帧布局一过，
+    // 占位盒就量不到了）。有持久化尺寸的才挂；全新流式卡此刻 sizes 还空着，自然落空。
+    if (freshNodes.length) {
+      const sizes = (state && state.sizes) || (_graphState() || {}).sizes;
+      _mountNodeLazyLayout(_nodeLazyLayoutPairs(freshNodes, freshElById, sizes));
+    }
+    _measureNodes();
+    _updateNodeTransforms();
+    _redrawEdges();
+    _observeNodeGeometry(); // 流式补丁会新增/替换卡元素，观察目标重挂（见 _observeNodeGeometry 注释）
+  } else if (changedIds.length) {
+    // 流式增量路径：仅部分既有卡片内容增长且边表未变——只测变卡、只刷变卡 transform 与相连边，
+    // 不再每 250ms 对全图 80+ 卡做全量 gBCR 与 SVG 整层重建。
+    _measureNodes(changedIds);
+    const movedIds = _updateNodeTransforms(changedIds) || [];
+    const dirtyIds = movedIds.length ? Array.from(new Set(changedIds.concat(movedIds))) : changedIds;
+    if (!_refreshEdgeGeometry(_edgesTouchingNodeIds(dirtyIds))) _redrawEdges();
   }
-  _measureNodes();
-  _updateNodeTransforms();
-  _redrawEdges();
-  _observeNodeGeometry(); // 流式补丁会新增/替换卡元素，观察目标重挂（见 _observeNodeGeometry 注释）
   _syncGraphHeavyClasses(state && state.zoom); // 509：节点数只在渲染时变（增删/导入/恢复），降级类同步刷新
 }
 

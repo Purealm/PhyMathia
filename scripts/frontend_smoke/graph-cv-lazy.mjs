@@ -212,15 +212,15 @@ check('T394: 卡换尺寸就重锚边——RO 合并一帧、只刷受影响的�
   try {
     vm.runInContext([
       'var __els = [{ dataset: { nodeId: "n-a" } }, { dataset: { nodeId: "n-b" } }];',
-      'var __calls = { measure: 0, transforms: 0, touch: null, refresh: null, redraw: 0, refreshRet: true };',
+      'var __calls = { measure: 0, measureArgs: null, transforms: 0, touch: null, refresh: null, redraw: 0, refreshRet: true };',
       'var __ro = null;',
       'ResizeObserver = function (cb) { this.cb = cb; this.targets = []; __ro = this; };',
       'ResizeObserver.prototype.observe = function (el) { this.targets.push(el); };',
       'ResizeObserver.prototype.disconnect = function () { this.targets = []; };',
       'requestAnimationFrame = function (cb) { cb(); return 1; };',
       'graphInner = { querySelectorAll: function () { return __els; } };',
-      '_measureNodes = function () { __calls.measure++; };',
-      '_updateNodeTransforms = function () { __calls.transforms++; };',
+      '_measureNodes = function (ids) { __calls.measure++; __calls.measureArgs = ids ? ids.slice() : "FULL"; };',
+      '_updateNodeTransforms = function (ids) { __calls.transforms++; __calls.transformArgs = ids ? ids.slice() : "FULL"; };',
       '_edgesTouchingNodeIds = function (ids) { __calls.touch = ids.slice(); return ["k1"]; };',
       '_refreshEdgeGeometry = function (keys) { __calls.refresh = keys.slice(); return __calls.refreshRet; };',
       '_redrawEdges = function () { __calls.redraw++; };',
@@ -233,6 +233,8 @@ check('T394: 卡换尺寸就重锚边——RO 合并一帧、只刷受影响的�
     vm.runInContext('__ro.cb([{ target: { dataset: { nodeId: "n-a" } } }]);', sandbox);
     const got = JSON.parse(vm.runInContext('JSON.stringify(__calls)', sandbox));
     if (got.measure !== 1 || got.transforms !== 1) throw new Error('没重扫几何：' + JSON.stringify(got));
+    if (JSON.stringify(got.measureArgs) !== '["n-a"]') throw new Error('RO 重扫仍做全图测量：' + JSON.stringify(got.measureArgs));
+    if (JSON.stringify(got.transformArgs) !== '["n-a"]') throw new Error('RO 重扫仍全量刷 transform：' + JSON.stringify(got.transformArgs));
     if (JSON.stringify(got.touch) !== '["n-a"]') throw new Error('只该重扫受影响的节点，实际 ' + JSON.stringify(got.touch));
     if (JSON.stringify(got.refresh) !== '["k1"]') throw new Error('边几何没走增量刷新：' + JSON.stringify(got.refresh));
     if (got.redraw !== 0) throw new Error('增量可用时不该整层重建 SVG');
@@ -470,6 +472,87 @@ check('T452: 接线契约——补丁只挂本轮新建卡（在 _measureNodes �
     .filter(f => fs.readFileSync('src/static/js/' + f, 'utf8').includes('_applyNodeLazyLayout('));
   if (stray.length) throw new Error('冒出了第三处调用点：' + stray.join(', '));
   return true;
+});
+
+check('流式增量: _patchGraphStreaming 无变更跳过全量重测重画；单卡增长只测变卡并增量刷边；CSS 挂 contain: layout style', () => {
+  const keep = ['graphInner', 'graphEdgeLayer', '_buildGraphData', '_renderNodeHtml',
+    '_measureNodes', '_updateNodeTransforms', '_refreshEdgeGeometry', '_redrawEdges', '_observeNodeGeometry',
+    '_resolveGraphEdges', '_edgesTouchingNodeIds', '_edgeLayerSigOk', '_syncGraphHeavyClasses'];
+  const prev = {};
+  const prevGv = { nodes: vm.runInContext('graphView.nodes', sandbox), nodeById: vm.runInContext('graphView.nodeById', sandbox), edges: vm.runInContext('graphView.edges', sandbox) };
+  for (const k of keep) prev[k] = vm.runInContext('typeof ' + k + ' !== "undefined" ? ' + k + ' : undefined', sandbox);
+  try {
+    vm.runInContext([
+      'var __spCalls = { measure: [], transform: [], refresh: [], redraw: 0, observe: 0 };',
+      'var __spPrevCreateEl = document.createElement;',
+      'document.createElement = function(){ return { set innerHTML(h){ this._h = h; }, get firstElementChild(){ var h = this._h || ""; return { className: "graph-node", querySelector: function(s){ return s === ".graph-node-full-content" ? { innerHTML: h, outerHTML: h } : null; } }; } }; };',
+      'var __spBody = { innerHTML: "hello" };',
+      'var __spElA = { dataset: { nodeId: "a" }, className: "graph-node", querySelector: function(s){ return s === ".graph-node-full-content" ? __spBody : null; } };',
+      'var __spElB = { dataset: { nodeId: "b" }, className: "graph-node", querySelector: function(){ return null; } };',
+      'graphInner = {',
+      '  querySelectorAll: function(){ return [__spElA, __spElB]; },',
+      '  querySelector: function(s){ if (s.indexOf(\'data-node-id="a"\') >= 0) return __spElA; if (s.indexOf(\'data-node-id="b"\') >= 0) return __spElB; return null; },',
+      '};',
+      'graphEdgeLayer = { getAttribute: function(){ return "e1"; } };',
+      'var __spNodeA = { id: "a", kind: "qa", content: "hello", x: 0, y: 0, w: 200, h: 60 };',
+      'var __spNodeB = { id: "b", kind: "qa", content: "world", x: 300, y: 0, w: 200, h: 60 };',
+      '__spNodeA._patchSig = _graphNodeHtmlSig(__spNodeA, [], {});',
+      '__spNodeB._patchSig = _graphNodeHtmlSig(__spNodeB, [], {});',
+      'graphView.nodes = [__spNodeA, __spNodeB];',
+      'graphView.nodeById = { a: __spNodeA, b: __spNodeB };',
+      'graphView.edges = [{ from: "a", to: "b", type: "primary" }];',
+      'var __spTextA = "hello";',
+      '_buildGraphData = function(){ return { nodes: [{ id: "a", kind: "qa", content: __spTextA }, { id: "b", kind: "qa", content: "world" }], edges: [{ from: "a", to: "b", type: "primary" }] }; };',
+      '_resolveGraphEdges = function(st, edges){ return edges; };',
+      '_edgeLayerSigOk = function(){ return true; };',
+      "_renderNodeHtml = function(n){ return '<div class=\"graph-node\"><div class=\"graph-node-full-content\">' + n.content + '</div></div>'; };",
+      '_measureNodes = function(ids){ __spCalls.measure.push(ids ? ids.slice() : "FULL"); };',
+      '_updateNodeTransforms = function(ids){ __spCalls.transform.push(ids ? ids.slice() : "FULL"); return []; };',
+      '_edgesTouchingNodeIds = function(ids){ return ["e:" + ids.join(",")]; };',
+      '_refreshEdgeGeometry = function(keys){ __spCalls.refresh.push(keys.slice()); return true; };',
+      '_redrawEdges = function(){ __spCalls.redraw++; };',
+      '_observeNodeGeometry = function(){ __spCalls.observe++; };',
+      '_syncGraphHeavyClasses = function(){};',
+      // 1) 无变化 tick：0 测量、0 重画
+      '_patchGraphStreaming([], {});',
+    ].join('\n'), sandbox);
+    const c1 = JSON.parse(vm.runInContext('JSON.stringify(__spCalls)', sandbox));
+    if (c1.measure.length || c1.transform.length || c1.refresh.length || c1.redraw || c1.observe) {
+      throw new Error('无变化流式 tick 应跳过测量与重画：' + JSON.stringify(c1));
+    }
+    // 2) 单卡内容增长 tick：只测 ["a"]、只刷相连边，不整层 _redrawEdges、不重挂 RO
+    vm.runInContext('__spTextA = "hello streaming chunk"; _patchGraphStreaming([], {});', sandbox);
+    const c2 = JSON.parse(vm.runInContext('JSON.stringify(__spCalls)', sandbox));
+    if (JSON.stringify(c2.measure) !== '[["a"]]' || JSON.stringify(c2.transform) !== '[["a"]]') {
+      throw new Error('单卡增长应走增量测量与增量 transform：' + JSON.stringify(c2));
+    }
+    if (JSON.stringify(c2.refresh) !== '[["e:a"]]' || c2.redraw !== 0 || c2.observe !== 0) {
+      throw new Error('单卡增长应增量刷边且不触发整层重建/RO 重挂：' + JSON.stringify(c2));
+    }
+    const baseCss = fs.readFileSync('src/static/css/graph-override/base.css', 'utf8');
+    if (!/contain:\s*layout style\s*;/.test(baseCss)) {
+      throw new Error('base.css .graph-node 缺少 contain: layout style');
+    }
+    // 新增流式变化后拖拽缓存应立即作废（拖拽中邻卡长高/换端口不会把线画回旧端点）
+    vm.runInContext('graphView.dragPerfCache = { anchorCache: {}, colCache: null }; __spTextA = "another chunk"; _patchGraphStreaming([], {});', sandbox);
+    if (vm.runInContext('graphView.dragPerfCache !== null', sandbox)) {
+      throw new Error('流式变更后 dragPerfCache 未作废');
+    }
+    return true;
+  } finally {
+    const restoreLines = [];
+    for (const k of keep) {
+      sandbox['__spPrev_' + k] = prev[k];
+      restoreLines.push(k + ' = __spPrev_' + k + ';');
+    }
+    sandbox.__spPrevGv = prevGv;
+    restoreLines.push(
+      'document.createElement = __spPrevCreateEl;'
+      + ' graphView.nodes = __spPrevGv.nodes; graphView.nodeById = __spPrevGv.nodeById; graphView.edges = __spPrevGv.edges;'
+      + ' try { delete globalThis.__spCalls; delete globalThis.__spPrevCreateEl; delete globalThis.__spBody; delete globalThis.__spElA; delete globalThis.__spElB; delete globalThis.__spNodeA; delete globalThis.__spNodeB; delete globalThis.__spTextA; } catch (e) {}'
+    );
+    vm.runInContext(restoreLines.join('\n'), sandbox);
+  }
 });
 
 await drain();

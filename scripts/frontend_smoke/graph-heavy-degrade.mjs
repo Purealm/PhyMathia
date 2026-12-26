@@ -208,5 +208,142 @@ check('509: 静态契约——阈值常量/两处接线/降级块三条特效/ca
   return true;
 });
 
+check('交互期降级: _begin/_endGraphInteractDegrade 挂/延摘 graph-dragging，连续拖拽取消旧定时器，CSS 规则排在皮肤后且高特异性', () => {
+  const prevHadCanvas = vm.runInContext('typeof graphCanvas !== "undefined"', sandbox);
+  const prevCanvas = vm.runInContext('typeof graphCanvas !== "undefined" ? graphCanvas : null', sandbox);
+  const prevActive = vm.runInContext('graphView.interactDegradeActive', sandbox);
+  const prevTimer = vm.runInContext('graphView.interactDegradeTimer', sandbox);
+  const prevSetTimeout = vm.runInContext('setTimeout', sandbox);
+  const prevClearTimeout = vm.runInContext('clearTimeout', sandbox);
+  try {
+    vm.runInContext([
+      'var __idgTimers = new Map(); var __idgSeq = 0;',
+      'setTimeout = function(fn, ms){ var id = ++__idgSeq; __idgTimers.set(id, { fn: fn, ms: ms }); return id; };',
+      'clearTimeout = function(id){ __idgTimers.delete(id); };',
+      'var __idgSet = new Set();',
+      'graphCanvas = { classList: { add: function(n){ __idgSet.add(n); }, remove: function(n){ __idgSet.delete(n); }, contains: function(n){ return __idgSet.has(n); } } };',
+      'graphView.interactDegradeActive = false; graphView.interactDegradeTimer = 0;',
+      '_beginGraphInteractDegrade();',
+    ].join('\n'), sandbox);
+    if (!vm.runInContext('__idgSet.has("graph-dragging")', sandbox)) {
+      throw new Error('_beginGraphInteractDegrade 未挂 graph-dragging');
+    }
+    vm.runInContext('_endGraphInteractDegrade();', sandbox);
+    if (!vm.runInContext('__idgSet.has("graph-dragging")', sandbox)) {
+      throw new Error('松手瞬间不应立刻摘除（应走静默窗）');
+    }
+    if (vm.runInContext('__idgTimers.size', sandbox) !== 1) {
+      throw new Error('应挂起 1 个释放定时器');
+    }
+    // 静默窗内重新开拖：旧定时器应被取消
+    vm.runInContext('_beginGraphInteractDegrade();', sandbox);
+    if (vm.runInContext('__idgTimers.size', sandbox) !== 0) {
+      throw new Error('连续起拖应取消旧释放定时器');
+    }
+    // 再次松手并触发定时器回调：摘除 graph-dragging
+    vm.runInContext('_endGraphInteractDegrade(); Array.from(__idgTimers.values()).forEach(function(t){ t.fn(); });', sandbox);
+    if (vm.runInContext('__idgSet.has("graph-dragging")', sandbox)) {
+      throw new Error('静默窗到点后未摘除 graph-dragging');
+    }
+    const css = readCss('src/static/css/graph-override.css');
+    const edgeLayerDrag = '.graph-canvas.graph-dragging .graph-edge-layer {';
+    const edgeAt = css.indexOf(edgeLayerDrag);
+    if (edgeAt < 0 || !/filter:\s*none/.test(css.slice(edgeAt, css.indexOf('}', edgeAt)))) {
+      throw new Error('CSS 缺 .graph-canvas.graph-dragging .graph-edge-layer 滤镜关闭规则');
+    }
+    // 拖拽降级必须排在皮肤规则之后且特异性高于浅色 candy 糖霜 (0,6,0)，
+    // 否则后加载的皮肤 box-shadow 会压回去（浅色 candy / module / note 阴影不消失）
+    const dragNodeSel = '.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node';
+    const dragAt = css.lastIndexOf(dragNodeSel);
+    const candyAt = css.lastIndexOf('[data-theme="light"][data-node-skin="candy"] .graph-node:not');
+    if (dragAt < 0 || !css.includes(dragNodeSel + '.dragging') || !css.includes(dragNodeSel + '.graph-node-module')) {
+      throw new Error('CSS 缺高特异性交互期节点降级规则（需覆盖 dragging/module 变体）');
+    }
+    if (candyAt >= 0 && dragAt < candyAt) {
+      throw new Error('交互期降级规则排在皮肤规则之前，会被皮肤 box-shadow 覆盖');
+    }
+    // 节点过渡（含 .graph-edge/.graph-edge path）也须一并关闭，且不再推高 !important 额度
+    const transAt = css.indexOf(dragNodeSel + '.graph-attr-manual,\n.graph-canvas.graph-dragging .graph-edge');
+    if (transAt < 0) throw new Error('CSS 缺交互期节点/边过渡关闭块');
+    if (!/transition:\s*none/.test(css.slice(transAt, css.indexOf('}', transAt)))) {
+      throw new Error('交互期过渡关闭块不含 transition: none');
+    }
+    return true;
+  } finally {
+    vm.runInContext(
+      'if (__idgPrevHadCanvas) graphCanvas = __idgPrevCanvas; else { try { delete globalThis.graphCanvas; } catch (e) { graphCanvas = null; } }'
+      + ' graphView.interactDegradeActive = __idgPrevActive; graphView.interactDegradeTimer = __idgPrevTimer;'
+      + ' setTimeout = __idgPrevST; clearTimeout = __idgPrevCT;'
+      + ' try { delete globalThis.__idgTimers; delete globalThis.__idgSeq; delete globalThis.__idgSet; } catch (e) {}',
+      Object.assign(sandbox, {
+        __idgPrevHadCanvas: prevHadCanvas,
+        __idgPrevCanvas: prevCanvas,
+        __idgPrevActive: prevActive,
+        __idgPrevTimer: prevTimer,
+        __idgPrevST: prevSetTimeout,
+        __idgPrevCT: prevClearTimeout,
+      }));
+  }
+});
+
+check('交互期降级: pointercancel 走统一取消收尾——清手势状态/缓存/降级类，不做落点动作', () => {
+  const prevHadCanvas = vm.runInContext('typeof graphCanvas !== "undefined"', sandbox);
+  const prevCanvas = vm.runInContext('typeof graphCanvas !== "undefined" ? graphCanvas : null', sandbox);
+  const prevHadInner = vm.runInContext('typeof graphInner !== "undefined"', sandbox);
+  const prevInner = vm.runInContext('typeof graphInner !== "undefined" ? graphInner : null', sandbox);
+  const prevSetTimeout = vm.runInContext('setTimeout', sandbox);
+  const prevClearTimeout = vm.runInContext('clearTimeout', sandbox);
+  const prevState = vm.runInContext('JSON.stringify({ pointerId: graphView.pointerId, dragNodeId: graphView.dragNodeId, dragGroupId: graphView.dragGroupId, moved: graphView.moved, panning: graphView.panning, active: graphView.interactDegradeActive, timer: graphView.interactDegradeTimer, paused: graphView.symbolsPausedForDrag, cache: !!graphView.dragPerfCache, link: !!graphView.linkDrag })', sandbox);
+  try {
+    vm.runInContext([
+      'var __cpTimers = new Map(); var __cpSeq = 0;',
+      'setTimeout = function(fn, ms){ var id = ++__cpSeq; __cpTimers.set(id, { fn: fn, ms: ms }); return id; };',
+      'clearTimeout = function(id){ __cpTimers.delete(id); };',
+      'var __cpSet = new Set();',
+      'graphCanvas = { classList: { add: function(n){ __cpSet.add(n); }, remove: function(n){ __cpSet.delete(n); }, contains: function(n){ return __cpSet.has(n); } } };',
+      'graphInner = null;',
+      'graphView.pointerId = 11; graphView.dragNodeId = "n-cancel"; graphView.dragGroupId = null;',
+      'graphView.dragStartPositions = {}; graphView.moved = false; graphView.panning = false;',
+      'graphView.linkDrag = null; graphView.boxSelect = null; graphView.resizeNodeId = null; graphView.resizeGroupId = null;',
+      'graphView.dragPerfCache = { anchorCache: {}, colCache: null };',
+      'graphView.symbolsPausedForDrag = true; graphView.interactDegradeActive = false; graphView.interactDegradeTimer = 0;',
+      '_beginGraphInteractDegrade();',
+      '_cancelPointerDrag({ pointerId: 11 });',
+    ].join('\n'), sandbox);
+    const snap = JSON.parse(vm.runInContext('JSON.stringify({ pointerId: graphView.pointerId, dragNodeId: graphView.dragNodeId, cache: !!graphView.dragPerfCache, active: graphView.interactDegradeActive, paused: graphView.symbolsPausedForDrag, hasClass: __cpSet.has("graph-dragging"), hasIdleTimer: Array.from(__cpTimers.values()).some(function(t){ return t.ms === 150; }) })', sandbox));
+    if (snap.pointerId !== null || snap.dragNodeId !== null || snap.cache !== false || snap.active !== false || snap.paused !== false) {
+      throw new Error('pointercancel 后手势状态/降级缓存未清干净：' + JSON.stringify(snap));
+    }
+    if (!snap.hasClass || !snap.hasIdleTimer) {
+      throw new Error('取消后应保留 150ms 静默窗再摘类：' + JSON.stringify(snap));
+    }
+    vm.runInContext('Array.from(__cpTimers.values()).forEach(function(t){ t.fn(); });', sandbox);
+    if (vm.runInContext('__cpSet.has("graph-dragging")', sandbox)) {
+      throw new Error('取消静默窗到点后未摘除 graph-dragging');
+    }
+    return true;
+  } finally {
+    vm.runInContext(
+      'if (__cpHadCanvas) graphCanvas = __cpPrevCanvas; else { try { delete globalThis.graphCanvas; } catch (e) { graphCanvas = null; } }'
+      + ' if (__cpHadInner) graphInner = __cpPrevInner; else { try { delete globalThis.graphInner; } catch (e) { graphInner = null; } }'
+      + ' setTimeout = __cpPrevST; clearTimeout = __cpPrevCT;'
+      + ' var __cpPrevState = JSON.parse(__cpPrevStateJson);'
+      + ' graphView.pointerId = __cpPrevState.pointerId; graphView.dragNodeId = __cpPrevState.dragNodeId; graphView.dragGroupId = __cpPrevState.dragGroupId;'
+      + ' graphView.moved = __cpPrevState.moved; graphView.panning = __cpPrevState.panning; graphView.interactDegradeActive = __cpPrevState.active;'
+      + ' graphView.interactDegradeTimer = __cpPrevState.timer; graphView.symbolsPausedForDrag = __cpPrevState.paused; graphView.linkDrag = __cpPrevState.link ? graphView.linkDrag : null;'
+      + ' graphView.dragPerfCache = __cpPrevState.cache ? graphView.dragPerfCache : null;'
+      + ' try { delete globalThis.__cpTimers; delete globalThis.__cpSeq; delete globalThis.__cpSet; } catch (e) {}',
+      Object.assign(sandbox, {
+        __cpHadCanvas: prevHadCanvas,
+        __cpPrevCanvas: prevCanvas,
+        __cpHadInner: prevHadInner,
+        __cpPrevInner: prevInner,
+        __cpPrevST: prevSetTimeout,
+        __cpPrevCT: prevClearTimeout,
+        __cpPrevStateJson: prevState,
+      }));
+  }
+});
+
 await drain();
 }

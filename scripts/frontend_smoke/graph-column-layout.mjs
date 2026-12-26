@@ -1858,7 +1858,7 @@ check('接线·卡片长高: 尺寸真变的卡先落座、下面的卡被推走
     vm.runInContext('_realignGraphColumns({ force: true })', sandbox);
     // 假 DOM：只有 n 一张卡的矩形，量出来 700 高；真 _measureNodes 记「尺寸真变过」名单
     const fakeEl = { dataset: { nodeId: 'n' }, getBoundingClientRect: () => ({ width: 300, height: 700 }) };
-    sandbox.__gcFakeInner = { offsetWidth: 0, querySelectorAll: () => [fakeEl] };
+    sandbox.__gcFakeInner = { offsetWidth: 0, querySelectorAll: () => [fakeEl], querySelector: () => fakeEl };
     sandbox.__gcRealMeasure = realMeasure;
     vm.runInContext([
       'graphInner = __gcFakeInner;',
@@ -1988,6 +1988,73 @@ check('接线: 实体落座六处全接上（整理/拖拽三分支/改尺寸/�
   if (!render.includes('_noteGraphNodeResized(node.id)')) throw new Error('测量未记「尺寸真变过」名单');
   if (!render.includes('if (prevW > 0 && prevH > 0 &&')) throw new Error('首测不该算长高');
   return true;
+});
+
+check('拖拽热路径: 起拖端口缓存命中时 _refreshEdgeGeometry 零 gBCR 回流；列缓存免重算 _graphColumns', () => {
+  const prev = capture();
+  const prevEdgeLayer = vm.runInContext('graphEdgeLayer', sandbox);
+  const prevCache = vm.runInContext('_graphElCache()', sandbox);
+  const prevCss = vm.runInContext('typeof CSS !== "undefined" ? CSS : undefined', sandbox);
+  try {
+    vm.runInContext('if (typeof CSS === "undefined") globalThis.CSS = { escape: function(x){ return String(x); } };', sandbox);
+    const nodes = seed({
+      nodes: [
+        { id: 'a', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'b', x: 452, y: 100, w: 200, h: 60 },
+      ],
+      edges: [{ from: 'a', to: 'b', fromPort: 'out-0', toPort: 'in-0', type: 'primary' }],
+      layerOf: { a: 0, b: 1 },
+    });
+    vm.runInContext([
+      'var __dpReads = { inner: 0, portA: 0, portB: 0 };',
+      'var __dpPathD = "";',
+      'var __dpPortA = { isConnected: true, getBoundingClientRect: function(){ __dpReads.portA++; return { left: 240, top: -6, width: 12, height: 12 }; } };',
+      'var __dpPortB = { isConnected: true, getBoundingClientRect: function(){ __dpReads.portB++; return { left: 340, top: 94, width: 12, height: 12 }; } };',
+      'graphInner = {',
+      '  offsetWidth: 1000,',
+      '  getBoundingClientRect: function(){ __dpReads.inner++; return { left: 0, top: 0, width: 1000, height: 600 }; },',
+      '  querySelector: function(sel){',
+      '    if (sel.indexOf(\'data-node-id="a"\') >= 0 && sel.indexOf(\'out-0\') >= 0) return __dpPortA;',
+      '    if (sel.indexOf(\'data-node-id="b"\') >= 0 && sel.indexOf(\'in-0\') >= 0) return __dpPortB;',
+      '    return null;',
+      '  },',
+      '};',
+      'var __dpEdgeG = { isConnected: true, querySelector: function(s){ return s === "path:not(.graph-edge-hit)" ? { setAttribute: function(k, v){ if (k === "d") __dpPathD = v; } } : null; } };',
+      'graphEdgeLayer = { querySelector: function(){ return __dpEdgeG; } };',
+      '_graphElCache().ports.clear(); _graphElCache().edges.clear();',
+      'var __dpSnap = _captureDragAnchorCache(new Set(["a"]));',
+      '__dpReads.inner = 0; __dpReads.portA = 0; __dpReads.portB = 0;',
+      'graphView.nodeById.a.x = 240; graphView.nodeById.a.y = 50;',
+      'var __dpOk = _refreshEdgeGeometry(__dpSnap.edgeKeys, __dpSnap);',
+    ].join('\n'), sandbox);
+    const res = JSON.parse(vm.runInContext('JSON.stringify({ ok: __dpOk, reads: __dpReads, d: __dpPathD })', sandbox));
+    if (!res.ok) throw new Error('_refreshEdgeGeometry 未走快速路径');
+    if (res.reads.inner !== 0 || res.reads.portA !== 0 || res.reads.portB !== 0) {
+      throw new Error('拖拽帧仍触发了 getBoundingClientRect：' + JSON.stringify(res.reads));
+    }
+    if (!res.d.startsWith('M346.0 50.0') || !res.d.endsWith('346.0 100.0')) {
+      throw new Error('缓存锚点计算偏差：' + res.d);
+    }
+    // 验证 _graphColumnTargetForNode 使用 colsAll/colsOther 缓存时给出一致落点
+    const colsAll = vm.runInContext('_graphColumns()', sandbox);
+    const colsOther = vm.runInContext('_graphColumns({ excludeIds: new Set(["a"]) })', sandbox);
+    const tCached = JSON.parse(vm.runInContext(
+      'JSON.stringify(_graphColumnTargetForNode(graphView.nodeById.a, __dpColCache))',
+      Object.assign(sandbox, { __dpColCache: { colsAll, colsOther } })
+    ));
+    const tLive = JSON.parse(vm.runInContext(
+      'JSON.stringify(_graphColumnTargetForNode(graphView.nodeById.a))', sandbox
+    ));
+    if (tCached.layer !== tLive.layer || tCached.newCol !== tLive.newCol || tCached.dir !== tLive.dir) {
+      throw new Error('列缓存判定与实时判定不一致：' + JSON.stringify({ tCached, tLive }));
+    }
+    return true;
+  } finally {
+    vm.runInContext('graphEdgeLayer = __dpPrevEdgeLayer;', Object.assign(sandbox, { __dpPrevEdgeLayer: prevEdgeLayer }));
+    if (prevCss === undefined) vm.runInContext('delete globalThis.CSS;', sandbox); else vm.runInContext('globalThis.CSS = __dpPrevCss;', Object.assign(sandbox, { __dpPrevCss: prevCss }));
+    if (prevCache) { prevCache.ports.clear(); prevCache.edges.clear(); }
+    restore(prev);
+  }
 });
 
 await drain();

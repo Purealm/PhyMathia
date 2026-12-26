@@ -303,9 +303,11 @@ function _graphColumnTargetForNode(node, opts) {
   if (!node) return null;
   const options = opts || {};
   const excludeIds = options.excludeIds || new Set([node.id]);
-  const colsAll = _graphColumns(options);
+  const colsAll = Array.isArray(options.colsAll) ? options.colsAll : _graphColumns(options);
   if (!colsAll.length) return { layer: 0, newCol: false, dir: null, index: 0, node };
-  const colsOther = _graphColumns(Object.assign({}, options, { excludeIds }));
+  const colsOther = Array.isArray(options.colsOther)
+    ? options.colsOther
+    : _graphColumns(Object.assign({}, options, { excludeIds }));
   if (colsOther.length && colsOther.length < GRAPH_COL_MAX) {
     const first = colsOther[0];
     const last = colsOther[colsOther.length - 1];
@@ -415,6 +417,7 @@ function _graphColumnHintEl(className, create) {
 
 // 拖动高亮：落进列框＝该列淡入；落在缝里＝竖线标出插入位置；两端外侧＝幽灵列框。
 function _highlightGraphColumnTarget(target) {
+  const colCache = arguments.length > 1 ? arguments[1] : (typeof graphView !== "undefined" && graphView && graphView.dragPerfCache ? graphView.dragPerfCache.colCache : null);
   if (!graphInner || typeof graphInner.querySelector !== 'function') return;
   const wrap = graphInner.querySelector('.graph-layers');
   if (!wrap || typeof wrap.querySelectorAll !== 'function') return;
@@ -429,10 +432,11 @@ function _highlightGraphColumnTarget(target) {
   if (insert) {
     if (!insertOn) insert.style.display = 'none';
     else {
-      const cols = _graphColumns();
+      const cols = (colCache && Array.isArray(colCache.colsAll)) ? colCache.colsAll : _graphColumns();
       const leftCol = cols[target.index - 1];
       const rightCol = cols[target.index];
       if (leftCol && rightCol) {
+        // 纵向范围不缓存：拖出原上下界时提示框要跟着长（纯模型求和，成本可忽略）
         const range = _graphBandRange();
         insert.style.display = 'block';
         insert.style.left = (leftCol.left + leftCol.width + GRAPH_COL_GAP / 2) + 'px';
@@ -444,7 +448,7 @@ function _highlightGraphColumnTarget(target) {
   if (ghost) {
     if (!ghostOn) ghost.style.display = 'none';
     else {
-      const cols = _graphColumns();
+      const cols = (colCache && Array.isArray(colCache.colsAll)) ? colCache.colsAll : _graphColumns();
       const range = _graphBandRange();
       const w = (target.node ? _layoutNodeSize(target.node).w : 240) + GRAPH_COL_PAD * 2;
       let left;

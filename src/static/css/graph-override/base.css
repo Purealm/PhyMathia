@@ -71,7 +71,7 @@
    这是画布卡顿的另一主源；整层单滤镜在视觉上几乎等效。 */
 .graph-edge-layer {
   overflow: visible !important;
-  filter: drop-shadow(0 0 6px var(--graph-edge-glow)) !important;
+  filter: drop-shadow(0 0 6px var(--graph-edge-glow));
 }
 
 .graph-edge {
@@ -106,7 +106,9 @@
   -webkit-user-select: none !important;
   -webkit-touch-callout: none !important;
   overflow: visible !important;
-  transition: box-shadow 0.15s ease, border-color 0.15s ease !important;
+  /* 隔离单卡内容变化（流式输出/hover/改尺寸）的样式与布局波及范围；不加 paint 以免裁掉外伸端口与阴影 */
+  contain: layout style;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
   z-index: 2 !important;
 }
 

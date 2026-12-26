@@ -651,6 +651,16 @@ function _startNodeDrag(event, nodeEl) {
     const el = graphInner?.querySelector('[data-node-id="' + id + '"]');
     el?.classList.add('dragging');
   });
+  // 端口锚点快照延迟到首次超过 3px 拖动阈值再抓（_applyPointerDrag）：点选卡片不付全量 gBCR；
+  // 列缓存仍在此刻抓（纯模型计算，不读布局）。拖拽中尺寸/端口/边表变化会让 dragPerfCache 作废。
+  let colCache = null;
+  if (moveIds.size === 1 && typeof _graphColumns === 'function') {
+    colCache = {
+      colsAll: _graphColumns(),
+      colsOther: _graphColumns({ excludeIds: moveIds }),
+    };
+  }
+  graphView.dragPerfCache = { anchorCache: null, captureTried: false, colCache: colCache };
   graphView.pointerId = event.pointerId;
   graphView.startX = event.clientX;
   graphView.startY = event.clientY;
@@ -675,6 +685,7 @@ function _startGroupDrag(event, groupEl) {
   graphView.startX = event.clientX;
   graphView.startY = event.clientY;
   graphView.moved = false;
+  graphView.dragPerfCache = { anchorCache: null, captureTried: false, colCache: null };
   graphInner?.querySelectorAll('.graph-group').forEach(el => el.classList.remove('dragging'));
   groupEl.classList.add('dragging');
 }
@@ -731,6 +742,42 @@ function _clearGraphTextSelection() {
   }
 }
 
+// 拖拽/平移交互期降级静默窗：松手后延迟摘除 .graph-dragging，
+// 避免连续拖拽/平移在起止瞬间反复拆装全图阴影与边层 drop-shadow 导致松手顿一下。
+const GRAPH_INTERACT_DEGRADE_IDLE_MS = 150;
+
+function _beginGraphInteractDegrade() {
+  if (graphView.interactDegradeTimer) {
+    clearTimeout(graphView.interactDegradeTimer);
+    graphView.interactDegradeTimer = 0;
+  }
+  graphView.interactDegradeActive = true;
+  if (typeof graphCanvas !== 'undefined' && graphCanvas && graphCanvas.classList) {
+    graphCanvas.classList.add('graph-dragging');
+  }
+}
+
+function _endGraphInteractDegrade() {
+  const wasActive = !!graphView.interactDegradeActive;
+  graphView.interactDegradeActive = false;
+  if (graphView.interactDegradeTimer) {
+    clearTimeout(graphView.interactDegradeTimer);
+    graphView.interactDegradeTimer = 0;
+  }
+  const hasClass = typeof graphCanvas !== 'undefined' && graphCanvas && graphCanvas.classList
+    && typeof graphCanvas.classList.contains === 'function'
+    && graphCanvas.classList.contains('graph-dragging');
+  // 即使 Active 标志已被别的收尾清掉，只要类还挂着也安排摘除，避免残留降级态。
+  if (!wasActive && !hasClass) return;
+  graphView.interactDegradeTimer = setTimeout(() => {
+    graphView.interactDegradeTimer = 0;
+    if (graphView.interactDegradeActive) return;
+    if (typeof graphCanvas !== 'undefined' && graphCanvas && graphCanvas.classList) {
+      graphCanvas.classList.remove('graph-dragging');
+    }
+  }, GRAPH_INTERACT_DEGRADE_IDLE_MS);
+}
+
 function _handlePointerMove(event) {
   if (graphView.pointerId !== event.pointerId) return;
   // Alt＝临时脱离吸附（Figma 手感）：每帧记一次，rAF 里读；松手保留自由坐标
@@ -762,6 +809,19 @@ function _applyPointerDrag(clientX, clientY) {
   if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
     graphView.moved = true;
     _clearGraphTextSelection();
+    // 首次确认是拖动而非点选：此刻节点还没被本帧改坐标，正好按起点抓端口锚点快照
+    const perf = graphView.dragPerfCache;
+    if (perf && !perf.anchorCache && !perf.captureTried && (graphView.dragNodeId || graphView.dragGroupId)) {
+      perf.captureTried = true;
+      const moveIds = new Set(graphView.dragNodeId
+        ? Object.keys(graphView.dragStartPositions || {})
+        : Object.keys(graphView.dragGroupNodeStartPositions || {}));
+      if (typeof _captureDragAnchorCache === 'function') perf.anchorCache = _captureDragAnchorCache(moveIds);
+    }
+    if (!graphView.interactDegradeActive && (graphView.dragNodeId || graphView.dragGroupId
+      || graphView.resizeNodeId || graphView.resizeGroupId || graphView.panning)) {
+      _beginGraphInteractDegrade();
+    }
   }
   const state = _graphState();
   if (graphView.linkDrag) {
@@ -855,7 +915,9 @@ function _applyPointerDrag(clientX, clientY) {
         }
       }
       _updateNodeTransforms(ids);
-      if (!_refreshEdgeGeometry(_edgesTouchingNodeIds(ids))) _redrawEdges();
+      const perf = graphView.dragPerfCache;
+      const gEdgeKeys = perf && perf.anchorCache ? perf.anchorCache.edgeKeys : _edgesTouchingNodeIds(ids);
+      if (!_refreshEdgeGeometry(gEdgeKeys, perf && perf.anchorCache)) _redrawEdges();
     }
     return;
   }
@@ -873,17 +935,22 @@ function _applyPointerDrag(clientX, clientY) {
         n.y = start.y + offsetY;
       }
     }
+    const perf = graphView.dragPerfCache;
+    const colCache = perf ? perf.colCache : null;
     let target = null;
     if (ids.length === 1 && !graphView.altFree) {
       const dragged = _findGraphNode(ids[0]);
-      if (dragged && typeof _graphColumnTargetForNode === 'function') target = _graphColumnTargetForNode(dragged);
+      if (dragged && typeof _graphColumnTargetForNode === 'function') {
+        target = _graphColumnTargetForNode(dragged, colCache || undefined);
+      }
     }
     graphView.dragColumnTarget = target;
     graphView.dragTargetLayer = target && !target.newCol ? target.layer : null;
     if (typeof _highlightGraphColumnTarget === 'function') _highlightGraphColumnTarget(target);
     else if (typeof _highlightGraphLayer === 'function') _highlightGraphLayer(graphView.dragTargetLayer);
     _updateNodeTransforms(ids);
-    if (!_refreshEdgeGeometry(_edgesTouchingNodeIds(ids))) _redrawEdges();
+    const nEdgeKeys = perf && perf.anchorCache ? perf.anchorCache.edgeKeys : _edgesTouchingNodeIds(ids);
+    if (!_refreshEdgeGeometry(nEdgeKeys, perf && perf.anchorCache)) _redrawEdges();
   } else if (graphView.panning) {
     // 平移不再每帧把整个图状态序列化写 localStorage——pointerup 统一保存
     state.pan.x = graphView.panStartX + dx;
@@ -894,13 +961,16 @@ function _applyPointerDrag(clientX, clientY) {
 
 function _endPointerDrag(event) {
   if (graphView.pointerId !== event.pointerId) return;
+  const cancelled = !!event.cancelled;
   // 冲刷还没画出去的那一帧：松手前最后一次 move 必须先落到节点坐标上，
-  // 否则落点判定（拖入分组/连线放置）用的是滞后一帧的位置
+  // 否则落点判定（拖入分组/连线放置）用的是滞后一帧的位置；取消手势则丢弃未落帧
   if (graphView.paintRaf) {
     cancelAnimationFrame(graphView.paintRaf);
     graphView.paintRaf = 0;
   }
-  if (graphView.paintPending) {
+  if (cancelled) {
+    graphView.paintPending = false;
+  } else if (graphView.paintPending) {
     graphView.paintPending = false;
     _applyPointerDrag(graphView.lastPointerX, graphView.lastPointerY);
   }
@@ -908,6 +978,8 @@ function _endPointerDrag(event) {
     graphView.symbolsPausedForDrag = false;
     if (typeof window.setFloatingSymbolsPaused === 'function') window.setFloatingSymbolsPaused(false);
   }
+  _endGraphInteractDegrade();
+  graphView.dragPerfCache = null;
   if (graphView.moved) graphView.suppressClick = true;
   setTimeout(() => { graphView.suppressClick = false; }, 0);
   if (graphView.linkDrag) {
@@ -915,39 +987,41 @@ function _endPointerDrag(event) {
     const dropPort = event.target && typeof event.target.closest === 'function'
       ? event.target.closest('.graph-port')
       : null;
-    if (drag.mode === 'output' && dropPort && dropPort.classList.contains('graph-input-port')) {
-      const targetNodeId = dropPort.closest('.graph-node')?.dataset.nodeId;
-      _connectPorts(drag.nodeId, drag.portId, targetNodeId, dropPort.dataset.portId);
-    } else if (drag.mode === 'input' && dropPort && dropPort.classList.contains('graph-output-port')) {
-      const sourceNodeId = dropPort.closest('.graph-node')?.dataset.nodeId;
-      _finishInputLinkDrag(sourceNodeId, dropPort.dataset.portId, drag);
-    } else if (drag.mode === 'input' && graphView.moved) {
-      // 拖输入口的线落到节点身上（非具体输出口）：吸附该节点第一个输出口；没有输出口
-      // 或落回自己，维持原「拖走即断开」语义。不自动长输出口——出口有身份语义
-      // （追问/配方出口各自拖出不同的东西），匿名长出来没有明确指向。
-      const hoverEl = _linkDragNodeEl(event);
-      const outPort = hoverEl && hoverEl.dataset.nodeId !== drag.nodeId
-        ? hoverEl.querySelector('.graph-output-port')
-        : null;
-      if (outPort) {
-        _finishInputLinkDrag(hoverEl.dataset.nodeId, outPort.dataset.portId, drag);
-      } else {
-        _disconnectInputPort(drag.nodeId, drag.portId);
-      }
-    } else if (drag.mode === 'output' && graphView.moved) {
-      // 拖输出口的线落到节点身上（非具体输入口）：目标能加输入口就吸附到下一个空口
-      // （口满了自动长一个，与瞄准具体口同一条路径）；落在不能加口的节点（草稿卡）上
-      // 是无操作。只有落到纯空白处才走「拖空建点/开面板」分支。
-      const hoverEl = _linkDragNodeEl(event);
-      if (hoverEl) {
-        const targetId = hoverEl.dataset.nodeId;
-        const target = targetId && targetId !== drag.nodeId ? _findGraphNode(targetId) : null;
-        if (target && typeof _nodeCanAddInputPorts === 'function' && _nodeCanAddInputPorts(target)) {
-          _connectPorts(drag.nodeId, drag.portId, targetId, '');
+    if (!cancelled) {
+      if (drag.mode === 'output' && dropPort && dropPort.classList.contains('graph-input-port')) {
+        const targetNodeId = dropPort.closest('.graph-node')?.dataset.nodeId;
+        _connectPorts(drag.nodeId, drag.portId, targetNodeId, dropPort.dataset.portId);
+      } else if (drag.mode === 'input' && dropPort && dropPort.classList.contains('graph-output-port')) {
+        const sourceNodeId = dropPort.closest('.graph-node')?.dataset.nodeId;
+        _finishInputLinkDrag(sourceNodeId, dropPort.dataset.portId, drag);
+      } else if (drag.mode === 'input' && graphView.moved) {
+        // 拖输入口的线落到节点身上（非具体输出口）：吸附该节点第一个输出口；没有输出口
+        // 或落回自己，维持原「拖走即断开」语义。不自动长输出口——出口有身份语义
+        // （追问/配方出口各自拖出不同的东西），匿名长出来没有明确指向。
+        const hoverEl = _linkDragNodeEl(event);
+        const outPort = hoverEl && hoverEl.dataset.nodeId !== drag.nodeId
+          ? hoverEl.querySelector('.graph-output-port')
+          : null;
+        if (outPort) {
+          _finishInputLinkDrag(hoverEl.dataset.nodeId, outPort.dataset.portId, drag);
+        } else {
+          _disconnectInputPort(drag.nodeId, drag.portId);
         }
-      } else {
-        const point = _clientToGraphLocal(event.clientX, event.clientY);
-        _createBranchNodeFromOutput(drag.nodeId, drag.portId, drag.portMeta, point.x, point.y);
+      } else if (drag.mode === 'output' && graphView.moved) {
+        // 拖输出口的线落到节点身上（非具体输入口）：目标能加输入口就吸附到下一个空口
+        // （口满了自动长一个，与瞄准具体口同一条路径）；落在不能加口的节点（草稿卡）上
+        // 是无操作。只有落到纯空白处才走「拖空建点/开面板」分支。
+        const hoverEl = _linkDragNodeEl(event);
+        if (hoverEl) {
+          const targetId = hoverEl.dataset.nodeId;
+          const target = targetId && targetId !== drag.nodeId ? _findGraphNode(targetId) : null;
+          if (target && typeof _nodeCanAddInputPorts === 'function' && _nodeCanAddInputPorts(target)) {
+            _connectPorts(drag.nodeId, drag.portId, targetId, '');
+          }
+        } else {
+          const point = _clientToGraphLocal(event.clientX, event.clientY);
+          _createBranchNodeFromOutput(drag.nodeId, drag.portId, drag.portMeta, point.x, point.y);
+        }
       }
     }
     _clearLinkDragHover();
@@ -1083,7 +1157,9 @@ function _endPointerDrag(event) {
   }
   if (graphView.boxSelect) {
     const rect = _getSelectionRect();
-    if (rect && graphView.moved) {
+    if (cancelled) {
+      // 手势被系统取消：不提交框选结果
+    } else if (rect && graphView.moved) {
       _setGraphSelection(_nodesInSelectionRect(rect), !!graphView.boxSelect.additive);
     } else if (!graphView.moved) {
       _clearGraphSelection();
@@ -1196,22 +1272,24 @@ function _endPointerDrag(event) {
       if (typeof _scheduleGraphLayerBands === 'function') _scheduleGraphLayerBands();
     }
     let droppedIntoGroup = false;
-    const dropGroupEl = event.target && typeof event.target.closest === 'function'
-      ? event.target.closest('.graph-group')
-      : null;
-    if (dropGroupEl && !event.target.closest('.graph-group input, .graph-group button')) {
-      droppedIntoGroup = _addNodeIdsToGroup(dropGroupEl.dataset.groupId, Object.keys(graphView.dragStartPositions || {}));
-    }
-    if (!droppedIntoGroup) {
-      // 组框画在节点 DOM 之下，落在组框内的节点身上时 event.target 是那颗节点而不是组框，
-      // 上面那条 closest('.graph-group') 抓不到。按落点节点是否完整落进组框矩形补一次
-      // 显式加入——只认拖拽松手这一下，不按包含关系自动改成员（见 _syncGroupMembersByContainment）。
-      const draggedIds = Object.keys(graphView.dragStartPositions || {});
-      const hitGroup = (graphView.groups || []).find(group => draggedIds.some(id => {
-        const node = _findGraphNode(id);
-        return !!node && _isNodeFullyInsideGroup(node, group);
-      }));
-      if (hitGroup) droppedIntoGroup = _addNodeIdsToGroup(hitGroup.id, draggedIds);
+    if (!cancelled) {
+      const dropGroupEl = event.target && typeof event.target.closest === 'function'
+        ? event.target.closest('.graph-group')
+        : null;
+      if (dropGroupEl && !event.target.closest('.graph-group input, .graph-group button')) {
+        droppedIntoGroup = _addNodeIdsToGroup(dropGroupEl.dataset.groupId, Object.keys(graphView.dragStartPositions || {}));
+      }
+      if (!droppedIntoGroup) {
+        // 组框画在节点 DOM 之下，落在组框内的节点身上时 event.target 是那颗节点而不是组框，
+        // 上面那条 closest('.graph-group') 抓不到。按落点节点是否完整落进组框矩形补一次
+        // 显式加入——只认拖拽松手这一下，不按包含关系自动改成员（见 _syncGroupMembersByContainment）。
+        const draggedIds = Object.keys(graphView.dragStartPositions || {});
+        const hitGroup = (graphView.groups || []).find(group => draggedIds.some(id => {
+          const node = _findGraphNode(id);
+          return !!node && _isNodeFullyInsideGroup(node, group);
+        }));
+        if (hitGroup) droppedIntoGroup = _addNodeIdsToGroup(hitGroup.id, draggedIds);
+      }
     }
     graphInner?.querySelectorAll('.graph-node.dragging').forEach(el => el.classList.remove('dragging'));
     if (typeof _highlightGraphColumnTarget === 'function') _highlightGraphColumnTarget(null);
@@ -1239,6 +1317,29 @@ function _endPointerDrag(event) {
   graphView.pointerId = null;
   graphView.moved = false;
   graphCanvas?.classList.remove('panning');
+}
+
+// pointercancel＝系统手势/浏览器接管手势，pointerup 不会再来：走统一收尾但不做落点动作
+// （不连/断线、不落组、不建分支卡），并把降级态与拖拽缓存一并清干净。
+function _cancelPointerDrag(event) {
+  if (graphView.pointerId != null) {
+    if (event && event.pointerId != null && graphView.pointerId !== event.pointerId) return;
+    _endPointerDrag({
+      pointerId: graphView.pointerId,
+      target: null,
+      clientX: graphView.lastPointerX,
+      clientY: graphView.lastPointerY,
+      cancelled: true,
+    });
+    return;
+  }
+  // pointerId 已被其他处理器（如 viewer 触控捕获）清掉：至少摘掉可能残留的降级态与缓存
+  _endGraphInteractDegrade();
+  graphView.dragPerfCache = null;
+  if (graphView.symbolsPausedForDrag) {
+    graphView.symbolsPausedForDrag = false;
+    if (typeof window.setFloatingSymbolsPaused === 'function') window.setFloatingSymbolsPaused(false);
+  }
 }
 
 // ===== T362：删除范围真值（确认文案与计数按「真正会消失的节点」报）=====

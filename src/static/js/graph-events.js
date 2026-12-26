@@ -332,8 +332,13 @@ function _initGraphCanvasEvents() {
   });
   graphCanvas.addEventListener('pointermove', _handlePointerMove);
   window.addEventListener('pointerup', _endPointerDrag);
-  // 拖拽被系统手势/浏览器接管时 pointerup 不来：至少把装饰粒子的暂停标志恢复掉
-  window.addEventListener('pointercancel', () => {
+  // 拖拽被系统手势/浏览器接管时 pointerup 不来：走统一取消收尾（还原装饰粒子暂停、
+  // 摘 .graph-dragging、清 dragPerfCache 与各手势状态），避免画布停在降级态
+  window.addEventListener('pointercancel', event => {
+    if (typeof _cancelPointerDrag === 'function') {
+      _cancelPointerDrag(event);
+      return;
+    }
     if (graphView.symbolsPausedForDrag) {
       graphView.symbolsPausedForDrag = false;
       if (typeof window.setFloatingSymbolsPaused === 'function') window.setFloatingSymbolsPaused(false);

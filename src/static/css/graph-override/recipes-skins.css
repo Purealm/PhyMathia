@@ -1647,3 +1647,53 @@ html[data-panel-skin="blueprint"] .graph-harness-apply-actions button:first-chil
   color: var(--white);
   box-shadow: 0 3px 12px color-mix(in srgb, #c9963f 26%, transparent);
 }
+
+/* ============================================================
+   性能修复：拖拽/平移交互期自动降级（2026-12-26）
+   ------------------------------------------------------------
+   节点拖、组拖、改尺寸与画布平移期间（JS 在 graphCanvas 挂 .graph-dragging，松手后
+   经 150ms 静默窗摘除），临时关闭边层整层 drop-shadow 与节点大阴影/磨砂/过渡：
+   拖节点每帧改 <path d> 不再触发全图 SVG 高斯模糊重光栅，20~59 卡平移也不再每帧
+   硬算大阴影与磨砂。
+   必须放在本文件末尾（全部皮肤规则之后）：浅色 candy 糖霜规则
+   [data-theme][data-node-skin] .graph-node.graph-node-module:not(:hover):not(.selected)
+   特异性为 (0,6,0)，各皮肤 module/note 的 hover/selected 为 (0,4,0)，
+   故这里叠高到 (0,7,0)（.graph-node 重复 5 次）并覆盖模块/批注/人工卡等变体，
+   避免只靠 !important 在比特异性时反被后加载的皮肤规则压回去。
+   ============================================================ */
+/* 边层滤镜与过渡在 base.css 里不再用 !important，靠后加载＋高特异性直接压过；
+   节点 backdrop/阴影是皮肤块里的 !important，必须同为 !important 且比特异性（(0,7,0) 起）。
+   申请 !important 额度只留节点磨砂/阴影三项（-webkit/标准/阴影），不推高棘轮。 */
+.graph-canvas.graph-dragging .graph-edge-layer {
+  filter: none;
+}
+
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.dragging,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.selected,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node:hover,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module:hover,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module.selected,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-note,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-human-note,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-attr-manual {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.dragging,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.selected,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node:hover,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module:hover,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-module.selected,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-note,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-node-human-note,
+.graph-canvas.graph-dragging .graph-node.graph-node.graph-node.graph-node.graph-node.graph-attr-manual,
+.graph-canvas.graph-dragging .graph-edge,
+.graph-canvas.graph-dragging .graph-edge path {
+  transition: none;
+}
