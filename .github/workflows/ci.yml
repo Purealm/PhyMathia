@@ -132,7 +132,7 @@ jobs:
         run: python -m pytest tests/ -q
 
       - name: InnerHTML safety ratchet
-        run: node scripts/gates/check_innerhtml.mjs --max 58
+        run: node scripts/gates/check_innerhtml.mjs --max 31 --max-high 0 --max-var 119
 
   frontend-smoke:
     name: Frontend Smoke

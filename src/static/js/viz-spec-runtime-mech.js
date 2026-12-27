@@ -77,7 +77,7 @@ function _vizSpecMechanismRuntime() {
   var reduceMotion = false;
   try { reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
 
-  function esc(v) {
+  function escapeHtml(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -261,8 +261,8 @@ function _vizSpecMechanismRuntime() {
   }
   function readoutHtml(key, label, unit, value, cls, primary) {
     return '<div class="vz-readout' + (cls || '') + (primary ? ' is-primary' : '') + '">' +
-      '<span>' + esc(label) + '</span><b data-ro="' + key + '">' + fmtAny(value, 3) +
-      '</b><em>' + esc(unit || '') + '</em></div>';
+      '<span>' + escapeHtml(label) + '</span><b data-ro="' + key + '">' + fmtAny(value, 3) +
+      '</b><em>' + escapeHtml(unit || '') + '</em></div>';
   }
   function roSem(label) {
     var s = String(label || '');
@@ -292,8 +292,8 @@ function _vizSpecMechanismRuntime() {
     // @ts-ignore -- iframe 注入
     (SPEC.readouts || []).forEach(function (r, i) {
       html += '<div class="vz-readout' + roSem(r.label) + '"><span data-vz-field="readouts.' + i + '.label">' +
-        esc(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
-        '">—</b><em>' + esc(r.unit || '') + '</em></div>';
+        escapeHtml(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
+        '">—</b><em>' + escapeHtml(r.unit || '') + '</em></div>';
     });
     readouts.innerHTML = html;
     roSynced = false;
@@ -362,9 +362,9 @@ function _vizSpecMechanismRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
-        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
-        ' <code>' + esc(p.id) + '</code>';
+      head.innerHTML = '<b data-vz-field="parameters.' + escapeHtml(p.id) + '.label">' + escapeHtml(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + escapeHtml(p.unit) + ')</em>' : '') +
+        ' <code>' + escapeHtml(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
       var input = document.createElement('input');
@@ -757,9 +757,9 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, 'i = ' + fmt(g.ratio, 2) + ' · α = ' + fmt(g.alpha * 180 / Math.PI, 0) + '°', sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>主动轮</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>从动轮</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(sum) + '"></i>啮合线 / 力流</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent) + '"></i>主动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent2) + '"></i>从动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(sum) + '"></i>啮合线 / 力流</span>';
     }
   }
 
@@ -916,9 +916,9 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, 'λ = r/l = ' + fmt(sInfo.ratio, 2), sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>曲柄</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>连杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(green) + '"></i>滑块</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent) + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent2) + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(green) + '"></i>滑块</span>';
     }
   }
 
@@ -1101,10 +1101,10 @@ function _vizSpecMechanismRuntime() {
     drawHudPill(w - 12, 10, f.type, sum);
     drawScaleBar(w, h);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(accent) + '"></i>曲柄</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(accent2) + '"></i>连杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(green) + '"></i>摇杆</span>' +
-        '<span class="vz-legend-item"><i style="background:' + esc(sum) + '"></i>连杆中点轨迹</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent) + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(accent2) + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(green) + '"></i>摇杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + escapeHtml(sum) + '"></i>连杆中点轨迹</span>';
     }
   }
 

@@ -72,7 +72,7 @@ function _quizLoopPanelHtml() {
       if (item) {
         // 徽标文案为静态词＋数字（无用户输入面），不走 _quizEscape——沙箱 DOM 代理下转义会失真
         const text = item.status === 'done' ? '✓ 已出 ' + item.questions + ' 题' : (badgeLabels[item.status] || '');
-        if (text) metaHtml = `<span class="quiz-loop-meta is-${item.status}">${text}</span>`;
+        if (text) metaHtml = `<span class="quiz-loop-meta is-${badgeLabels[item.status] ? item.status : 'wait'}">${escapeHtml(text)}</span>`;
       }
     }
     if (!metaHtml) {
@@ -94,7 +94,7 @@ function _quizLoopPanelHtml() {
     }
     return `<label class="quiz-loop-row">
       <input type="checkbox" data-session="${attrId(id)}" ${quizSelectedSessions.has(id) ? 'checked' : ''} onchange="toggleQuizLoopSession('${attrId(id)}')">
-      <span class="quiz-loop-title" title="${_quizEscape(session.title || id)}">${_quizEscape(session.title || id)}</span>
+      <span class="quiz-loop-title" title="${escapeHtml(session.title || id)}">${escapeHtml(session.title || id)}</span>
       ${metaHtml}
     </label>`;
   }).join('');
@@ -175,7 +175,7 @@ function _renderQuizIntro() {
       <div class="quiz-empty">
         <div class="quiz-empty-icon">${UI_ICON_SVG.book}</div>
         <div class="quiz-empty-title">还没有足够的知识条目</div>
-        ${quizState && quizState.aiNotice ? `<div class="quiz-ai-status">${_quizEscape(quizState.aiNotice)}</div>` : ''}
+        ${quizState && quizState.aiNotice ? `<div class="quiz-ai-status">${escapeHtml(quizState.aiNotice)}</div>` : ''}
         <div class="quiz-empty-actions">
           <button class="quiz-btn-primary" onclick="closeQuiz();toggleKnowledgePanel()">打开知识总览</button>
           ${quizSourcePreference === 'ai' ? '<button class="quiz-btn-secondary" onclick="changeQuizSourcePreference(\'local\')">切换到本地题</button>' : ''}
@@ -187,10 +187,11 @@ function _renderQuizIntro() {
   }
   // 全局检测生成中不落纯进度分支：主界面带内联进度＋选择面板，可中途改选画布（提交即废弃在跑轮）
   if (!hasQuestions && quizState && quizState.aiPending && quizMode !== 'global') {
+    const aiPct = Math.max(0, Math.min(100, Number(quizState.aiProgress) || 5));
     body.innerHTML = `
       <div class="quiz-ai-status">
-        <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${quizState.aiProgress || 5}%"></div></div>
-        <span>${_quizEscape(quizAiStatusText || 'AI 正在生成检测题…')}</span>
+        <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${aiPct}%"></div></div>
+        <span>${escapeHtml(quizAiStatusText || 'AI 正在生成检测题…')}</span>
         <button class="quiz-btn-secondary" onclick="useLocalQuiz()">立即用本地题</button>
       </div>`;
     return;
@@ -231,22 +232,23 @@ function _renderQuizIntro() {
       ${bankCount ? `<button class="quiz-btn-secondary" onclick="openQuizBank()">AI题库(${bankCount})</button>` : ''}
       <button class="quiz-btn-secondary" onclick="clearQuizRecords()">清空记录</button>
     </div>`;
+  const aiPct = Math.max(0, Math.min(100, Number(quizState && quizState.aiProgress) || 5));
   body.innerHTML = `
     <div class="quiz-stats">
-      <div class="quiz-stat"><span class="quiz-stat-num">${stats.total}</span><span class="quiz-stat-label">已测</span></div>
-      <div class="quiz-stat"><span class="quiz-stat-num">${stats.rate}%</span><span class="quiz-stat-label">正确率</span></div>
-      <div class="quiz-stat"><span class="quiz-stat-num">${stats.reviewCount}</span><span class="quiz-stat-label">待复习</span></div>
-      <div class="quiz-stat"><span class="quiz-stat-num">${stats.openCount}</span><span class="quiz-stat-label">深度问答</span></div>
+      <div class="quiz-stat"><span class="quiz-stat-num">${Number(stats.total) || 0}</span><span class="quiz-stat-label">已测</span></div>
+      <div class="quiz-stat"><span class="quiz-stat-num">${Number(stats.rate) || 0}%</span><span class="quiz-stat-label">正确率</span></div>
+      <div class="quiz-stat"><span class="quiz-stat-num">${Number(stats.reviewCount) || 0}</span><span class="quiz-stat-label">待复习</span></div>
+      <div class="quiz-stat"><span class="quiz-stat-num">${Number(stats.openCount) || 0}</span><span class="quiz-stat-label">深度问答</span></div>
     </div>
-    <div class="quiz-model-note">当前入口：${_quizEscape(entryLabel)}</div>
-    <div class="quiz-model-note">当前出题/评分模型：${_quizEscape(quizModelLabel)}</div>
-    <div class="quiz-model-note">当前题目类型：${_quizEscape(sourceModeLabel)}</div>
+    <div class="quiz-model-note">当前入口：${escapeHtml(entryLabel)}</div>
+    <div class="quiz-model-note">当前出题/评分模型：${escapeHtml(quizModelLabel)}</div>
+    <div class="quiz-model-note">当前题目类型：${escapeHtml(sourceModeLabel)}</div>
     ${quizState && quizState.aiPending ? `<div class="quiz-ai-status">
-      <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${quizState.aiProgress || 5}%"></div></div>
-      <span>${_quizEscape(quizAiStatusText || 'AI 正在生成检测题…')}</span>
+      <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${aiPct}%"></div></div>
+      <span>${escapeHtml(quizAiStatusText || 'AI 正在生成检测题…')}</span>
       <button class="quiz-btn-secondary" onclick="useLocalQuiz()">立即用本地题</button>
     </div>` : ''}
-    ${quizState && quizState.aiNotice ? `<div class="quiz-ai-status">${_quizEscape(quizState.aiNotice)}</div>` : ''}
+    ${quizState && quizState.aiNotice ? `<div class="quiz-ai-status">${escapeHtml(quizState.aiNotice)}</div>` : ''}
     <div class="quiz-setting-row">
       <span>题源</span>
       <select id="quizSourceSelect" onchange="changeQuizSourcePreference(this.value)">
@@ -273,7 +275,7 @@ function _renderQuizQuestion() {
     <span class="quiz-tag">${difficultyLabels[question.difficulty] || '中'}</span>
     <span class="quiz-tag">${question.sourceType === 'formula' ? '公式' : '知识点'}</span>
     <span class="quiz-tag">${sourceModeLabel}</span>
-    <span class="quiz-tag">${_quizEscape(question.title || '检测题')}</span>
+    <span class="quiz-tag">${escapeHtml(question.title || '检测题')}</span>
   </div>`;
   const optionsHtml = question.options.map((option, index) => {
     let className = 'quiz-option';
@@ -284,8 +286,10 @@ function _renderQuizQuestion() {
       disabled = ' disabled';
     }
     const content = option.html || _quizInlineRichText(_quizHumanizeQuestionText(option.text, question));
-    return `<button class="${className}" onclick="chooseQuizOption('${option.key}')"${disabled}>
-      <span class="quiz-option-key">${option.key}</span>
+    const safeKey = escapeHtml(option.key || '');
+    const safeKeyArg = encodeURIComponent(option.key || '').replace(/'/g, '%27');
+    return `<button class="${className}" onclick="chooseQuizOption(decodeURIComponent('${safeKeyArg}'))"${disabled}>
+      <span class="quiz-option-key">${safeKey}</span>
       <span class="quiz-option-body">${content}</span>
     </button>`;
   }).join('');
@@ -302,23 +306,25 @@ function _renderQuizQuestion() {
       ? `<div class="quiz-explain">
           <div class="quiz-explain-head">Phymathia 解析</div>
           <div class="quiz-explain-content">${_renderQuizRichText(quizState.explainText)}</div>
-          ${quizState.explainError ? `<div class="quiz-explain-error">${_quizEscape(quizState.explainError)}</div>` : ''}
+          ${quizState.explainError ? `<div class="quiz-explain-error">${escapeHtml(quizState.explainError)}</div>` : ''}
         </div>`
       : '';
+  const safeProgress = Math.max(0, Math.min(100, Number(progress) || 0));
+  const safeJumpId = encodeURIComponent(question.id || '').replace(/'/g, '%27');
   body.innerHTML = `
     <div class="quiz-progress-top">
-      <span>第 ${quizState.index + 1} / ${quizState.questions.length} 题</span>
-      <span>${progress}%</span>
+      <span>第 ${Number(quizState.index) + 1} / ${Number(quizState.questions.length)} 题</span>
+      <span>${safeProgress}%</span>
     </div>
-    <div class="quiz-progress"><div class="quiz-progress-fill" style="width:${progress}%"></div></div>
+    <div class="quiz-progress"><div class="quiz-progress-fill" style="width:${safeProgress}%"></div></div>
     <div class="quiz-question">
       <div class="quiz-question-prompt">${_renderQuizRichText(_quizHumanizeQuestionText(question.prompt, question))}</div>
       ${question.promptHtml ? `<div class="quiz-latex">${question.promptHtml}</div>` : ''}
       ${metaHtml}
       <div class="quiz-options">${optionsHtml}</div>
       <div class="quiz-question-help">
-        <button class="quiz-help-btn" onclick="askQuizExplain()" ${quizState.explaining ? 'disabled' : ''}>${quizState.explaining ? '正在问 Phymathia...' : '这题没看懂，问 Phymathia'}</button>
-        ${question.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${encodeURIComponent(question.id)}')">${_quizSourceJumpLabel(question)}</button>` : ''}
+        <button class="quiz-help-btn" onclick="askQuizExplain()" ${quizState.explaining ? 'disabled' : ''}>${escapeHtml(quizState.explaining ? '正在问 Phymathia...' : '这题没看懂，问 Phymathia')}</button>
+        ${question.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${safeJumpId}')">${escapeHtml(_quizSourceJumpLabel(question))}</button>` : ''}
       </div>
       ${explainHtml}
       ${feedback}
@@ -379,12 +385,12 @@ function _renderQuizResult() {
         ${stats.review.map(item => `
           <div class="quiz-weak-item">
             <div class="quiz-weak-item-main">
-              <span>${_quizEscape(item.title)}</span>
-              <span>掌握度 ${item.mastery || 0}% · ${item.wrong} 次答错 · ${item.dueAt ? '下次复习 ' + _quizDueLabel(item.dueAt) : '等待安排'}</span>
+              <span>${escapeHtml(item.title)}</span>
+              <span>掌握度 ${Number(item.mastery) || 0}% · ${Number(item.wrong) || 0} 次答错 · ${item.dueAt ? '下次复习 ' + escapeHtml(_quizDueLabel(item.dueAt)) : '等待安排'}</span>
             </div>
             <div class="quiz-weak-item-actions">
-              <button class="quiz-help-btn" onclick="quizLocateTopic('${encodeURIComponent(item.key || '')}')" title="跳到画布上这个知识点的位置（看完可返回）">定位到画布</button>
-              <button class="quiz-help-btn" onclick="quizRetestTopic('${encodeURIComponent(item.key || '')}')" title="只按这个主题重新组一组题">重测同类题</button>
+              <button class="quiz-help-btn" onclick="quizLocateTopic('${encodeURIComponent(item.key || '').replace(/'/g, '%27')}')" title="跳到画布上这个知识点的位置（看完可返回）">定位到画布</button>
+              <button class="quiz-help-btn" onclick="quizRetestTopic('${encodeURIComponent(item.key || '').replace(/'/g, '%27')}')" title="只按这个主题重新组一组题">重测同类题</button>
             </div>
           </div>`).join('')}
       </div>
@@ -397,9 +403,9 @@ function _renderQuizResult() {
       <div class="quiz-result-actions">
         <button class="quiz-btn-primary" onclick="reshuffleQuiz()" title="不会删除AI题库，仅重新生成当前这一组题">换一组题</button>
         <button class="quiz-btn-primary" onclick="redoQuiz()">重做本组</button>
-        <button class="quiz-btn-secondary" onclick="openWrongReview()">错题回顾${stats.wrongCount ? `(${stats.wrongCount})` : ''}</button>
-        ${stats.reviewCount ? `<button class="quiz-btn-primary" onclick="startReviewQuiz()">开始复习(${stats.reviewCount})</button>` : ''}
-        <button class="quiz-btn-secondary" onclick="openOpenQuiz()" ${hasOpen ? '' : 'disabled'}>深度问答${stats.openCount ? `(${stats.openCount})` : ''}</button>
+        <button class="quiz-btn-secondary" onclick="openWrongReview()">错题回顾${stats.wrongCount ? `(${escapeHtml(String(Number(stats.wrongCount) || 0))})` : ''}</button>
+        ${stats.reviewCount ? `<button class="quiz-btn-primary" onclick="startReviewQuiz()">开始复习(${escapeHtml(String(Number(stats.reviewCount) || 0))})</button>` : ''}
+        <button class="quiz-btn-secondary" onclick="openOpenQuiz()" ${hasOpen ? '' : 'disabled'}>深度问答${stats.openCount ? `(${escapeHtml(String(Number(stats.openCount) || 0))})` : ''}</button>
       </div>
     </div>`;
 }
@@ -411,7 +417,7 @@ function _renderQuizBank() {
     body.innerHTML = `
       <div class="quiz-empty">
         <div class="quiz-empty-icon">${UI_ICON_SVG.book}</div>
-        <div class="quiz-empty-title">题库还没有AI题</div>
+        <div class="quiz-empty-title">${escapeHtml('题库还没有AI题')}</div>
         <div class="quiz-empty-actions">
           <button class="quiz-btn-primary" onclick="addQuizBankQuestions()">生成AI题</button>
           <button class="quiz-btn-secondary" onclick="backToQuizIntro()">返回</button>
@@ -423,7 +429,7 @@ function _renderQuizBank() {
     const correct = q.options && q.options[q.correctIndex] ? q.options[q.correctIndex].text : '';
     const optionsHtml = (q.options || []).map(option => `
       <div class="quiz-wrong-line">
-        <span>${option.key}</span>
+        <span>${escapeHtml(option.key || '')}</span>
         <span>${option.html || _renderQuizRichText(_quizHumanizeQuestionText(option.text, q))}</span>
       </div>
     `).join('');
@@ -431,16 +437,16 @@ function _renderQuizBank() {
     return `
       <div class="quiz-wrong-card">
         <div class="quiz-wrong-title-row">
-          <div class="quiz-wrong-title">${index + 1}. ${_quizEscape(q.title || 'AI题')}</div>
-          <span class="quiz-tag">${_quizEscape(q.difficulty || 'medium')}</span>
-          <button class="quiz-wrong-delete" onclick="deleteQuizBankQuestion('${encodeURIComponent(q.id || '')}')" title="移除该题">移除</button>
+          <div class="quiz-wrong-title">${index + 1}. ${escapeHtml(q.title || 'AI题')}</div>
+          <span class="quiz-tag">${escapeHtml(q.difficulty || 'medium')}</span>
+          <button class="quiz-wrong-delete" onclick="deleteQuizBankQuestion('${encodeURIComponent(q.id || '').replace(/'/g, '%27')}')" title="移除该题">移除</button>
         </div>
         <div class="quiz-wrong-prompt">${_renderQuizRichText(_quizHumanizeQuestionText(q.prompt, q))}</div>
         ${formulaHtml}
         <div class="quiz-wrong-options">${optionsHtml}</div>
         <div class="quiz-wrong-line correct"><span>正确答案</span>${_renderQuizRichText(_quizHumanizeQuestionText(correct, q))}</div>
         <div class="quiz-wrong-explain">${_renderQuizRichText(_quizHumanizeQuestionText(q.explanation, q))}</div>
-        ${q.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${encodeURIComponent(q.id)}')">${_quizSourceJumpLabel(q)}</button>` : ''}
+        ${q.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${encodeURIComponent(q.id || '').replace(/'/g, '%27')}')">${escapeHtml(_quizSourceJumpLabel(q))}</button>` : ''}
       </div>`;
   }).join('');
   body.innerHTML = `
@@ -448,7 +454,7 @@ function _renderQuizBank() {
       <button class="quiz-btn-secondary" onclick="backToQuizIntro()">← 返回</button>
       <button class="quiz-btn-primary" onclick="addQuizBankQuestions()" title="补充 AI 题（会调用一次模型）">补充AI题</button>
     </div>
-    <div class="quiz-wrong-head"><span>${quizBankFilterSession ? '画布题库' : (quizMode === 'global' ? '全局题库' : '画布题库')}</span><span>${questions.length} 题</span></div>
+    <div class="quiz-wrong-head"><span>${escapeHtml(quizBankFilterSession ? '画布题库' : (quizMode === 'global' ? '全局题库' : '画布题库'))}</span><span>${Number(questions.length) || 0} 题</span></div>
     <div class="quiz-wrong-list">${itemsHtml}</div>
     <div class="quiz-result-actions">
       <button class="quiz-btn-primary" onclick="startBankQuiz()">用题库开始</button>
@@ -600,13 +606,13 @@ function _quizDonutHtml(segments) {
   const total = segments.reduce((sum, item) => sum + item.value, 0);
   if (!total) return '<div class="quiz-chart-empty">暂无答题数据</div>';
   const ds = _quizDonutSegsD(segments);
-  const paths = segments.map((segment, i) => `<path class="quiz-donut-seg" data-idx="${i}" data-label="${_quizEscape(segment.label)}" d="${ds[i]}" style="fill:${segment.color}"/>`).join('');
+  const paths = segments.map((segment, i) => `<path class="quiz-donut-seg" data-idx="${i}" data-label="${escapeHtml(segment.label)}" d="${ds[i]}" style="fill:${segment.color}"/>`).join('');
   const legend = segments.map((segment, i) => {
     const pct = segment.value / total * 100;
     return `
     <div class="quiz-chart-legend-item" data-idx="${i}">
       <span class="quiz-donut-dot" style="background:${segment.color}"></span>
-      <span class="quiz-donut-name" title="${_quizEscape(segment.label)}">${_quizEscape(segment.label)}</span>
+      <span class="quiz-donut-name" title="${escapeHtml(segment.label)}">${escapeHtml(segment.label)}</span>
       <span class="quiz-donut-meta">已测 ${segment.value} 题</span>
       <span class="quiz-donut-pct">${_quizDonutPctText(pct)}</span>
     </div>
@@ -761,7 +767,7 @@ function _quizRateBarsHtml(segments) {
   const sorted = segments.slice().sort((a, b) => b.correctRate - a.correctRate || b.value - a.value);
   const rows = sorted.map(segment => `
     <div class="quiz-rate-row">
-      <div class="quiz-rate-name">${_quizEscape(segment.label)}</div>
+      <div class="quiz-rate-name">${escapeHtml(segment.label)}</div>
       <div class="quiz-rate-track"><div class="quiz-rate-fill" style="width:${Math.min(100, Math.max(0, segment.correctRate))}%;background:${segment.color}"></div></div>
       <div class="quiz-rate-num">${segment.correctRate}%</div>
     </div>
@@ -837,11 +843,11 @@ function _renderQuizGlobalDashboard() {
       <div class="quiz-global-session-card">
         ${_quizSessionRateRingHtml(rate)}
         <div class="quiz-global-session-body">
-          <div class="quiz-global-session-title">${_quizEscape(title)}</div>
-          <div class="quiz-global-session-stats">已测 ${total} · 错题 ${wrong} · 题库 ${bankCount}</div>
+          <div class="quiz-global-session-title">${escapeHtml(title)}</div>
+          <div class="quiz-global-session-stats">已测 ${Number(total) || 0} · 错题 ${Number(wrong) || 0} · 题库 ${Number(bankCount) || 0}</div>
           <div class="quiz-global-actions">
-            <button class="quiz-btn-primary" onclick="openSessionQuizFromGlobal('${encodeURIComponent(id)}')">查看答题</button>
-            <button class="quiz-btn-secondary" onclick="openQuizBank('${encodeURIComponent(id)}')">查看题库</button>
+            <button class="quiz-btn-primary" onclick="openSessionQuizFromGlobal('${encodeURIComponent(id).replace(/'/g, '%27')}')">查看答题</button>
+            <button class="quiz-btn-secondary" onclick="openQuizBank('${encodeURIComponent(id).replace(/'/g, '%27')}')">查看题库</button>
           </div>
         </div>
       </div>`;
@@ -856,7 +862,7 @@ function _renderQuizGlobalDashboard() {
     </div>
     <div class="quiz-charts">
       <div class="quiz-chart-card">
-        <div class="quiz-chart-title">各画布答题量占比<span class="quiz-chart-sub">环形角度=已测题数${hasDetached ? ' · 灰段＝已删除画布的答题记录' : ''}</span></div>
+        <div class="quiz-chart-title">各画布答题量占比<span class="quiz-chart-sub">环形角度=已测题数${escapeHtml(hasDetached ? ' · 灰段＝已删除画布的答题记录' : '')}</span></div>
         ${_quizDonutHtml(chartSegments)}
       </div>
       <div class="quiz-chart-card">
@@ -894,7 +900,7 @@ function _renderWrongReview() {
     body.innerHTML = `
       <div class="quiz-empty">
         <div class="quiz-empty-icon">${UI_ICON_SVG.check}</div>
-        <div class="quiz-empty-title">${emptyTitle}</div>
+        <div class="quiz-empty-title">${escapeHtml(emptyTitle)}</div>
         <div class="quiz-empty-actions">
           <button class="quiz-btn-primary" onclick="backToQuizIntro()">返回</button>
         </div>
@@ -910,7 +916,7 @@ function _renderWrongReview() {
   const topicOptions = [
     `<option value="all" ${quizFilterTopic === 'all' ? 'selected' : ''}>全部知识点</option>`,
     ...topics.map(topic =>
-      `<option value="${encodeURIComponent(topic)}" ${quizFilterTopic === topic ? 'selected' : ''}>${_quizEscape(topicLabels[topic] || topic)}</option>`
+      `<option value="${encodeURIComponent(topic)}" ${quizFilterTopic === topic ? 'selected' : ''}>${escapeHtml(topicLabels[topic] || topic)}</option>`
     )
   ].join('');
   const itemsHtml = list.map((item, index) => {
@@ -925,22 +931,22 @@ function _renderWrongReview() {
     return `
       <div class="quiz-wrong-card">
         <div class="quiz-wrong-title-row">
-          <div class="quiz-wrong-title">${index + 1}. ${_quizEscape(item.title || '错题')}</div>
-          <button class="quiz-wrong-delete" onclick="deleteWrongQuestion('${encodeURIComponent(_wrongQuestionKey(item))}')" title="移除该题">移除</button>
+          <div class="quiz-wrong-title">${index + 1}. ${escapeHtml(item.title || '错题')}</div>
+          <button class="quiz-wrong-delete" onclick="deleteWrongQuestion('${encodeURIComponent(_wrongQuestionKey(item)).replace(/'/g, '%27')}')" title="移除该题">移除</button>
         </div>
         <div class="quiz-wrong-prompt">${_renderQuizRichText(_quizHumanizeQuestionText(item.prompt, item))}</div>
         ${formulaHtml}
         <div class="quiz-wrong-line"><span>你的答案</span>${_quizInlineRichText(_quizHumanizeQuestionText(yourAnswer, item))}</div>
         <div class="quiz-wrong-line correct"><span>正确答案</span>${_quizInlineRichText(_quizHumanizeQuestionText(correct, item))}</div>
         <div class="quiz-wrong-explain">${_renderQuizRichText(_quizHumanizeQuestionText(item.explanation, item))}</div>
-        ${item.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${encodeURIComponent(item.id || '')}')">${_quizSourceJumpLabel(item)}</button>` : ''}
-        ${wrongTime ? `<div class="quiz-wrong-date">${_quizEscape(wrongTime)}</div>` : ''}
+        ${item.sourceRef ? `<button class="quiz-help-btn" onclick="jumpQuizToSource('${encodeURIComponent(item.id || '').replace(/'/g, '%27')}')">${escapeHtml(_quizSourceJumpLabel(item))}</button>` : ''}
+        ${wrongTime ? `<div class="quiz-wrong-date">${escapeHtml(wrongTime)}</div>` : ''}
       </div>`;
   }).join('');
   body.innerHTML = `
     <div class="quiz-back-bar"><button class="quiz-btn-secondary" onclick="backToQuizIntro()">← 返回</button></div>
     <div class="quiz-wrong-head">
-      <span>错题回顾</span>
+      <span>${escapeHtml('错题回顾')}</span>
       <select onchange="filterWrongByTopic(this.value)">${topicOptions}</select>
     </div>
     <div class="quiz-wrong-list">${itemsHtml}</div>
@@ -971,25 +977,26 @@ function _renderOpenQuestion() {
   const scoreHtml = openResult && openResult.scores ? `
     ${openResult.local ? '<div class="quiz-local-score-badge">本地启发式评分（未调用 AI）</div>' : ''}
     <div class="quiz-open-scores">
-      <div class="quiz-open-score"><span>物理直觉</span><strong>${openResult.scores.physics}</strong></div>
-      <div class="quiz-open-score"><span>数学本质</span><strong>${openResult.scores.math}</strong></div>
-      <div class="quiz-open-score"><span>数理联系</span><strong>${openResult.scores.connection}</strong></div>
-      <div class="quiz-open-score"><span>表达清晰</span><strong>${openResult.scores.clarity}</strong></div>
+      <div class="quiz-open-score"><span>物理直觉</span><strong>${Number(openResult.scores.physics) || 0}</strong></div>
+      <div class="quiz-open-score"><span>数学本质</span><strong>${Number(openResult.scores.math) || 0}</strong></div>
+      <div class="quiz-open-score"><span>数理联系</span><strong>${Number(openResult.scores.connection) || 0}</strong></div>
+      <div class="quiz-open-score"><span>表达清晰</span><strong>${Number(openResult.scores.clarity) || 0}</strong></div>
     </div>
     ${rubricHtml}
     <div class="quiz-feedback ok"><div>${_renderQuizRichText(openResult.feedback || '')}</div></div>
     <button class="quiz-btn-primary" onclick="nextOpenQuestion()">${quizState.openIndex === quizState.openQuestions.length - 1 ? '查看总结' : '下一题'}</button>
   ` : `
-    <textarea id="quizOpenAnswer" rows="6" placeholder="写下你的理解...">${_quizEscape(quizState.openDraftAnswer || '')}</textarea>
-    ${quizState.openScoreError ? `<div class="quiz-explain-error">${_quizEscape(quizState.openScoreError)}</div>` : ''}
+    <textarea id="quizOpenAnswer" rows="6" placeholder="写下你的理解...">${escapeHtml(quizState.openDraftAnswer || '')}</textarea>
+    ${quizState.openScoreError ? `<div class="quiz-explain-error">${escapeHtml(quizState.openScoreError)}</div>` : ''}
     <button class="quiz-btn-primary" onclick="submitOpenAnswer()">提交评分</button>
   `;
+  const safeProgress = Math.max(0, Math.min(100, Number(progress) || 0));
   body.innerHTML = `
     <div class="quiz-progress-top">
-      <span>第 ${quizState.openIndex + 1} / ${quizState.openQuestions.length} 题</span>
-      <span>${progress}%</span>
+      <span>第 ${escapeHtml(String(Number(quizState.openIndex) + 1))} / ${Number(quizState.openQuestions.length) || 0} 题</span>
+      <span>${safeProgress}%</span>
     </div>
-    <div class="quiz-progress"><div class="quiz-progress-fill" style="width:${progress}%"></div></div>
+    <div class="quiz-progress"><div class="quiz-progress-fill" style="width:${safeProgress}%"></div></div>
     <div class="quiz-open-question">
       <div class="quiz-question-prompt">${_renderQuizRichText(question.prompt)}</div>
       ${scoreHtml}
@@ -1015,18 +1022,18 @@ function _renderOpenResult() {
   const allLocal = results.length > 0 && results.every(item => item.result && item.result.local);
   const historyHtml = stored.slice(-3).reverse().map(item => `
     <div class="quiz-open-history-item">
-      <span>${_quizEscape(item.title || '深度问答')}</span>
-      <span>${(item.scores && item.scores.physics) || 0} / ${(item.scores && item.scores.math) || 0} / ${(item.scores && item.scores.connection) || 0} / ${(item.scores && item.scores.clarity) || 0}</span>
+      <span>${escapeHtml(item.title || '深度问答')}</span>
+      <span>${Number(item.scores && item.scores.physics) || 0} / ${Number(item.scores && item.scores.math) || 0} / ${Number(item.scores && item.scores.connection) || 0} / ${Number(item.scores && item.scores.clarity) || 0}</span>
     </div>
   `).join('');
   body.innerHTML = `
     <div class="quiz-open-result">
       ${allLocal ? '<div class="quiz-local-score-badge">本地启发式评分（未调用 AI）</div>' : ''}
       <div class="quiz-open-scores">
-        <div class="quiz-open-score"><span>物理直觉</span><strong>${avg('physics')}</strong></div>
-        <div class="quiz-open-score"><span>数学本质</span><strong>${avg('math')}</strong></div>
-        <div class="quiz-open-score"><span>数理联系</span><strong>${avg('connection')}</strong></div>
-        <div class="quiz-open-score"><span>表达清晰</span><strong>${avg('clarity')}</strong></div>
+        <div class="quiz-open-score"><span>物理直觉</span><strong>${escapeHtml(String(avg('physics')))}</strong></div>
+        <div class="quiz-open-score"><span>数学本质</span><strong>${escapeHtml(String(avg('math')))}</strong></div>
+        <div class="quiz-open-score"><span>数理联系</span><strong>${escapeHtml(String(avg('connection')))}</strong></div>
+        <div class="quiz-open-score"><span>表达清晰</span><strong>${escapeHtml(String(avg('clarity')))}</strong></div>
       </div>
       ${historyHtml ? `<div class="quiz-open-history"><div class="quiz-weak-title">最近记录</div>${historyHtml}</div>` : ''}
       <div class="quiz-result-actions">
@@ -1043,8 +1050,8 @@ function renderQuiz() {
     body.innerHTML = quizState && quizState.aiPending
       ? `<div class="quiz-loading">
           <div class="kp-spinner"></div>
-          <span>${_quizEscape(quizAiStatusText || 'AI 正在生成检测题…')}</span>
-          <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${quizState.aiProgress || 5}%"></div></div>
+          <span>${escapeHtml(quizAiStatusText || 'AI 正在生成检测题…')}</span>
+          <div class="quiz-ai-progress"><div class="quiz-ai-progress-fill" style="width:${Math.max(0, Math.min(100, Number(quizState.aiProgress) || 5))}%"></div></div>
         </div>`
       : '<div class="quiz-loading"><div class="kp-spinner"></div><span>加载中</span></div>';
     _renderQuizMath(body);

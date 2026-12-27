@@ -18,7 +18,7 @@
     "version:bump": "node scripts/build/bump_version.mjs",
     "check:ts-ratchet": "node scripts/gates/check_ts_ratchet.mjs",
     "check:important": "node scripts/gates/style_debt.mjs --check-important",
-    "check:innerhtml": "node scripts/gates/check_innerhtml.mjs",
+    "check:innerhtml": "node scripts/gates/check_innerhtml.mjs --max 31 --max-high 0 --max-var 119",
     "finish:check": "node scripts/gates/finish_check.mjs"
   },
   "devDependencies": {

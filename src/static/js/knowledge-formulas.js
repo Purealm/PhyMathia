@@ -321,7 +321,7 @@ function renderFormulaList() {
   filtered.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 
   if (filtered.length === 0) {
-      listEl.innerHTML = `<div class="kp-empty"><div class="kp-empty-icon">${UI_ICON_SVG.formula}</div><div class="kp-empty-text">${search ? '没有找到匹配的公式' : '还没有公式，提问回答会自动收集公式，收藏回复时也可手动填写'}</div></div>`;
+      listEl.innerHTML = `<div class="kp-empty"><div class="kp-empty-icon">${UI_ICON_SVG.formula}</div><div class="kp-empty-text">${escapeHtml(search ? '没有找到匹配的公式' : '还没有公式，提问回答会自动收集公式，收藏回复时也可手动填写')}</div></div>`;
     return;
   }
 

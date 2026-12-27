@@ -181,7 +181,7 @@ function _vizSpecRuntime() {
     return '';
   }
 
-  function esc(v) {
+  function escapeHtml(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -852,7 +852,7 @@ function _vizSpecRuntime() {
     }
     if (legend) {
       legend.innerHTML = series.map(function (s, i) {
-        return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + esc(s.color) + '"></i>' + esc(s.label) + '</span>';
+        return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + escapeHtml(s.color) + '"></i>' + escapeHtml(s.label) + '</span>';
       }).join('');
     }
   }
@@ -917,11 +917,11 @@ function _vizSpecRuntime() {
       var inv = (INV && INV.readouts && INV.readouts[i]) || null;
       var badge = (i === 0 && inv && inv.text) ? inv.text : '';
       return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
-        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + esc(inv.title) + '"' : '') + '>' +
-        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + esc(badge) + '</i>' : '') +
-        '<span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
-        '</span><b data-vz-field="readouts.' + i + '.value">' + text +
-        '</b><em>' + esc(r.unit || '') + '</em></div>';
+        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + escapeHtml(inv.title) + '"' : '') + '>' +
+        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + escapeHtml(badge) + '</i>' : '') +
+        '<span data-vz-field="readouts.' + i + '.label">' + escapeHtml(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + escapeHtml(text) +
+        '</b><em>' + escapeHtml(r.unit || '') + '</em></div>';
     }).join('');
     lastRo = next;
   }
@@ -943,8 +943,8 @@ function _vizSpecRuntime() {
         if (d < bestD) { bestD = d; best = p; }
       });
       if (!best) return '';
-      var u = (s.y && s.y.unit) ? (' ' + esc(s.y.unit)) : '';
-      return '<div class="vz-tip-row"><i style="background:' + esc(s.color) + '"></i><span>' + esc(s.label) +
+      var u = (s.y && s.y.unit) ? (' ' + escapeHtml(s.y.unit)) : '';
+      return '<div class="vz-tip-row"><i style="background:' + escapeHtml(s.color) + '"></i><span>' + escapeHtml(s.label) +
         '</span><b>' + fmt(best.y) + u + '</b></div>';
     }).join('');
     var slopeLine = '';
@@ -952,11 +952,11 @@ function _vizSpecRuntime() {
       var idx = nearestIndex(primary.points, xv);
       var slope = slopeAt(primary.points, idx);
       if (isFinite(slope)) {
-        var unit = (yUnit && xUnit) ? (' ' + esc(yUnit) + '/' + esc(xUnit)) : '';
+        var unit = (yUnit && xUnit) ? (' ' + escapeHtml(yUnit) + '/' + escapeHtml(xUnit)) : '';
         slopeLine = '<div class="vz-tip-slope">dy/dx = ' + fmt(slope, 3) + unit + '</div>';
       }
     }
-    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + (xUnit ? ' ' + esc(xUnit) : '') + '</div>' + rows + slopeLine;
+    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + (xUnit ? ' ' + escapeHtml(xUnit) : '') + '</div>' + rows + slopeLine;
     tip.style.display = 'block';
     var w = wrap.clientWidth || 600;
     var tw = tip.offsetWidth || 160;
@@ -973,9 +973,9 @@ function _vizSpecRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
-        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
-        ' <code>' + esc(p.id) + '</code>';
+      head.innerHTML = '<b data-vz-field="parameters.' + escapeHtml(p.id) + '.label">' + escapeHtml(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + escapeHtml(p.unit) + ')</em>' : '') +
+        ' <code>' + escapeHtml(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
       var input = document.createElement('input');

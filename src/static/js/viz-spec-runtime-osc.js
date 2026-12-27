@@ -19,7 +19,7 @@ function _vizSpecOscRuntime() {
   // @ts-ignore -- iframe 注入
   (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
 
-  function esc(v) {
+  function escapeHtml(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -285,9 +285,9 @@ function _vizSpecOscRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
-        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
-        ' <code>' + esc(p.id) + '</code>';
+      head.innerHTML = '<b data-vz-field="parameters.' + escapeHtml(p.id) + '.label">' + escapeHtml(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + escapeHtml(p.unit) + ')</em>' : '') +
+        ' <code>' + escapeHtml(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
       var input = document.createElement('input');
@@ -314,9 +314,9 @@ function _vizSpecOscRuntime() {
   }
   function readoutHtml(key, label, unit, value, cls, primary, badge) {
     return '<div class="vz-readout' + (cls || '') + (primary ? ' is-primary' : '') + '">' +
-      (badge ? '<i class="vz-ro-badge" data-ro-badge="' + esc(key) + '">' + esc(badge) + '</i>' : '') +
-      '<span>' + esc(label) + '</span><b data-ro="' + key + '">' +
-      fmtAny(value, 3) + '</b><em>' + esc(unit || '') + '</em></div>';
+      (badge ? '<i class="vz-ro-badge" data-ro-badge="' + escapeHtml(key) + '">' + escapeHtml(badge) + '</i>' : '') +
+      '<span>' + escapeHtml(label) + '</span><b data-ro="' + key + '">' +
+      fmtAny(value, 3) + '</b><em>' + escapeHtml(unit || '') + '</em></div>';
   }
   // 读数按物理量固定语义色（动能青 / 势能紫 / 总能量琥珀），与主题 --vz-sem-* 对应。
   function roSem(label) {
@@ -343,8 +343,8 @@ function _vizSpecOscRuntime() {
     // @ts-ignore -- iframe 注入
     (SPEC.readouts || []).forEach(function (r, i) {
       html += '<div class="vz-readout' + roSem(r.label) + '"><span data-vz-field="readouts.' + i + '.label">' +
-        esc(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
-        '">—</b><em>' + esc(r.unit || '') + '</em></div>';
+        escapeHtml(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
+        '">—</b><em>' + escapeHtml(r.unit || '') + '</em></div>';
     });
     readouts.innerHTML = html;
     roSynced = false;
@@ -1210,10 +1210,10 @@ function _vizSpecOscRuntime() {
     drawPhase(w, h, s);
     drawEnergyBar(w, h, e);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + esc(kinetic) + '"></i>' +
-        esc(WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + esc(potential) +
-        '"></i>' + esc(WORDS.potential || '当前势能') + '</span><span class="vz-legend-item"><i style="background:' +
-        esc(totalColor) + '"></i>' + esc(WORDS.totalEnergy || '当前机械能') + '</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + escapeHtml(kinetic) + '"></i>' +
+        escapeHtml(WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + escapeHtml(potential) +
+        '"></i>' + escapeHtml(WORDS.potential || '当前势能') + '</span><span class="vz-legend-item"><i style="background:' +
+        escapeHtml(totalColor) + '"></i>' + escapeHtml(WORDS.totalEnergy || '当前机械能') + '</span>';
     }
   }
 

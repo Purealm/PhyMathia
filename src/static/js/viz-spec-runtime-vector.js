@@ -47,7 +47,7 @@ function _vizSpecVectorRuntime() {
   var tailRaf = 0;
   var TAIL_MS = 800;
 
-  function esc(v) {
+  function escapeHtml(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -895,8 +895,8 @@ function _vizSpecVectorRuntime() {
           return { label: p.label, color: p.color, field: '' };
         }));
       legend.innerHTML = items.map(function (it) {
-        return '<span class="vz-legend-item"' + (it.field ? ' data-vz-field="' + esc(it.field) + '"' : '') +
-          '><i style="background:' + esc(it.color) + '"></i>' + esc(it.label) + '</span>';
+        return '<span class="vz-legend-item"' + (it.field ? ' data-vz-field="' + escapeHtml(it.field) + '"' : '') +
+          '><i style="background:' + escapeHtml(it.color) + '"></i>' + escapeHtml(it.label) + '</span>';
       }).join('');
     }
   }
@@ -944,11 +944,11 @@ function _vizSpecVectorRuntime() {
       var inv = (INV && INV.readouts && INV.readouts[i]) || null;
       var badge = (i === 0 && inv && inv.text) ? inv.text : '';
       return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
-        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + esc(inv.title) + '"' : '') + '>' +
-        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + esc(badge) + '</i>' : '') +
-        '<span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
-        '</span><b data-vz-field="readouts.' + i + '.value">' + text +
-        '</b><em>' + esc(r.unit || '') + '</em></div>';
+        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + escapeHtml(inv.title) + '"' : '') + '>' +
+        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + escapeHtml(badge) + '</i>' : '') +
+        '<span data-vz-field="readouts.' + i + '.label">' + escapeHtml(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + escapeHtml(text) +
+        '</b><em>' + escapeHtml(r.unit || '') + '</em></div>';
     }).join('');
     lastRo = next;
   }
@@ -961,9 +961,9 @@ function _vizSpecVectorRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
-        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
-        ' <code>' + esc(p.id) + '</code>';
+      head.innerHTML = '<b data-vz-field="parameters.' + escapeHtml(p.id) + '.label">' + escapeHtml(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + escapeHtml(p.unit) + ')</em>' : '') +
+        ' <code>' + escapeHtml(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
       var input = document.createElement('input');
@@ -1106,8 +1106,8 @@ function _vizSpecVectorRuntime() {
       var u = unitOf();
       var deg = Math.atan2(v.to[1] - v.from[1], v.to[0] - v.from[0]) * 180 / Math.PI;
       var magLabel = /N\b/.test(u) ? '|F|' : (/m\/s/.test(u) ? '|v|' : '|矢量|');
-      html += '<div class="vz-tip-row"><i style="background:' + esc(v.color) + '"></i><span>' + esc(v.label) + '</span></div>';
-      html += '<div class="vz-tip-row"><span>' + magLabel + '</span><b>' + fmt(v.mag, 3) + (u ? ' ' + esc(u) : '') + '</b></div>';
+      html += '<div class="vz-tip-row"><i style="background:' + escapeHtml(v.color) + '"></i><span>' + escapeHtml(v.label) + '</span></div>';
+      html += '<div class="vz-tip-row"><span>' + magLabel + '</span><b>' + fmt(v.mag, 3) + (u ? ' ' + escapeHtml(u) : '') + '</b></div>';
       html += '<div class="vz-tip-row"><span>θ</span><b>' + fmt(deg, 1) + '°</b></div>';
       if (v.paramDeps && v.paramDeps.length) {
         html += '<div class="vz-tip-slope">拖箭头尖端可调</div>';

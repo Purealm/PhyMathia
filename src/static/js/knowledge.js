@@ -680,7 +680,7 @@ function renderKnowledgePanel() {
   if (filtered.length === 0) {
     // 筛选/搜索激活且无结果：显示「无结果」+ 一键清除（重置分类/来源/搜索并重渲染）
     const clearBtn = filtersActive ? '<button class="kp-clear-btn" onclick="clearKpFilters()">清除筛选</button>' : '';
-    timeline.innerHTML = `<div class="kp-empty"><div class="kp-empty-icon">${UI_ICON_SVG.book}</div><div class="kp-empty-text">${filtersActive ? '无结果' : '还没有知识条目，开始提问或收藏回复吧'}</div>${clearBtn}</div>`;
+    timeline.innerHTML = `<div class="kp-empty"><div class="kp-empty-icon">${UI_ICON_SVG.book}</div><div class="kp-empty-text">${escapeHtml(filtersActive ? '无结果' : '还没有知识条目，开始提问或收藏回复吧')}</div>${clearBtn}</div>`;
     return;
   }
 

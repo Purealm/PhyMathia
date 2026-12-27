@@ -14,6 +14,8 @@
  *   node scripts/gates/check_innerhtml.mjs              打印分级报告（退出码 0）
  *   node scripts/gates/check_innerhtml.mjs --json       输出 JSON（供工单/triage 使用）
  *   node scripts/gates/check_innerhtml.mjs --max 120    棘轮模式：超限时退出码 1
+ *   node scripts/gates/check_innerhtml.mjs --max-high 0 高风险入口独立上限（超限时退出码 1）
+ *   node scripts/gates/check_innerhtml.mjs --max-var 119 纯变量赋值独立上限（防中间变量洗白计数）
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -224,16 +226,26 @@ if (process.argv.includes('--json')) {
   }
 }
 
-const maxIdx = process.argv.indexOf('--max');
-if (maxIdx !== -1) {
-  const limit = Number(process.argv[maxIdx + 1]);
+let failed = false;
+
+function checkLimit(flag, actual, label) {
+  const idx = process.argv.indexOf(flag);
+  if (idx === -1) return;
+  const limit = Number(process.argv[idx + 1]);
   if (!Number.isFinite(limit)) {
-    console.error('[check_innerhtml] --max 需要合法数字');
+    console.error(`[check_innerhtml] ${flag} 需要合法数字`);
     process.exit(2);
   }
-  if (dynamicFindings.length > limit) {
-    console.error(`\n✗ 未转义动态 innerHTML 拼接 ${dynamicFindings.length} > 上限 ${limit}`);
-    process.exit(1);
+  if (actual > limit) {
+    console.error(`\n✗ ${label} ${actual} > 上限 ${limit}`);
+    failed = true;
+  } else {
+    console.log(`\n✓ ${label} ${actual} <= 上限 ${limit}`);
   }
-  console.log(`\n✓ 动态 innerHTML 拼接 ${dynamicFindings.length} <= 上限 ${limit}`);
 }
+
+checkLimit('--max', dynamicFindings.length, '动态 innerHTML 拼接');
+checkLimit('--max-high', highDynamic.length, '高风险入口动态 innerHTML 拼接');
+checkLimit('--max-var', bareVarFindings.length, '纯变量 innerHTML 赋值');
+
+if (failed) process.exit(1);
