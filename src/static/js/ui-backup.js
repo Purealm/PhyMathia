@@ -26,9 +26,236 @@ function updateDataStats() {
     el.innerHTML = `当前存储：${sessionCount} 张画布 · ${msgCount} 条消息 · ${knowledgeCount} 条知识点 · ${formulaCount} 条公式 · ${graphCount} 个探索网 · ${quizCount} 个检测主题`;
   }
   updateStorageDebug();
+  updateEmbeddingModelStatus();
   updateHistoryBackupStats();
   updateBackupSnapshots();
 }
+
+// ====== 本地向量模型一键下载/校验（2026-12-27）======
+// 模型 bge-small-zh-v1.5（int8 ONNX）可选：未安装时语义检索自动降级字面匹配。
+// 后端路由见 server/diagnostics_routes.py；状态只在进程内，轮询进度直到结束。
+let _embeddingModelLastStatus = null;
+let _embeddingModelBusy = false;
+let _embeddingModelForceNext = false;
+let _embeddingModelPollTimer = null;
+
+function _embeddingModelEls() {
+  return {
+    status: document.getElementById('embeddingModelStatus'),
+    btn: document.getElementById('embeddingModelBtn')
+  };
+}
+
+function _renderEmbeddingModelStatus(st) {
+  const { status, btn } = _embeddingModelEls();
+  if (!status) return;
+  const dl = (st && st.download) || {};
+  let text = '';
+  let label = '下载模型';
+  let title = '下载向量模型';
+  let disabled = !!_embeddingModelBusy;
+  if (dl.running) {
+    const pct = Math.max(0, Math.min(100, Number(dl.percent) || 0));
+    text = '下载中 ' + pct + '%（' + (dl.file || '准备中') + '）';
+    label = '下载中…';
+    disabled = true;
+  } else if (st && st.installed) {
+    if (dl.done && dl.error) {
+      text = '下载失败：' + String(dl.error).slice(0, 120);
+    } else if (st.enabled === false) {
+      text = '已安装（当前已禁用）';
+    } else {
+      text = '已就绪（语义检索已启用）';
+    }
+    if (_embeddingModelForceNext) {
+      label = '重新下载';
+      title = '重新下载模型';
+    } else {
+      label = '校验文件';
+      title = '校验模型文件';
+    }
+  } else {
+    if (dl.done && dl.error) {
+      text = '下载失败：' + String(dl.error).slice(0, 120);
+    } else {
+      text = '未安装（可选）';
+    }
+    label = _embeddingModelBusy ? '请稍候…' : '下载模型';
+  }
+  if (_embeddingModelBusy && !dl.running) disabled = true;
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly() && !(st && st.installed && !_embeddingModelForceNext)) {
+    disabled = true;
+    title = '查阅模式不可用';
+  }
+  status.textContent = text;
+  if (btn) {
+    btn.textContent = label;
+    btn.disabled = disabled;
+    btn.title = title;
+  }
+  if (dl.running) _scheduleEmbeddingModelPoll();
+}
+
+function _scheduleEmbeddingModelPoll() {
+  if (_embeddingModelPollTimer || typeof setTimeout !== 'function') return;
+  _embeddingModelPollTimer = setTimeout(function () {
+    _embeddingModelPollTimer = null;
+    updateEmbeddingModelStatus();
+  }, 800);
+}
+
+async function updateEmbeddingModelStatus() {
+  const { status } = _embeddingModelEls();
+  if (!status || typeof fetch !== 'function') return;
+  try {
+    const resp = await fetch('/api/embedding/status', { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const st = await resp.json();
+    const prev = _embeddingModelLastStatus;
+    _embeddingModelLastStatus = st;
+    const wasRunning = !!(prev && prev.download && prev.download.running);
+    const nowRunning = !!(st && st.download && st.download.running);
+    if (wasRunning && !nowRunning) _embeddingModelOnDone(st);
+    _renderEmbeddingModelStatus(st);
+  } catch (e) {
+    const last = _embeddingModelLastStatus;
+    if (last && last.download && last.download.running) {
+      // 下载进行中偶发读取失败：保留「下载中」状态继续轮询，别让按钮永久卡在禁用态
+      _scheduleEmbeddingModelPoll();
+      return;
+    }
+    _embeddingModelBusy = false;
+    if (status) status.textContent = '读取失败';
+  }
+}
+window.updateEmbeddingModelStatus = updateEmbeddingModelStatus;
+
+async function embeddingModelAction() {
+  if (_embeddingModelBusy) return;
+  const st = _embeddingModelLastStatus || {};
+  const btn = document.getElementById('embeddingModelBtn');
+  const dl = st.download || {};
+  const installed = !!st.installed;
+  const needDownload = !installed || _embeddingModelForceNext || (dl.done && dl.error);
+  if (!needDownload) {
+    // 已安装 → 校验字节数与 SHA-256（只读 GET，不写盘）
+    _embeddingModelBusy = true;
+    if (btn) { btn.disabled = true; btn.textContent = '校验中…'; }
+    try {
+      const resp = await fetch('/api/embedding/verify', { cache: 'no-store' });
+      const data = await resp.json();
+      if (resp.ok && data && data.ok) {
+        _embeddingModelForceNext = false;
+        if (typeof showToast === 'function') showToast('模型文件完整');
+      } else {
+        _embeddingModelForceNext = true;
+        if (typeof showToast === 'function') showToast('模型文件校验失败，可重新下载');
+      }
+    } catch (e) {
+      if (typeof showToast === 'function') showToast('校验失败，请稍后重试');
+    } finally {
+      _embeddingModelBusy = false;
+      await updateEmbeddingModelStatus();
+    }
+    return;
+  }
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) {
+    if (typeof showToast === 'function') showToast('查阅模式不可下载');
+    return;
+  }
+  _embeddingModelBusy = true;
+  _renderEmbeddingModelStatus(st);
+  try {
+    const resp = await fetch('/api/embedding/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: installed || _embeddingModelForceNext })
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    if (data && data.state) {
+      _embeddingModelLastStatus = { ...st, download: data.state };
+      _renderEmbeddingModelStatus(_embeddingModelLastStatus);
+    }
+    await updateEmbeddingModelStatus();
+  } catch (e) {
+    if (typeof showToast === 'function') showToast('下载启动失败');
+    await updateEmbeddingModelStatus();
+  } finally {
+    _embeddingModelBusy = false;
+    const latest = _embeddingModelLastStatus || st;
+    if (!(latest.download && latest.download.running)) _renderEmbeddingModelStatus(latest);
+  }
+}
+window.embeddingModelAction = embeddingModelAction;
+
+// 下载结束后若观测到已完成：刷新一次状态并在成功时清掉强制重下标记
+function _embeddingModelOnDone(st) {
+  const dl = (st && st.download) || {};
+  if (dl.done && !dl.running) {
+    _embeddingModelBusy = false;
+    if (dl.ok) {
+      _embeddingModelForceNext = false;
+      if (typeof showToast === 'function') showToast('模型已就绪');
+    } else if (dl.error) {
+      if (typeof showToast === 'function') showToast('模型下载失败，请检查网络后重试');
+    }
+  }
+}
+
+// ====== 一键脱敏诊断包（2026-12-27）======
+// 服务端返回脱敏后的日志尾部＋版本/存储体检/向量模型摘要；前端只补浏览器侧
+// 只读计数（localStorage 键数与占用，不含任何值正文），不把用户数据内容带出。
+function _collectClientDiagnosticsSummary() {
+  const out = {
+    urlPath: '',
+    localStorage: { keyCount: 0, totalKB: 0 },
+    viewport: '',
+    screen: '',
+    language: ''
+  };
+  try { out.urlPath = (window.location && window.location.pathname) || ''; } catch (e) {}
+  try {
+    const keys = lsKeys().filter(k => k.startsWith('phymathia_'));
+    let chars = 0;
+    keys.forEach(k => { chars += (localStorage.getItem(k) || '').length; });
+    out.localStorage = { keyCount: keys.length, totalKB: Number((chars * 2 / 1024).toFixed(1)) };
+  } catch (e) {}
+  try { out.viewport = window.innerWidth + 'x' + window.innerHeight + '@' + (window.devicePixelRatio || 1); } catch (e) {}
+  try { out.screen = window.screen ? (window.screen.width + 'x' + window.screen.height) : ''; } catch (e) {}
+  try { out.language = navigator.language || ''; } catch (e) {}
+  return out;
+}
+
+async function exportDiagnosticsBundle() {
+  const btn = document.getElementById('diagBundleBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const version = (typeof APP_VERSION !== 'undefined' && APP_VERSION) ? String(APP_VERSION) : '';
+    const resp = await fetch('/api/diagnostics/bundle?v=' + encodeURIComponent(version), { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    data.clientSummary = _collectClientDiagnosticsSummary();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    a.download = 'phymathia-diagnostics-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate())
+      + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    if (typeof setTimeout === 'function') setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+    if (typeof showToast === 'function') showToast('诊断包已导出');
+  } catch (e) {
+    if (typeof showToast === 'function') showToast('导出诊断包失败，请稍后重试');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.exportDiagnosticsBundle = exportDiagnosticsBundle;
 
 // ====== 本机历史备份（2026-11-19）======
 // 浏览器 phymathia_msgs_ 只是 LRU 缓存（只留最近 5 个会话），权威副本在服务端

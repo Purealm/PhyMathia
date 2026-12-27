@@ -35,6 +35,7 @@ from pathlib import Path
 
 __all__ = [
     "embed_texts", "family_centroid_vectors", "gather_vectors",
+    "model_status", "model_target_dir",
     "EMBED_MODEL_TAG", "EMBED_MAX_TOKENS",
 ]
 
@@ -52,17 +53,55 @@ _MODEL_FILE = "model_int8.onnx"
 _TOKENIZER_FILE = "tokenizer.json"
 
 
-def _model_dir():
-    candidates = []
+def model_default_dir():
+    root = Path(__file__).resolve().parents[2]
+    return root / "models" / "bge-small-zh-v1.5"
+
+
+def model_target_dir():
+    """模型下载/校验的目标目录：env 指定优先，否则项目根 models/bge-small-zh-v1.5。"""
     env = str(os.environ.get(_ENV_DIR) or "").strip()
     if env:
-        candidates.append(Path(env))
-    root = Path(__file__).resolve().parents[2]
-    candidates.append(root / "models" / "bge-small-zh-v1.5")
+        return Path(env)
+    return model_default_dir()
+
+
+def _model_dir():
+    candidates = [model_target_dir()]
+    # env 指了无效目录时仍兼容回退项目默认目录（tokenizer 缺失但默认目录有模型的场景）
+    default_dir = model_default_dir()
+    if default_dir != candidates[0]:
+        candidates.append(default_dir)
     for p in candidates:
         if (p / _MODEL_FILE).is_file() and (p / _TOKENIZER_FILE).is_file():
             return p
     return None
+
+
+def _embedding_disabled():
+    return str(os.environ.get("PHYMATHIA_EMBEDDING") or "").strip().lower() in ("0", "off", "false")
+
+
+def model_status():
+    """本地向量模型状态（仅 stat，不加载推理引擎，供设置/数据面板展示）。"""
+    target = model_target_dir()
+    active_dir = _model_dir()
+    files = {}
+    for name in (_MODEL_FILE, _TOKENIZER_FILE):
+        try:
+            st = (target / name).stat()
+            files[name] = {"present": True, "bytes": int(st.st_size)}
+        except OSError:
+            files[name] = {"present": False, "bytes": 0}
+    disabled = _embedding_disabled()
+    return {
+        "model": EMBED_MODEL_TAG,
+        "installed": active_dir is not None,
+        "enabled": not disabled,
+        "active": bool(active_dir is not None and not disabled),
+        "targetDir": str(target),
+        "files": files,
+    }
 
 
 # ===== 进程级单例（双检锁，同 RapidOCR 的 _get_ocr_engine 模式——别在调用点重建） =====
@@ -189,7 +228,7 @@ def embed_texts(texts):
     「就要纯词面口径」的场景用）；调用方在 async 路由里必须 asyncio.to_thread
     包一层（模型首次加载亚秒～数秒、批推理毫秒～百毫秒级，不能阻塞事件循环）。
     """
-    if str(os.environ.get("PHYMATHIA_EMBEDDING") or "").strip().lower() in ("0", "off", "false"):
+    if _embedding_disabled():
         return None
     clean = [str(t or "").strip() for t in (texts or [])]
     clean = [t for t in clean if t]

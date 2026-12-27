@@ -389,6 +389,27 @@ check('账号悬空自愈/只读副作用：静态契约（启动链/标记头/�
     throw new Error('T449 数据面板缺摘要行／明细开关节点');
   }
   if (!panelhtml.includes('id="storageDebug" style="display:none;')) throw new Error('T449 明细块未默认隐藏');
+  // 2026-12-27：诊断包一键导出 + 本地向量模型一键下载/校验
+  if (!panelhtml.includes('id="diagBundleBtn"') || !panelhtml.includes('onclick="exportDiagnosticsBundle()"')) {
+    throw new Error('数据面板存储诊断区缺「导出诊断包」按钮');
+  }
+  if (!panelhtml.includes('id="embeddingModelBtn"') || !panelhtml.includes('id="embeddingModelStatus"')) {
+    throw new Error('数据面板缺本地向量模型状态/操作节点');
+  }
+  const diagFns = storagesrc.slice(storagesrc.indexOf('function _collectClientDiagnosticsSummary'), storagesrc.indexOf('window.exportDiagnosticsBundle'));
+  if (!diagFns.includes('/api/diagnostics/bundle') || !diagFns.includes('phymathia-diagnostics-')) {
+    throw new Error('exportDiagnosticsBundle 未接 /api/diagnostics/bundle 或文件名不合约');
+  }
+  const embFns = storagesrc.slice(storagesrc.indexOf('async function updateEmbeddingModelStatus'), storagesrc.indexOf('// ====== 一键脱敏诊断包'));
+  if (!storagesrc.includes('/api/embedding/status') || !storagesrc.includes('/api/embedding/download') || !storagesrc.includes('/api/embedding/verify')) {
+    throw new Error('本地向量模型前端缺状态/下载/校验三个接口接线');
+  }
+  if (!embFns.includes('_embeddingModelOnDone') && !storagesrc.includes("showToast('模型已就绪')")) {
+    throw new Error('模型下载完成缺成功收口提示');
+  }
+  if (!storagesrc.includes('updateEmbeddingModelStatus();') || !storagesrc.slice(storagesrc.indexOf('function updateDataStats'), storagesrc.indexOf('// ====== 本地向量模型')).includes('updateEmbeddingModelStatus()')) {
+    throw new Error('updateDataStats 未刷新本地向量模型状态');
+  }
   if (!fs.readFileSync('src/static/js/memory.js', 'utf8').includes("phyReadonlyBlock('清除记忆')")) throw new Error('memory.js 清除记忆缺查阅态闸门');
   // T163 后接入点按属主模块镜像：悬空标记头在 request_ctx.py，画像/查阅态在 profile_routes.py
   const ctxpy = fs.readFileSync('src/server/request_ctx.py', 'utf8');

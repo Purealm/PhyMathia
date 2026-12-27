@@ -158,7 +158,7 @@ python3 src/main.py
 - **云端 API**：选一个预设供应商（DeepSeek / 智谱 GLM / Kimi / 通义千问 / OpenAI / OpenRouter / Google Gemini / Anthropic / Groq 等）填密钥即可；任意其他 OpenAI 兼容接口可在「手动添加」里填 Base URL、API Key 与模型名；
 - **本地模型**：在「手动添加」里指向本地 Ollama（或兼容）端点，例如 `http://localhost:11434/v1`，即可完全本机推理。
 
-> **关于本地向量模型**：知识大陆的语义检索与自动海域路由使用可选的本地向量模型（`bge-small-zh-v1.5`，int8 ONNX，约 24 MB）。它**不随仓库分发，也不会自动下载**。需要启用时，从 [`Xenova/bge-small-zh-v1.5`](https://huggingface.co/Xenova/bge-small-zh-v1.5) 下载 `onnx/model_quantized.onnx`（慢可用 `hf-mirror.com` 镜像）并改名为 `model_int8.onnx`，与 `tokenizer.json` 一起放进 `models/bge-small-zh-v1.5/`，或用环境变量 `PHYMATHIA_EMBEDDING_DIR` 指向同时含这两个文件的目录。未配置时自动降级为字面匹配，核心功能不受影响；设 `PHYMATHIA_EMBEDDING=0` 可显式关闭向量证据。
+> **关于本地向量模型**：知识大陆的语义检索与自动海域路由使用可选的本地向量模型（`bge-small-zh-v1.5`，int8 ONNX，约 24 MB）。它**不随仓库分发**，需要启用时：点顶栏「数据」→ 数据管理面板底部的「本地向量模型」→「下载模型」，会自动从 `huggingface.co`（失败回退 `hf-mirror.com`）下载并按 SHA-256 校验两个文件到 `models/bge-small-zh-v1.5/`；也可以用命令行 `node scripts/ops/py.mjs scripts/ops/fetch_embedding_model.py`（`--verify` 只校验、`--force` 强制重下）。想手动放置时，从 [`Xenova/bge-small-zh-v1.5`](https://huggingface.co/Xenova/bge-small-zh-v1.5) 下载 `onnx/model_quantized.onnx` 改名 `model_int8.onnx`，与 `tokenizer.json` 一起放进该目录，或用环境变量 `PHYMATHIA_EMBEDDING_DIR` 指向其他目录。未配置时自动降级为字面匹配，核心功能不受影响；设 `PHYMATHIA_EMBEDDING=0` 可显式关闭向量证据。
 
 ### 建议的第一次体验路线
 

@@ -289,7 +289,7 @@
   <!-- phi-pet.js 必须先于 app.js：两个都是 defer，按文档顺序执行；harness.js 建主页面
        桌宠时运行时取 PhiPet.html()，晚加载会只剩空壳（2026-12-13 实踩）。 -->
   <script src="/phi/phi-pet.js?v=937a3bbb" defer></script>
-  <script src="/dist/app.js?v=2d9970e8" defer></script>
+  <script src="/dist/app.js?v=880c920b" defer></script>
   <script>
     // app.js 改 defer 后本脚本先于它执行，而 APP_VERSION 是 config.js 的顶层
     // const——内联脚本无法加 defer，只能等 DOMContentLoaded：所有 defer 脚本
@@ -904,11 +904,26 @@
              点「查看明细」才展开；updateStorageDebug/toggleStorageDebug 在 ui-backup.js。 -->
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
           <div style="font-size:11px;color:var(--text-secondary);">存储诊断</div>
-          <button type="button" id="storageDebugToggle" onclick="toggleStorageDebug()"
-            style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 4px;">查看明细</button>
+          <div style="display:flex;align-items:center;gap:2px;">
+            <button type="button" id="storageDebugToggle" onclick="toggleStorageDebug()"
+              style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 4px;">查看明细</button>
+            <!-- 2026-12-27：一键脱敏诊断包（服务端日志尾部＋版本/存储体检摘要，脱敏后下载给排查用） -->
+            <button type="button" id="diagBundleBtn" onclick="exportDiagnosticsBundle()" title="导出脱敏诊断包"
+              style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 4px;">导出诊断包</button>
+          </div>
         </div>
         <div id="storageSummary" style="font-size:12px;color:var(--text-secondary);margin-top:4px;"></div>
         <div id="storageDebug" style="display:none;font-size:11px;color:var(--text-secondary);line-height:1.6;font-family:monospace;margin-top:6px;"></div>
+      </div>
+      <!-- 本地向量模型（2026-12-27）：可选 bge-small-zh-v1.5 语义检索模型一键下载/校验，
+           未安装时自动降级字面匹配。状态与按钮逻辑在 ui-backup.js。 -->
+      <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="font-size:11px;color:var(--text-secondary);">本地向量模型</div>
+          <button type="button" id="embeddingModelBtn" onclick="embeddingModelAction()" title="下载向量模型"
+            style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 4px;">下载模型</button>
+        </div>
+        <div id="embeddingModelStatus" style="font-size:12px;color:var(--text-secondary);margin-top:4px;">正在读取…</div>
       </div>
     </div>
   </div>
