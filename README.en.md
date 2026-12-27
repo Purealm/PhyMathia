@@ -6,7 +6,7 @@
 [简体中文](README.md) | **English**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](https://www.python.org/)
 [![Zero CDN](https://img.shields.io/badge/CDN-Zero%20Dependency-success.svg)](#project-structure-and-tech-stack)
 
 **PhyMathia** is a locally hosted web app that turns linear AI chat into a growing network of understanding:
@@ -105,7 +105,7 @@ Living in the bottom-right corner of the canvas, **Φ (Phi)** can both edit your
 - **Formula Cheat Sheet**: Collects, normalizes, and deduplicates formulas automatically, each paired with plain-language notes.
 - **Adaptive Quizzes**: Generates multiple-choice questions directly from your canvases and formulas, prioritizing weak spots and past mistakes—with blind AI quality checks, mistake review, and global stats.
 - **Transparent Learner Profile**: Picks up recurring goals and weak points over time (repeated patterns solidify; single occurrences wait in a suggestion queue for your approval). Fully inspectable and clearable anytime.
-- **Multi-Account Support**: Canvases, libraries, quiz history, and profiles stay cleanly separated per account.
+- **Local Learning Profiles (Multi-Account)**: Canvases, libraries, quiz history, and learner profiles stay cleanly separated per profile on your machine (UI-level organization, not security-enforced multi-user isolation; see [`SECURITY.md`](SECURITY.md)).
 
 ![Knowledge Hub: extracted concepts with categories, search, and jump-to-canvas links](baseline/shots/readme-knowledge.jpg)
 
@@ -124,7 +124,7 @@ Living in the bottom-right corner of the canvas, **Φ (Phi)** can both edit your
 
 ### Prerequisites
 
-- **Python 3.10+** (examples use `python3`; use `python` on Windows)
+- **Python 3.11+** (examples use `python3`; use `python` on Windows)
 - Any modern browser (Chrome, Edge, or Firefox)
 - **No Node.js required**: prebuilt frontend bundles are committed to the repo; Node is only needed if you modify frontend source files.
 
@@ -155,7 +155,7 @@ All dependencies are declared in `pyproject.toml` (Python ≥ 3.11 required).
 
 Open **http://localhost:5050** in your browser.
 
-- Custom port: `python3 src/main.py -p 8080` (or `PHYMATHIA_PORT=8080 ./start.sh`).
+- Custom port: `python3 src/main.py -p 8080` (or set `PHYMATHIA_PORT=8080` before running `./start.sh` or `start.bat`).
 - Runtime data (sessions, knowledge library, formulas) is created automatically under `data/`—no database setup required.
 
 ### Configure a Model

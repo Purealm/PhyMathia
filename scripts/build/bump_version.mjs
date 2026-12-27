@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // 版本号唯一入口（2026-11-25，用户要求「能快速改版本号的入口」）。
 //
-// 版本号在四个源里各存一份，手工改容易漏：
+// 版本号在五个源里各存一份，手工改容易漏：
 //   src/static/js/config.js      APP_VERSION（前端真相源，About 页/导出元信息/构建产物）
 //   package.json / package-lock  npm 版本
 //   src/server/llm_common.py     PHYMATHIA_USER_AGENT（opencode.ai 出网 UA）
+//   pyproject.toml               [project].version（Python 包版本）
 //
 // 用法：
 //   node scripts/build/bump_version.mjs 1.5.2      # 指定版本
@@ -28,6 +29,7 @@ const CONFIG = path.join(ROOT, 'src/static/js/config.js');
 const PKG = path.join(ROOT, 'package.json');
 const LOCK = path.join(ROOT, 'package-lock.json');
 const LLM = path.join(ROOT, 'src/server/llm_common.py');
+const PYPROJECT = path.join(ROOT, 'pyproject.toml');
 const DIST = path.join(ROOT, 'src/static/dist');
 
 const args = process.argv.slice(2);
@@ -67,12 +69,14 @@ function sources() {
   const pkg = JSON.parse(readText(PKG));
   const lock = JSON.parse(readText(LOCK));
   const ua = readText(LLM).match(/PHYMATHIA_USER_AGENT = "PhyMathia\/([^"]+)"/);
+  const pyproj = readText(PYPROJECT).match(/^version\s*=\s*"([^"]+)"/m);
   return {
     config: currentVersion(),
     packageJson: String(pkg.version || ''),
     packageLock: String(lock.version || ''),
     packageLockRoot: String((lock.packages && lock.packages[''] && lock.packages[''].version) || ''),
     userAgent: ua ? ua[1] : '',
+    pyproject: pyproj ? pyproj[1] : '',
   };
 }
 
@@ -84,6 +88,7 @@ function checkSync() {
     ['package-lock.json version', s.packageLock],
     ['package-lock packages[""].version', s.packageLockRoot],
     ['llm_common.py PHYMATHIA_USER_AGENT', s.userAgent],
+    ['pyproject.toml version', s.pyproject],
   ];
   const bad = rows.filter(([, v]) => v !== s.config);
   for (const [name, v] of rows) console.log((v === s.config ? '✓ ' : '❌ ') + name + ' = ' + (v || '(缺失)'));
@@ -91,7 +96,7 @@ function checkSync() {
     console.error('❌ 版本号不同步：以 config.js 的 ' + s.config + ' 为准');
     process.exit(1);
   }
-  console.log('✓ 四处版本号一致：' + s.config);
+  console.log('✓ 五处版本号一致：' + s.config);
 }
 
 if (checkOnly) { checkSync(); process.exit(0); }
@@ -130,6 +135,11 @@ const nextLlm = readText(LLM).replace(
   'PHYMATHIA_USER_AGENT = "PhyMathia/' + target + '"'
 );
 if (nextLlm === readText(LLM)) fail('llm_common.py UA 行未替换');
+const nextPyproject = readText(PYPROJECT).replace(
+  /^version\s*=\s*"[^"]+"/m,
+  'version = "' + target + '"'
+);
+if (nextPyproject === readText(PYPROJECT)) fail('pyproject.toml version 行未替换');
 
 console.log('版本号：' + cur + ' → ' + target + (dryRun ? '（dry-run，不写文件）' : ''));
 
@@ -138,7 +148,8 @@ if (!dryRun) {
   fs.writeFileSync(PKG, JSON.stringify(pkg, null, 2) + '\n');
   fs.writeFileSync(LOCK, JSON.stringify(lock, null, 2) + '\n');
   fs.writeFileSync(LLM, nextLlm);
-  console.log('✓ 已写：config.js / package.json / package-lock.json / llm_common.py');
+  fs.writeFileSync(PYPROJECT, nextPyproject);
+  console.log('✓ 已写：config.js / package.json / package-lock.json / llm_common.py / pyproject.toml');
 }
 
 // 旧号残留扫描（只告警）：dist 由构建覆盖；docs/日志里的历史版本号属正常。

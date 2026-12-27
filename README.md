@@ -8,7 +8,7 @@
 **仓库地址：<https://github.com/Purealm/PhyMathia>**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](https://www.python.org/)
 [![零 CDN 依赖](https://img.shields.io/badge/CDN-%E9%9B%B6%E4%BE%9D%E8%B5%96-success.svg)](#技术栈)
 
 PhyMathia 是一个本地部署的 Web 应用：对每一个问题，AI **同时**从「物理直觉」和「数学本质」两条路径给出解释，并且不把回答一丢了事——每次完整回答会在一块**可拖拽、可缩放的探索网画布**上生长成一簇知识节点，你的每一次追问、每一次「没看懂」，都会从对应气泡上长出新分支。学到哪里，网就织到哪里；学过的知识还会跨会话沉淀到一张「知识大陆」上，长成你自己的知识地图。
@@ -98,7 +98,7 @@ AI 能力接入即用——在「模型设置」里添加一个模型即可开�
 - **公式速查**：自动收集对话中的公式，标准化去重，每条附中文说明；
 - **知识检测**：基于你画布里的知识点和公式出选择题，按掌握度与错题自适应出题（薄弱点优先），AI 盲答校验题目质量；错题回顾 + 全局统计——检测不是打分，是照见「以为懂了、其实没懂」的地方；
 - **使用习惯**：用户画像从日常使用中顺带记住你的学习目标与薄弱点（多次出现才固化，单次先进建议区等你确认），驱动自适应出题与举例方向；面板里一切透明可控、可清除；
-- **多账号**：学习数据按账号隔离，各自的画布、知识库、检测记录与画像互不混淆。
+- **多学习档案（账号切换）**：学习数据按档案分目录存放，各自的画布、知识库、检测记录与画像互不混淆（面向本机防误混的逻辑隔离，非多用户安全权限隔离；详见 [`SECURITY.md`](SECURITY.md)）。
 
 ![知识总览：对话里的知识点自动提取入库，可分类、搜索、跳回来源画布](baseline/shots/readme-knowledge.jpg)
 
@@ -116,7 +116,7 @@ AI 能力接入即用——在「模型设置」里添加一个模型即可开�
 
 ### 准备
 
-- Python 3.10+（本手册统一写 `python3`；Windows 上改用 `python`）
+- Python 3.11+（本手册统一写 `python3`；Windows 上改用 `python`）
 - 浏览器一个（Chrome / Edge / Firefox 均可）
 - Node.js **不需要**——仓库已附带打包好的前端产物，只有改前端源码才需要重新构建（见下文[开发者须知](#开发者须知)）
 
@@ -147,7 +147,7 @@ python3 src/main.py
 
 依赖统一声明在 `pyproject.toml`（Python 需 ≥3.11）。
 
-启动后浏览器打开 **http://localhost:5050** 即可。想换端口用 `-p`，例如 `python3 src/main.py -p 8080`；一键启动换端口用 `PHYMATHIA_PORT=8080 ./start.sh`（Linux / macOS）。
+启动后浏览器打开 **http://localhost:5050** 即可。想换端口用 `-p`，例如 `python3 src/main.py -p 8080`；一键启动换端口可设 `PHYMATHIA_PORT=8080`（`PHYMATHIA_PORT=8080 ./start.sh`，Windows 下 `set PHYMATHIA_PORT=8080 && start.bat`）。
 
 首次启动会自动创建 `data/` 目录存放运行数据（会话、知识库、公式库等），无需手动初始化。
 

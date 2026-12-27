@@ -54,6 +54,7 @@ jobs:
           npm run check:load-order
           npm run check:ctx
           npm run check:important
+          node scripts/build/bump_version.mjs --check
 
       # 只卡本次新增/改动的行：同文件未改动行的存量告警不拦，避免碰老文件就被历史旧账卡红
       - name: Ruff check (changed Python lines)
@@ -130,13 +131,11 @@ jobs:
       - name: Python test suite
         run: python -m pytest tests/ -q
 
-      - name: InnerHTML safety report (non-blocking)
-        continue-on-error: true
-        run: npm run check:innerhtml
+      - name: InnerHTML safety ratchet
+        run: node scripts/gates/check_innerhtml.mjs --max 58
 
   frontend-smoke:
     name: Frontend Smoke
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

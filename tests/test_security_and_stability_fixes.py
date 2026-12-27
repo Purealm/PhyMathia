@@ -12,6 +12,7 @@
 import base64
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,7 +23,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from tests.route_test_base import RouteTestBase
-from server import llm_common
+from server import json_io, llm_common  # noqa: E402
 from harness import api as harness_api
 from harness import core as harness_core
 from harness import json_utils as harness_json
@@ -74,6 +75,45 @@ class TestSecurityAndStabilityFixes(RouteTestBase):
             headers={"Origin": "http://127.0.0.1:5050"},
         )
         self.assertEqual(r4.status_code, 200)
+
+    def test_cors_and_csrf_block_other_local_ports(self):
+        # 本机其他端口的网页不能借宽泛 CORS 跨域读取配置或发起写请求
+        cross_port = "http://localhost:3000"
+        r_get = self.client.get("/api/models/config", headers={"Origin": cross_port})
+        self.assertNotEqual(r_get.headers.get("access-control-allow-origin"), cross_port)
+
+        r_post = self.client.post(
+            "/api/kv/test_cross_port",
+            json={"value": "blocked"},
+            headers={"Origin": cross_port},
+        )
+        self.assertEqual(r_post.status_code, 403)
+
+        same_port = "http://localhost:5050"
+        r_ok = self.client.get("/health", headers={"Origin": same_port})
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.headers.get("access-control-allow-origin"), same_port)
+
+    def test_health_reports_checks_and_degraded_on_corruption(self):
+        r_ok = self.client.get("/health")
+        self.assertEqual(r_ok.status_code, 200)
+        body = r_ok.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(body["checks"]["data_dir_writable"])
+        self.assertEqual(body["checks"]["corrupt_file_count"], 0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_file = Path(tmpdir) / "broken_health_check.json"
+            bad_file.write_text("{corrupt", encoding="utf-8")
+            try:
+                json_io.read_json_file(bad_file, {}, strict=False)
+                r_deg = self.client.get("/health")
+                self.assertEqual(r_deg.status_code, 200)
+                deg_body = r_deg.json()
+                self.assertEqual(deg_body["status"], "degraded")
+                self.assertGreaterEqual(deg_body["checks"]["corrupt_file_count"], 1)
+            finally:
+                json_io._clear_track(bad_file)
 
     def test_validate_model_target_ssrf_ipv6_and_fail_closed(self):
         with self.assertRaises(ValueError):

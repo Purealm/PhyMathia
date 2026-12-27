@@ -677,7 +677,18 @@ let harnessLastAppliedReport = null;
     if (stickBottom) chat.scrollTop = chat.scrollHeight;
   }
 
+  function _escapeJsAttr(val) {
+    return _escapeHtml(
+      String(val == null ? '' : val)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')
+    );
+  }
+
   function _historyMessageHtml(entry, currentOpsId) {
+    const safeIdAttr = _escapeJsAttr(entry.id || '');
     let actions = '';
     // T99：手动停止后留下的半截回答——给「从中断处继续」出口（不发请求的静态
     // 条目没有这套按钮，唯独这个）
@@ -685,9 +696,9 @@ let harnessLastAppliedReport = null;
       actions += '<button type="button" class="graph-harness-continue-btn" onclick="continueHarnessInterrupted()">▶ 从中断处继续</button>';
     }
     if (entry.role === 'assistant' && entry.decision === 'pending' && (entry.operations || []).length) {
-      actions += '<button type="button" onclick="previewHarnessSuggestion(\'' + entry.id + '\')">查看预览</button>'
-        + '<button type="button" onclick="keepHarnessSuggestion(\'' + entry.id + '\')">保留修改</button>'
-        + '<button type="button" onclick="discardHarnessSuggestion(\'' + entry.id + '\')">不保留修改</button>';
+      actions += '<button type="button" onclick="previewHarnessSuggestion(\'' + safeIdAttr + '\')">查看预览</button>'
+        + '<button type="button" onclick="keepHarnessSuggestion(\'' + safeIdAttr + '\')">保留修改</button>'
+        + '<button type="button" onclick="discardHarnessSuggestion(\'' + safeIdAttr + '\')">不保留修改</button>';
     }
     if (entry.role === 'assistant' && (entry.decision === 'keep' || entry.decision === 'discard')) {
       actions += '<span class="graph-harness-decision">' + (entry.decision === 'keep' ? '已保留' : '已忽略') + '</span>';
@@ -698,20 +709,20 @@ let harnessLastAppliedReport = null;
     if (entry.role === 'assistant' && entry.noOpsScope
         && Array.isArray(entry.noOpsScope.retryFocusIds) && entry.noOpsScope.retryFocusIds.length) {
       actions += '<button type="button" class="graph-harness-noops-retry" title="用发送时的选中重试"'
-        + ' onclick="retryHarnessNoOpsWithSelection(\'' + _escapeHtml(entry.id || '') + '\')">带选中节点重试</button>';
+        + ' onclick="retryHarnessNoOpsWithSelection(\'' + safeIdAttr + '\')">带选中节点重试</button>';
     }
     if (entry.role === 'assistant' && entry.decision === 'discard') {
-      actions += '<button type="button" onclick="reapplyHarnessSuggestion(\'' + entry.id + '\')">重新应用</button>'
-        + '<button type="button" onclick="restoreHarnessSuggestion(\'' + entry.id + '\')">恢复为待处理</button>';
+      actions += '<button type="button" onclick="reapplyHarnessSuggestion(\'' + safeIdAttr + '\')">重新应用</button>'
+        + '<button type="button" onclick="restoreHarnessSuggestion(\'' + safeIdAttr + '\')">恢复为待处理</button>';
     }
     if (entry.role === 'assistant') {
       const fb = entry.feedback || '';
       actions += '<span class="graph-harness-feedback">'
-        + '<button type="button" class="graph-harness-feedback-btn' + (fb === 'good' ? ' active-good' : '') + '" onclick="_sendHarnessFeedback(\'' + entry.id + '\', \'good\')" title="这次回答有用">👍</button>'
-        + '<button type="button" class="graph-harness-feedback-btn' + (fb === 'bad' ? ' active-bad' : '') + '" onclick="_sendHarnessFeedback(\'' + entry.id + '\', \'bad\')" title="没懂/改错了，点这里反馈">👎</button>'
+        + '<button type="button" class="graph-harness-feedback-btn' + (fb === 'good' ? ' active-good' : '') + '" onclick="_sendHarnessFeedback(\'' + safeIdAttr + '\', \'good\')" title="这次回答有用">👍</button>'
+        + '<button type="button" class="graph-harness-feedback-btn' + (fb === 'bad' ? ' active-bad' : '') + '" onclick="_sendHarnessFeedback(\'' + safeIdAttr + '\', \'bad\')" title="没懂/改错了，点这里反馈">👎</button>'
         + '</span>';
     }
-    actions += '<button type="button" onclick="deleteHarnessHistoryEntry(\'' + entry.id + '\')">删除记录</button>';
+    actions += '<button type="button" onclick="deleteHarnessHistoryEntry(\'' + safeIdAttr + '\')">删除记录</button>';
     const meta = entry.role === 'assistant'
       ? '<div class="graph-harness-meta">' + _escapeHtml(_harnessPhaseLabel(entry.phase)) + '</div>'
       : '';

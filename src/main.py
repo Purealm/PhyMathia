@@ -1,5 +1,5 @@
 """
-PhyMathia Web Application - 物理数学双域解释与可视化助手 (离线测试版)
+PhyMathia Web Application - 物理数学双域解释与可视化助手
 
 模型在「模型设置」中配置（支持自定义 OpenAI 兼容模型）。
 数据持久化使用 JSON 文件存储，无需 Supabase 或任何外部服务。
@@ -42,7 +42,7 @@ from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/
 from server import usage_stats  # noqa: E402  共享层：token 用量与缓存命中计量落盘
 
 from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, storage, trash  # noqa: F401
-from server.config import ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS
+from server.config import DATA_DIR, ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS  # noqa: E402
 from server.knowledge import _dedupe_knowledge_file
 from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
 from server.generation_tasks import router as generation_tasks_router  # noqa: F401  484 生成断点续跑：探活/重接流/取消
@@ -276,7 +276,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="PhyMathia",
-    description="物理数学双域解释与可视化助手 (离线测试版)",
+    description="物理数学双域解释与可视化助手",
     lifespan=lifespan,
 )
 
@@ -293,10 +293,40 @@ app.include_router(context_preview_router)  # 开发调试用，正式版可删
 # （harness/api.py 的 payload.context 优先、app.state 兜底的取值口不变）。
 app.state.harness_context = PHI_CONTEXT
 
+def _resolve_active_port() -> int:
+    """解析本服务监听端口：命令行 -p/--port 优先，其次 PHYMATHIA_PORT，默认 5050。"""
+    argv = sys.argv[1:]
+    for idx, arg in enumerate(argv):
+        if arg in ("-p", "--port") and idx + 1 < len(argv):
+            try:
+                port = int(argv[idx + 1])
+                if 1 <= port <= 65535:
+                    return port
+            except ValueError:
+                pass
+        elif arg.startswith("--port="):
+            try:
+                port = int(arg.split("=", 1)[1])
+                if 1 <= port <= 65535:
+                    return port
+            except ValueError:
+                pass
+    try:
+        port = int(os.environ.get("PHYMATHIA_PORT", "5050"))
+        if 1 <= port <= 65535:
+            return port
+    except ValueError:
+        pass
+    return 5050
+
+
+_ACTIVE_PORT = _resolve_active_port()
+_LOCAL_ORIGIN_PATTERN = rf"^https?://(localhost|127\.0\.0\.1|\[::1\]):{_ACTIVE_PORT}$"
+
 app.add_middleware(
     CORSMiddleware,
-    # 仅允许本机来源（服务只绑定 127.0.0.1），避免外部网页跨域读取本地 API
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    # 仅允许本机当前服务端口来源（服务只绑定 127.0.0.1），避免本机其他端口网页跨域读取配置与数据
+    allow_origin_regex=_LOCAL_ORIGIN_PATTERN,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -313,7 +343,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 # 局域网访问，绑定地址与这里白名单要一起改。tests 的 TestClient 已统一指到
 # 127.0.0.1（base_url），与真实 localhost 语义一致。
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
-_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.IGNORECASE)
+_LOCAL_ORIGIN_RE = re.compile(_LOCAL_ORIGIN_PATTERN, re.IGNORECASE)
 _CSRF_MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 
@@ -463,7 +493,33 @@ async def chat_ui(request: Request):
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "message": "PhyMathia is running"}
+    data_writable = False
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        data_writable = os.access(DATA_DIR, os.W_OK)
+    except OSError:
+        data_writable = False
+    active_corruptions = json_io.list_active_corruptions()
+    checks = {
+        "data_dir_writable": data_writable,
+        "corrupt_file_count": len(active_corruptions),
+    }
+    if not data_writable:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "message": "PhyMathia data directory is not writable",
+                "checks": checks,
+            },
+        )
+    if active_corruptions:
+        return {
+            "status": "degraded",
+            "message": "PhyMathia is running with quarantined storage corruption",
+            "checks": checks,
+        }
+    return {"status": "ok", "message": "PhyMathia is running", "checks": checks}
 
 
 # ====== 业务路由（T163 拆分：模型对话 / 用户数据 / 知识内容 / 画像备份四域）======
@@ -518,8 +574,8 @@ except Exception as _trash_e:
 
 # ====== 启动 ======
 def parse_args():
-    parser = argparse.ArgumentParser(description="Start PhyMathia (offline test mode)")
-    parser.add_argument("-p", "--port", type=int, default=5050, help="Server port")
+    parser = argparse.ArgumentParser(description="Start PhyMathia")
+    parser.add_argument("-p", "--port", type=int, default=_ACTIVE_PORT, help="Server port")
     parser.add_argument("--reload", action="store_true", help="Enable auto reload")
     parser.add_argument("--no-file-log", action="store_true",
                         help="Disable rotating file logging (logs/server-<port>.log)")
@@ -537,7 +593,7 @@ if __name__ == "__main__":
             _log_config = _server_log_config(_log_file)
             dictConfig(_log_config)
     logger.info("=" * 50)
-    logger.info("PhyMathia (Offline Test Mode)")
+    logger.info("PhyMathia")
     logger.info(f"  - Port: {args.port}")
     logger.info("  - 模型：需在「模型设置」中配置（支持 OpenAI 兼容接口）")
     logger.info("=" * 50)
