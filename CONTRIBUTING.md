@@ -6,8 +6,9 @@
 
 ## 硬规则
 
-1. **启动**：`python3 src/main.py -p 5050`（本机无 `python` 命令；Windows 上若提示找不到，
-   改用 `py -3`）。服务**不带 `--reload`**，改完 `src/main.py` 或后端 `.py` 要杀掉旧进程重启。
+1. **启动**：`node scripts/ops/py.mjs src/main.py -p 5050`（自动用项目虚拟环境
+   `.venv-windows/Scripts/python.exe` / `.venv-linux/bin/python`；别直接用 PATH 里的 `python3`，
+   WorkBuddy 沙箱会把它顶成自带的 3.13 裸环境，没有项目依赖）。服务**不带 `--reload`**，改完 `src/main.py` 或后端 `.py` 要杀掉旧进程重启。
    提示词是代码内常量（`src/server/prompts.py` 与 `harness/prompts.py`，两份别改混；
    旧的 `src/system prompt.md` 已退役）。冒烟：`curl -s localhost:5050/health`。
 2. **前端是打包产物**：页面只加载 `/dist/app.js`。改 `src/static/js/*.js` 后
@@ -28,7 +29,7 @@
 ## 验证
 
 ```bash
-python3 -m pytest tests/ -q          # 后端单测
+node scripts/ops/py.mjs -m pytest tests/ -q          # 后端单测
 node scripts/gates/frontend_smoke.mjs      # 前端冒烟（需先 npm install）
 ```
 
@@ -48,7 +49,7 @@ node scripts/gates/frontend_smoke.mjs      # 前端冒烟（需先 npm install�
 | `scripts/gates/review_viewer_readonly.mjs` | 查看器只读模式 |
 | `scripts/bench/continent_regression.mjs` | 知识大陆 |
 
-性能数字用 `python3 scripts/bench/perf_profile_baseline.py` 现测。
+性能数字用 `node scripts/ops/py.mjs scripts/bench/perf_profile_baseline.py` 现测。
 
 给 `scripts/gates/frontend_smoke.mjs` 加用例时，共享 localStorage 键且会 `await` 的用例必须放在文件末尾的
 「串行边界」段，否则会与在途的异步用例互踩。改完跑全量再收尾。

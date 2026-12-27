@@ -6,7 +6,7 @@
 // （2026-10-26 实踩：default 账号 8 台设备的模型名单被 mock 整包顶掉，见
 // docs/日志/2026-10-26.md）。所以凡开页面的脚本一律自带第二实例，绝不默认连 5050。
 //
-// 做法：把 src/＋harness/ 拷进系统临时目录、在那里起 python3 src/main.py——
+// 做法：把 src/＋harness/ 拷进系统临时目录、在那里起 src/main.py（解释器经 ../ops/py.mjs 解析项目 venv，避开沙箱 PATH 的托管 3.13）——
 // config.py 的 DATA_DIR 按代码副本位置解析，data/ 自然落在临时区，真实 data/ 零写入。
 // 与 review_tasks_e2e.mjs / verify_stream_interrupt_persist.mjs 等早已在用的内联写法
 // 同一套，收敛到这里免得五份拷贝各自漂移。
@@ -26,6 +26,7 @@ import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePython } from '../ops/py.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -52,7 +53,7 @@ export async function startIsolatedServer({ port, label = 'phymathia-test', copy
     if (existsSync(from)) cpSync(from, join(workDir, 'data', d), { recursive: true });
   }
 
-  const proc = spawn('python3', ['src/main.py', '-p', String(port)], {
+  const proc = spawn(resolvePython(), ['src/main.py', '-p', String(port)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
     // env：给用例调服务端常量用（如 484 的宽限/清扫间隔 env 覆盖），叠加在真实环境上
     env: { ...process.env, ...env },

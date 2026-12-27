@@ -7,7 +7,7 @@
     "build:muya": "node scripts/build/build_muya.mjs",
     "build:viewer": "node scripts/build/build_viewer.mjs",
     "verify:muya": "node scripts/gates/verify_muya_bundle.mjs",
-    "verify": "tsc --noEmit && node scripts/gates/check_ts_ratchet.mjs && node scripts/gates/check_load_order.mjs && node scripts/gates/check_context_budget.mjs && node scripts/gates/style_debt.mjs --check-important && node scripts/gates/frontend_smoke.mjs && python3 -m pytest tests/ -q",
+    "verify": "tsc --noEmit && node scripts/gates/check_ts_ratchet.mjs && node scripts/gates/check_load_order.mjs && node scripts/gates/check_context_budget.mjs && node scripts/gates/style_debt.mjs --check-important && node scripts/gates/frontend_smoke.mjs && node scripts/ops/py.mjs -m pytest tests/ -q",
     "check:types": "tsc --noEmit",
     "check:load-order": "node scripts/gates/check_load_order.mjs",
     "check:ctx": "node scripts/gates/check_context_budget.mjs",
