@@ -122,6 +122,23 @@ async function main() {
     }
     console.log('网关就绪，模型：' + MODEL.provider + '/' + MODEL.model + '\n');
 
+    // 密钥后端代管（2026-12-27）：通过 /api/models/config 把测试模型与密钥写入后端 auth.json，
+    // 浏览器 localStorage 仅存脱敏配置，由后端按 model_config_id 代注密钥。
+    const seedAct = {};
+    for (const s of SLOTS) seedAct[s] = MODEL.id;
+    const seedResp = await fetch(BASE + '/api/models/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userModels: [MODEL],
+        modelGroupKeys: {},
+        activeModels: seedAct,
+        disabledProviders: {},
+        clearKeys: [],
+      }),
+    });
+    if (!seedResp.ok) throw new Error('后端模型种子写入失败：HTTP ' + seedResp.status);
+
     browser = await chromium.launch();
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
     const pageErrors = [];
@@ -148,6 +165,8 @@ async function main() {
     // 参数传**对象**不传数组：playwright 的 addInitScript 会把数组实参再包一层，
     // 于是 `([model, slots]) => {}` 解出来 slots 是 undefined，模型静默配不上
     //（第一版就这么栽的：报的是「槽位读到 null」，看不出是种子没写进去）。
+    const sanitizedModel = { ...MODEL, hasKey: !!MODEL.apiKey };
+    delete sanitizedModel.apiKey;
     await page.addInitScript((cfg) => {
       try {
         localStorage.setItem('phymathia_user_models', JSON.stringify([cfg.model]));
@@ -157,7 +176,7 @@ async function main() {
         localStorage.setItem('phymathia_onboarding_done', '1');
         localStorage.setItem('phymathia_guide_seen', '1');
       } catch (e) { console.error('[verify] 模型种子写入失败：' + e.message); }
-    }, { model: MODEL, slots: SLOTS });
+    }, { model: sanitizedModel, slots: SLOTS });
     await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof window.startQuestionWorkflow === 'function'
       || typeof window.sendGraphNewSession === 'function', null, { timeout: 20000 });

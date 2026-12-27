@@ -434,7 +434,8 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
           { role: 'user', content: `出题素材：\n${context}\n\n${weakProfileText ? '用户薄弱点（请优先出相关题目）：' + weakProfileText + '\n\n' : ''}${difficultyHint ? difficultyHint + '\n\n' : ''}请只基于素材中的具体知识点和公式生成检测题，不要讨论“出题素材”或“知识上下文”本身。\n\n公式格式要求：题干、选项、解析中的公式一律用 <formula>纯LaTeX</formula> 或 $...$ 包裹（如 $\\nabla \\cdot \\vec{F}$），禁止输出不带定界符的裸 LaTeX。` }
         ],
         provider: model.provider,
-        api_key: model.apiKey,
+        model_config_id: model.id || '',
+        api_key: '',
         model: model.model,
         base_url: model.baseUrl,
         thinking: getSlotThinkingForRole('quiz'),
@@ -911,7 +912,8 @@ async function _aiVerifyQuizQuestions(pool, questions) {
           { role: 'user', content: `出题素材：\n${context}\n\n待审核题目（不含正确答案）：\n${JSON.stringify(payload, null, 2)}\n\n题目里没有给出正确答案。请对每道题独立作答并裁定题目质量，按约定输出 reviews JSON。` }
         ],
         provider: model.provider,
-        api_key: model.apiKey,
+        model_config_id: model.id || '',
+        api_key: '',
         model: model.model,
         base_url: model.baseUrl,
         thinking: getSlotThinkingForRole('quiz'),

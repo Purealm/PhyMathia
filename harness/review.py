@@ -23,6 +23,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from server.http_client import get_http_client
+from server import model_auth
 from server.llm_common import (
     PROVIDER_BASE_URLS,
     estimate_tokens,
@@ -417,7 +418,18 @@ _EMPTY_REPLY_RETRY_REASON = (
 
 
 class HarnessError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status_code: Optional[int] = None,
+        http_status: Optional[int] = None,
+    ):
+        super().__init__(message)
+        if status_code is not None:
+            self.status_code = int(status_code)
+        if http_status is not None:
+            self.http_status = int(http_status)
 
 
 # ---- 步骤 5（2026-12-12）：错误类型统一口径 ----
@@ -514,17 +526,32 @@ def _supports_json_mode(provider: str) -> bool:
 
 
 
-def _resolve_model(model: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _resolve_model(model: Optional[Dict[str, Any]], account: str = "default") -> Dict[str, Any]:
     model = model or {}
     provider = str(model.get("provider") or "deepseek").strip()
     model_name = str(model.get("model") or model.get("model_name") or "deepseek-chat").strip()
     base_url = str(model.get("base_url") or model.get("baseUrl") or "").strip()
     api_key = str(model.get("api_key") or model.get("apiKey") or "").strip()
-    # 服务端密钥回退（唯一实现在 llm_common.resolve_api_key）：宽口径识别
-    # opencode-go（hy3/hy3-preview 必须带 Bearer，否则上游返回 401 "Invalid
-    # API key"），别家 env 都没配时末位回退 DEEPSEEK_API_KEY；免费 opencode
-    # （zen/v1）不需要 key。前端可留空密钥，靠这里的环境变量兜底。
-    api_key, env_key_used = resolve_api_key(provider, api_key, base_url, wide_go=True, deepseek_last_resort=True)
+    model_config_id = str(model.get("model_config_id") or model.get("modelConfigId") or "").strip()
+    # 统一四级密钥解析（server.model_auth.resolve_request_api_key）：
+    # 请求显式新 key → 当前账号 auth.json 按 model_config_id / provider 补钥（含 origin 锁）→ .env 兜底
+    try:
+        api_key, base_url, env_key_used, _used_saved = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=api_key,
+            base_url=base_url,
+            model_config_id=model_config_id,
+            model_name=model_name,
+            wide_go=True,
+            deepseek_last_resort=True,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HarnessError(
+            exc.detail,
+            status_code=exc.status_code,
+            http_status=exc.status_code,
+        ) from exc
     if not base_url:
         base_url = PROVIDER_BASE_URLS.get(provider, "")
     if not model_name:
@@ -592,12 +619,16 @@ def _sanitize_fallback_models(raw: Any) -> Optional[list]:
         model_name = str(item.get("model") or item.get("model_name") or "").strip()
         if not model_name:
             continue
-        cleaned.append({
+        entry = {
             "provider": str(item.get("provider") or "").strip(),
             "api_key": str(item.get("api_key") or item.get("apiKey") or "").strip(),
             "model": model_name,
             "base_url": str(item.get("base_url") or item.get("baseUrl") or "").strip(),
-        })
+        }
+        mid = str(item.get("model_config_id") or item.get("modelConfigId") or "").strip()
+        if mid:
+            entry["model_config_id"] = mid
+        cleaned.append(entry)
         if len(cleaned) >= 2:
             break
     return cleaned or None
@@ -2497,7 +2528,7 @@ async def review_graph(
     coach_block = prep["coach_block"]
 
     full_context = str(context or "")
-    resolved_model = _resolve_model(model)
+    resolved_model = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
     _apply_thinking_default(resolved_model, thinking)
     provider = resolved_model["provider"]
 
@@ -2594,7 +2625,7 @@ async def review_graph(
         if candidate_index > 0:
             candidate = fallback_candidates[candidate_index - 1]
             try:
-                switched = _resolve_model(candidate)
+                switched = _resolve_model(candidate, account=account)
             except HarnessError as cfg_exc:
                 # 候选配置非法（未知 provider 且无 base_url、远程端点非 https
                 # 等）＝不是可运行的模型：发提示并跳过，继续试下一个候选
@@ -2877,6 +2908,7 @@ async def resolve_focus(
     retries: int = 1,
     context: str = "",
     level: str = "",
+    account: str = "default",
 ) -> Dict[str, Any]:
     current = normalize_snapshot(snapshot)
 
@@ -2895,7 +2927,7 @@ async def resolve_focus(
 
     node_ids = {node["id"] for node in current["nodes"]}
     full_context = str(context or "")
-    resolved_model = _resolve_model(model)
+    resolved_model = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
     json_mode = _supports_json_mode(resolved_model["provider"])
     retries = max(0, min(int(retries) if isinstance(retries, int) else 2, 4))
     last_errors = []

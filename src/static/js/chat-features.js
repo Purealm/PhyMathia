@@ -521,14 +521,16 @@
         const payload = { ...basePayload };
         if (agentModel) {
           payload.provider = agentModel.provider;
-          payload.api_key = agentModel.apiKey;
+          payload.model_config_id = agentModel.id || '';
+          payload.api_key = '';
           payload.model = agentModel.model;
           payload.base_url = agentModel.baseUrl;
         }
         // 公式描述模型（可选）：为公式速查库中的公式生成简要描述
         if (descriptorModel) {
           payload.descriptor_provider = descriptorModel.provider;
-          payload.descriptor_api_key = descriptorModel.apiKey;
+          payload.descriptor_model_config_id = descriptorModel.id || '';
+          payload.descriptor_api_key = '';
           payload.descriptor_model = descriptorModel.model;
           payload.descriptor_base_url = descriptorModel.baseUrl;
         }

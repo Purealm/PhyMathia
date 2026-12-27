@@ -266,7 +266,9 @@ check('model-add：组密钥写入同步到组内全部条目（组外不触碰�
   const after = sandbox.getAllModels();
   if (!after.filter(m => m.provider === 'opencode-go').every(m => m.hasKey)) return false;
   if (after.filter(m => m.provider !== 'opencode-go').some(m => m.hasKey)) return false; // 组外不得被污染
-  if (JSON.parse(sandbox.localStorage.getItem('phymathia_model_group_keys'))['opencode-go'] !== 'sk-group-test') return false;
+  if (!sandbox.hasGroupKey('opencode-go')) throw new Error('hasGroupKey 未标记组密钥已配置');
+  if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) throw new Error('localStorage 不应落盘明文组密钥');
+  if (sandbox._modelsSyncBlob().modelGroupKeys['opencode-go'] !== 'sk-group-test') throw new Error('待同步 blob 应携带新输入组密钥');
   // 组密钥存在时，后加的条目自动继承（空密钥不覆盖组里已有密钥）
   const extra = sandbox.addModelsForProvider('opencode-go', '', goPreset.baseUrl, [{ model: 'late-added-model', label: '后加模型' }]);
   if (extra !== 1) throw new Error('后加条目应入库');
@@ -279,7 +281,8 @@ check('model-add：组密钥写入同步到组内全部条目（组外不触碰�
   const removed = sandbox.deleteModelGroup('opencode-go');
   if (removed !== 4) throw new Error('整组删除应清 4 条，实际 ' + removed);
   if (sandbox.getAllModels().some(m => m.provider === 'opencode-go')) throw new Error('整组删除后仍有残留');
-  if (JSON.parse(sandbox.localStorage.getItem('phymathia_model_group_keys') || '{}')['opencode-go'] !== undefined) throw new Error('组密钥未一并删除');
+  if (sandbox.hasGroupKey('opencode-go')) throw new Error('组密钥状态未一并删除');
+  if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) throw new Error('整组删除后 localStorage 不应残留组密钥');
   sandbox.localStorage.removeItem('phymathia_user_models');
   sandbox.localStorage.removeItem('phymathia_model_group_keys');
   return true;
@@ -315,24 +318,31 @@ check('model-key-guard：组密钥不覆盖单条目自有钥（继承口径）�
   ]);
   const own = sandbox.getAllModels().find(m => m.name.includes('自定义钥条目'));
   sandbox.updateUserModel(own.id, { apiKey: 'sk-own-override' });
-  // 改组密钥：继承的那条跟着换，自定义那条不许被冲掉
+  // 改组密钥：继承的那条跟着换，自定义那条不许被冲掉（且 localStorage 永不落明文）
   sandbox.saveGroupKey('opencode-go', 'sk-group-new');
-  if (sandbox.getModelById(own.id).apiKey !== 'sk-own-override') throw new Error('组密钥覆盖了单条目自有钥');
+  const blobMid = sandbox._modelsSyncBlob();
+  const ownInBlob = blobMid.userModels.find(m => m.id === own.id);
+  if (!ownInBlob || ownInBlob.apiKey !== 'sk-own-override') throw new Error('组密钥覆盖了单条目自有钥');
+  if (sandbox.getModelById(own.id).keySource !== 'model') throw new Error('单条目 keySource 应保持 model');
+  if (blobMid.modelGroupKeys['opencode-go'] !== 'sk-group-new') throw new Error('待同步组密钥未更新');
   const inherit = sandbox.getAllModels().find(m => m.name.includes('继承条目'));
-  if (sandbox.getModelById(inherit.id).apiKey !== 'sk-group-new') throw new Error('继承条目未跟随组密钥更新');
-  // 清空组密钥：继承条目清空并登记 clearKeys，自定义钥条目保留（且不入清单）
+  if (!sandbox.getModelById(inherit.id).hasKey || sandbox.getModelById(inherit.id).keySource !== 'group') throw new Error('继承条目未跟随组密钥状态');
+  if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-')) throw new Error('localStorage 泄露了明文密钥');
+  // 清空组密钥：组级清空登记 provider 进 clearKeys，继承条目失去组密钥，自定义钥条目保留（且不入清单）
   sandbox.saveGroupKey('opencode-go', '');
   const blob = sandbox._modelsSyncBlob();
-  if (!blob.clearKeys.includes(inherit.id)) throw new Error('清空继承条目钥未登记 clearKeys');
+  if (!blob.clearKeys.includes('opencode-go')) throw new Error('清空组密钥未登记 provider 进 clearKeys');
   if (blob.clearKeys.includes(own.id)) throw new Error('自定义钥条目不该进清空清单');
-  if (sandbox.getModelById(own.id).apiKey !== 'sk-own-override') throw new Error('清空组密钥把自定义钥也清了');
+  const ownAfter = blob.userModels.find(m => m.id === own.id);
+  if (!ownAfter || ownAfter.apiKey !== 'sk-own-override' || !sandbox.getModelById(own.id).hasKey) throw new Error('清空组密钥把自定义钥也清了');
+  if (sandbox.getModelById(inherit.id).hasKey) throw new Error('清空组密钥后继承条目仍标记 hasKey');
   sandbox.localStorage.removeItem('phymathia_user_models');
   sandbox.localStorage.removeItem('phymathia_model_group_keys');
   sandbox.localStorage.removeItem('phymathia_active_models');
   return true;
 });
 
-check('model-key-guard：回包补钥只填空位（服务端合并后本地镜像自愈）', () => {
+check('model-key-guard：回包状态对齐仅同步脱敏字段（服务端代管后不回传明文）', () => {
   sandbox.localStorage.removeItem('phymathia_user_models');
   sandbox.localStorage.removeItem('phymathia_model_group_keys');
   sandbox.localStorage.removeItem('phymathia_active_models');
@@ -340,14 +350,17 @@ check('model-key-guard：回包补钥只填空位（服务端合并后本地镜�
   const preset = sandbox.window.MODEL_PRESETS.deepseek;
   sandbox.addModelsForProvider('deepseek', '', preset.baseUrl, [{ model: 'm-1', label: '补钥模型' }]);
   const m = sandbox.getAllModels()[0];
-  if (sandbox.getModelById(m.id).apiKey) throw new Error('播种条目不该有钥');
-  sandbox._applyServerKeyMerge({ modelKeys: { [m.id]: 'sk-restored' }, groupKeys: { deepseek: 'sk-group-restored' } });
-  if (sandbox.getModelById(m.id).apiKey !== 'sk-restored') throw new Error('回包补钥未生效');
-  if (sandbox.getGroupKey('deepseek') !== 'sk-group-restored') throw new Error('回包组密钥未补回');
-  // 本地已有钥不被回包覆盖
-  sandbox.updateUserModel(m.id, { apiKey: 'sk-local' });
-  sandbox._applyServerKeyMerge({ modelKeys: { [m.id]: 'sk-restored' } });
-  if (sandbox.getModelById(m.id).apiKey !== 'sk-local') throw new Error('回包覆盖了本地已有钥');
+  if (sandbox.getModelById(m.id).hasKey) throw new Error('播种条目不该标记有钥');
+  sandbox._applyServerKeyMerge({
+    modelKeyStatus: { [m.id]: { hasKey: true, keySource: 'model', keyHint: '****rest' } },
+    groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****grp1' } },
+  });
+  const after = sandbox.getModelById(m.id);
+  if (!after.hasKey || after.keySource !== 'model' || after.keyHint !== '****rest') throw new Error('回包脱敏状态未同步');
+  if ('apiKey' in after) throw new Error('条目不应保留明文 apiKey 字段');
+  if (!sandbox.hasGroupKey('deepseek')) throw new Error('回包组密钥状态未同步');
+  if (sandbox.getGroupKey('deepseek') !== '') throw new Error('getGroupKey 不得返回明文');
+  if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('apiKey')) throw new Error('localStorage 不应含 apiKey');
   sandbox.localStorage.removeItem('phymathia_user_models');
   sandbox.localStorage.removeItem('phymathia_model_group_keys');
   sandbox.localStorage.removeItem('phymathia_active_models');
@@ -452,6 +465,38 @@ check('models-sync（T284）：快照导出补收组密钥、导入刷新前 flu
   return true;
 });
 
+check('model-dialog：_pickAuthConfigIdForProvider 优先同源有钥条目，不盲选首条代理', () => {
+  sandbox.localStorage.removeItem('phymathia_user_models');
+  sandbox.localStorage.removeItem('phymathia_model_group_keys');
+  sandbox.loadUserModels();
+  sandbox._adoptModelsConfig({
+    userModels: [
+      { id: 'm_proxy_first', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://proxy-a.example.com/v1', hasKey: true, keySource: 'model', keyHint: '****prox' },
+      { id: 'm_official_second', provider: 'deepseek', model: 'deepseek-reasoner', baseUrl: 'https://api.deepseek.com', hasKey: true, keySource: 'model', keyHint: '****offi' },
+    ],
+    groupKeyStatus: {},
+    activeModels: {},
+    updatedAt: 1728600100,
+  });
+  const pickedOfficial = sandbox._pickAuthConfigIdForProvider('deepseek', 'https://api.deepseek.com', 'deepseek-chat');
+  if (pickedOfficial !== 'm_official_second') throw new Error('应选同源有钥的第二条，实际 ' + pickedOfficial);
+  const pickedProxy = sandbox._pickAuthConfigIdForProvider('deepseek', 'https://proxy-a.example.com/v1', 'deepseek-chat');
+  if (pickedProxy !== 'm_proxy_first') throw new Error('同源代理应选第一条，实际 ' + pickedProxy);
+  // 删除单模型 / 整组均应把对应条目 id 放进 clearKeys
+  sandbox.deleteUserModel('m_official_second');
+  const blobAfterSingle = sandbox._modelsSyncBlob();
+  if (!blobAfterSingle.clearKeys.includes('m_official_second')) throw new Error('删除单模型应将 id 放入 clearKeys');
+  sandbox.deleteModelGroup('deepseek');
+  const blobAfterGroup = sandbox._modelsSyncBlob();
+  if (!blobAfterGroup.clearKeys.includes('deepseek') || !blobAfterGroup.clearKeys.includes('m_proxy_first')) {
+    throw new Error('删除整组应将 provider 与组内条目 id 一并放入 clearKeys: ' + JSON.stringify(blobAfterGroup.clearKeys));
+  }
+  sandbox.localStorage.removeItem('phymathia_user_models');
+  sandbox.localStorage.removeItem('phymathia_model_group_keys');
+  sandbox.loadUserModels();
+  return true;
+});
+
 check('models-sync（T284）：_adoptModelsConfig 采纳服务端 blob 并镜像本地', () => {
   sandbox.localStorage.removeItem('phymathia_user_models');
   sandbox.localStorage.removeItem('phymathia_model_group_keys');
@@ -459,15 +504,18 @@ check('models-sync（T284）：_adoptModelsConfig 采纳服务端 blob 并镜像
   sandbox.localStorage.removeItem('phymathia_models_synced_at');
   sandbox.loadUserModels();
   const ok = sandbox._adoptModelsConfig({
-    userModels: [{ id: 'm_sync1', provider: 'deepseek', model: 'deepseek-chat', apiKey: 'sk-sync' }],
-    modelGroupKeys: { deepseek: 'sk-group-sync' },
+    userModels: [{ id: 'm_sync1', provider: 'deepseek', model: 'deepseek-chat', hasKey: true, keySource: 'model', keyHint: '****sync' }],
+    groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****gsyn' } },
     activeModels: { agent_model: 'm_sync1', html_model: '', descriptor_model: '', quiz_model: '', graph_model: '', branch_model: '' },
     updatedAt: 1728600000,
   });
   if (!ok) throw new Error('合法 blob 应被采纳');
-  if (sandbox.getAllModels().length !== 1) throw new Error('条目未进内存');
-  if (sandbox.localStorage.getItem('phymathia_user_models').indexOf('sk-sync') < 0) throw new Error('条目未镜像 localStorage');
-  if (JSON.parse(sandbox.localStorage.getItem('phymathia_model_group_keys')).deepseek !== 'sk-group-sync') throw new Error('组密钥未镜像');
+  if (sandbox.getAllModels().length !== 1 || !sandbox.getAllModels()[0].hasKey) throw new Error('条目未进内存或状态丢失');
+  const storedRaw = sandbox.localStorage.getItem('phymathia_user_models') || '';
+  if (!storedRaw.includes('m_sync1')) throw new Error('条目未镜像 localStorage');
+  if (storedRaw.includes('apiKey') || storedRaw.includes('sk-')) throw new Error('localStorage 镜像不应含明文密钥');
+  if (!sandbox.hasGroupKey('deepseek')) throw new Error('组密钥状态未采纳');
+  if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) throw new Error('不应再向 localStorage 写明文组密钥');
   if (JSON.parse(sandbox.localStorage.getItem('phymathia_active_models')).agent_model !== 'm_sync1') throw new Error('槽位未镜像');
   sandbox._stampSynced(1728600000);
   if (sandbox.localStorage.getItem('phymathia_models_synced_at') !== '1728600000') throw new Error('同步戳未落地');
@@ -654,7 +702,8 @@ check('model-add：addModelToGroup 双框补模型（按序对应/留空用 ID/�
     if (!m.hasKey) throw new Error('组密钥未生效: ' + m.model);
     // getAllModels 是投影（只有 hasKey），原始条目的 apiKey/baseUrl 用 getModelById 取
     const raw = sandbox.getModelById(m.id);
-    if (raw.apiKey !== 'sk-group-A') throw new Error('组密钥未继承: ' + m.model);
+    if ('apiKey' in raw) throw new Error('条目不应携带明文 apiKey: ' + m.model);
+    if (!sandbox.hasGroupKey('deepseek')) throw new Error('组密钥状态丢失');
     if (raw.baseUrl !== preset.baseUrl) throw new Error('baseUrl 未沿用组配置: ' + m.model);
   }
   // 名称框按序对应要落进原始条目的 label（投影无 label 字段，同样走 getModelById）

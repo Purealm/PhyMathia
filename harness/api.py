@@ -54,7 +54,8 @@ def _safe_int(value, default: int) -> int:
 # 错误协议（2026-09-20 起）：业务结果（ok/undo/clarify/no_ops/parse_error/
 # invalid）一律 HTTP 200 + 结构化 body，battery 与前端按 body.status 打分/分流；
 # 传输层故障才用真实状态码——坏 JSON 400、请求前提缺失/撤销与解析失败 400、
-# 模型侧失败(HarnessError) 502、本地内部异常 500。body 形状一字不变，只看
+# 模型侧失败(HarnessError)默认 502（若携带显式 http_status 如 400/503 则透传）、
+# 本地内部异常 500。body 形状一字不变，只看
 # body 的旧客户端零影响。SSE 流一旦开始，错误只能作为 result 事件带内下发。
 
 # ---- 步骤 5（2026-12-12）：单次请求的硬时限 ----
@@ -71,6 +72,13 @@ REVIEW_TIMEOUT_MESSAGE = (
 RESOLVE_TIMEOUT_MESSAGE = (
     "目标解析已停止：模型在 60 秒内没有完成。可重试；若反复超时，请换更快的模型。"
 )
+
+
+def _harness_error_status(exc: HarnessError) -> int:
+    code = getattr(exc, "http_status", None)
+    if isinstance(code, int) and 400 <= code < 600:
+        return code
+    return 502
 
 
 async def _with_deadline(coro, seconds: float, message: str):
@@ -275,7 +283,14 @@ def _profile_digest_for(payload: dict) -> str:
         return ""
 
 
-def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None) -> dict:
+def _request_account(request: Optional[Request], payload: dict) -> str:
+    q = ""
+    if request is not None:
+        q = str(request.query_params.get("account_id") or "").strip()
+    return q or str(payload.get("account_id") or payload.get("accountId") or "default").strip() or "default"
+
+
+def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, account: str = "") -> dict:
     """review_graph 的入参装配：流式与非流式两条路径共用，避免漂移。
 
     journal（T96）由调用方创建并传入，review_graph 把模型往返填进去，
@@ -289,8 +304,8 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None) 
         snapshot["user_profile"] = digest
     return {
         "snapshot": snapshot,
-        # 多账号 P1：知识检索读哪个账号的知识库（缺省 default，旧前端零影响）
-        "account": str(payload.get("account_id") or payload.get("accountId") or "default") or "default",
+        # 多账号 P1：知识检索与模型密钥解析读哪个账号目录（缺省 default，旧前端零影响）
+        "account": account or str(payload.get("account_id") or payload.get("accountId") or "default") or "default",
         "instruction": payload.get("instruction", ""),
         "model": payload.get("model"),
         # 498：原来只 _safe_int 容错不钳制，1e9 会原样发上游。同 workshop 口径
@@ -439,7 +454,7 @@ async def graph_review(request: Request):
             _log_usage(_usage_entry(payload, empty_hint, t0, "review"))
             return empty_hint
         journal: list = []
-        kwargs = _review_kwargs(payload, context, journal)
+        kwargs = _review_kwargs(payload, context, journal, account=_request_account(request, payload))
         if payload.get("stream"):
             # 流式通道（前端显式传 stream:true 启用）：SSE 下发进度与最终结果。
             # 旧非流式协议原样保留，battery 与既有客户端零影响。
@@ -463,7 +478,7 @@ async def graph_review(request: Request):
         err = {"status": "error", "errors": [{"reason": str(exc)}]}
         _log_review_event(payload, err, t0, "review", [])
         _log_usage(_usage_entry(payload, err, t0, "review"))
-        return JSONResponse(status_code=502, content=err)
+        return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (review)")
         err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}]}
@@ -635,6 +650,7 @@ async def graph_resolve(request: Request):
                     context=context,
                     level=level,
                     retries=retries,
+                    account=_request_account(request, payload),
                 ),
                 RESOLVE_TIMEOUT_SECONDS,
                 RESOLVE_TIMEOUT_MESSAGE,
@@ -646,7 +662,7 @@ async def graph_resolve(request: Request):
         err = {"status": "error", "errors": [{"reason": str(exc)}]}
         _log_review_event(payload, err, t0, "resolve", [])
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
-        return JSONResponse(status_code=502, content=err)
+        return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (resolve)")
         err = {"status": "error", "errors": [{"reason": f"目标解析失败: {exc}"}]}
@@ -838,13 +854,14 @@ async def recipe_draft(request: Request):
                 level=str(payload.get("level") or ""),
                 thinking=str(payload.get("thinking") or ""),
                 max_tokens=payload.get("max_tokens"),
+                account=_request_account(request, payload),
             )
         _log_usage(_usage_entry(payload, result, t0, "recipe_draft"))
         return result
     except HarnessError as exc:
         err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
         _log_usage(_usage_entry(payload, err, t0, "recipe_draft"))
-        return JSONResponse(status_code=502, content=err)
+        return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (recipe draft)")
         err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}
@@ -870,19 +887,22 @@ async def workshop_step(request: Request):
     try:
         from .workshop_agent import workshop_step_call
 
+        _ws_acc = _request_account(request, payload)
+        _ws_kw = {"account": _ws_acc} if _ws_acc != "default" else {}
         with harness_session_bucket(_payload_session(payload)):
             result = await workshop_step_call(
                 messages=payload.get("messages"),
                 model=payload.get("model"),
                 thinking=str(payload.get("thinking") or ""),
                 max_tokens=payload.get("max_tokens"),
+                **_ws_kw,
             )
         _log_usage(_usage_entry(payload, result, t0, "workshop_agent"))
         return result
     except HarnessError as exc:
         err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
         _log_usage(_usage_entry(payload, err, t0, "workshop_agent"))
-        return JSONResponse(status_code=502, content=err)
+        return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (workshop step)")
         err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}
@@ -909,6 +929,8 @@ async def workshop_critic(request: Request):
     try:
         from .workshop_critic import workshop_critic_call
 
+        _wc_acc = _request_account(request, payload)
+        _wc_kw = {"account": _wc_acc} if _wc_acc != "default" else {}
         with harness_session_bucket(_payload_session(payload)):
             result = await workshop_critic_call(
                 output=payload.get("output"),
@@ -917,13 +939,14 @@ async def workshop_critic(request: Request):
                 model=payload.get("model"),
                 thinking=str(payload.get("thinking") or ""),
                 max_tokens=payload.get("max_tokens"),
+                **_wc_kw,
             )
         _log_usage(_usage_entry(payload, result, t0, "workshop_critic"))
         return result
     except HarnessError as exc:
         err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
         _log_usage(_usage_entry(payload, err, t0, "workshop_critic"))
-        return JSONResponse(status_code=502, content=err)
+        return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (workshop critic)")
         err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}

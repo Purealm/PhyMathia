@@ -64,7 +64,8 @@ var _harnessRunSeq = 0;
     if (!model) return null;
     const out = {
       provider: model.provider,
-      api_key: model.apiKey,
+      model_config_id: model.id || '',
+      api_key: '',
       model: model.model,
       base_url: model.baseUrl,
     };
@@ -95,6 +96,7 @@ var _harnessRunSeq = 0;
       if (!normalized || !normalized.model) continue;
       out.push({
         provider: normalized.provider || '',
+        model_config_id: normalized.model_config_id || '',
         api_key: normalized.api_key || '',
         model: normalized.model || '',
         base_url: normalized.base_url || '',

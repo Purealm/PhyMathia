@@ -314,10 +314,7 @@
     const cfg = loadModels();
     const list = Array.isArray(cfg.list) ? cfg.list : [];
     const model = list.find((item) => item && item.id === id) || null;
-    if (!model) return null;
-    if (model.apiKey) return model;
-    const groupKey = cfg.groups && cfg.groups[model.provider];
-    return groupKey ? Object.assign({}, model, { apiKey: groupKey }) : model;
+    return model || null;
   }
 
   // 与 models.js 的 getActiveModelForRole / getSlotThinkingForRole 同口径（槽空跟随主槽）。
@@ -340,7 +337,8 @@
       signal,
       body: JSON.stringify(Object.assign({
         provider: model.provider,
-        api_key: model.apiKey,
+        model_config_id: model.id || '',
+        api_key: '',
         model: model.model,
         base_url: model.baseUrl,
         thinking: (body && body.thinking) || model.thinking || '',

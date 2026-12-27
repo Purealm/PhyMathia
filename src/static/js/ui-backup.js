@@ -487,12 +487,15 @@ function _collectLocalBackup() {
     }
   });
   const rawModels = _safeParseJSON(localStorage.getItem('phymathia_user_models'), []);
-  const userModels = Array.isArray(rawModels) ? rawModels.map(m => ({ ...m, apiKey: '' })) : [];
+  const userModels = Array.isArray(rawModels) ? rawModels.map(m => {
+    const copy = { ...m };
+    delete copy.apiKey;
+    return copy;
+  }) : [];
   const activeModels = _safeParseJSON(localStorage.getItem('phymathia_active_models'), {});
-  // T284：组密钥一并入快照（与既有条目 apiKey 抹空口径不同——组密钥是备份里
-  // 唯一能原地恢复的密钥通道，缺失它「恢复备份＝组密钥全空」无解；快照本就
-  // 明文含全部对话，密钥的边际暴露一致。要收紧时与 apiKey 抹空一起收）
-  const modelGroupKeys = _safeParseJSON(localStorage.getItem('phymathia_model_group_keys'), {});
+  // 密钥后端代管（2026-12-27）：备份快照不再导出任何明文密钥（含组密钥）；
+  // 同机恢复由服务端 auth.json 自动保留，换机导入后在模型设置补填一次即可。
+  const modelGroupKeys = {};
   const formulas = (typeof getFormulaCache === 'function' ? getFormulaCache() : {}) || {};
   return {
     sessions,
@@ -732,22 +735,12 @@ function _applyLocalSettings(data) {
   if (data.currentSession) _importCacheSet('phymathia_current_session', data.currentSession);
   if (data.onboarding) _importCacheSet('phymathia_onboarding_done', data.onboarding);
   if (Array.isArray(data.userModels)) {
-    // 备份导出时 apiKey 被安全抹空；导入时按 id（兜底 provider+model）匹配本地条目，
-    // 把本地仍持有的密钥合并回去，避免“恢复一次备份 = 所有模型密钥清零”
-    const incoming = data.userModels;
-    const existing = _safeParseJSON(localStorage.getItem('phymathia_user_models'), []);
-    const localList = Array.isArray(existing) ? existing : [];
-    const byId = new Map(localList.map(m => [m.id, m]));
-    const byProviderModel = new Map(localList.map(m => [String(m.provider) + '|' + String(m.model), m]));
-    const merged = incoming.map(m => {
-      const local = byId.get(m.id) || byProviderModel.get(String(m.provider) + '|' + String(m.model));
-      if (local && local.apiKey && !m.apiKey) return { ...m, apiKey: local.apiKey };
-      return m;
-    });
-    _importCacheSet('phymathia_user_models', JSON.stringify(merged));
-    // T284：先把合并后的列表拉进内存，再恢复组密钥（importModelGroupKeys→
-    // saveGroupKey 会把组密钥同步进组内条目并走统一保存出口；replace 模式刚清过
-    // 存储，reload 保证内存与磁盘同源）
+    // 密钥后端代管：导入列表不回填本地明文，服务端 _merge_auth_keys 会自动保留本机已有密钥；
+    // 若旧版备份中仍带明文组密钥，经 importModelGroupKeys 仅在服务端缺钥时一次性上送。
+    const sanitized = data.userModels
+      .filter(m => m && typeof m === 'object')
+      .map(m => { const copy = { ...m }; delete copy.apiKey; return copy; });
+    _importCacheSet('phymathia_user_models', JSON.stringify(sanitized));
     if (typeof reloadModelsFromStorage === 'function') reloadModelsFromStorage();
     if (typeof importModelGroupKeys === 'function') importModelGroupKeys(data.modelGroupKeys);
   }

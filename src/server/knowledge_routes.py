@@ -39,7 +39,7 @@ from .knowledge import (
     _num_or_zero,
 )
 from .context import _is_socratic_followup
-from .llm_common import resolve_api_key
+from . import model_auth
 from .request_ctx import _account_id, _account_paths, _parse_json_object
 from .storage import _mutate_json, _read_json
 
@@ -875,10 +875,19 @@ async def api_extract_knowledge(request: Request):
     account = _account_id(request, payload)
     session_id = payload.get("sessionId", "")
     provider = payload.get("provider", "")
-    api_key = payload.get("api_key", "")
-    api_key, env_key_used = resolve_api_key(provider, api_key)
     model = payload.get("model", "")
-    base_url = payload.get("base_url", "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    try:
+        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=payload.get("api_key", ""),
+            base_url=payload.get("base_url", ""),
+            model_config_id=model_config_id,
+            model_name=model,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     level = payload.get("level", "university")
     if not isinstance(level, str):
         # 契约外形状（list/dict 不可哈希）不进 LEVEL_PROMPTS.get（T231 同款守卫）
@@ -910,10 +919,19 @@ async def api_extract_knowledge(request: Request):
         return {"items": []}
     # 公式描述模型（前端传入，可选；未配置时回退默认摘要）
     desc_provider = payload.get("descriptor_provider", "")
-    desc_api_key = payload.get("descriptor_api_key", "")
     desc_model = payload.get("descriptor_model", "")
-    desc_base_url = payload.get("descriptor_base_url", "")
-    desc_api_key, desc_env_used = resolve_api_key(desc_provider, desc_api_key)
+    desc_config_id = str(payload.get("descriptor_model_config_id") or payload.get("descriptorModelConfigId") or "")
+    try:
+        desc_api_key, desc_base_url, desc_env_used, _desc_used_saved = model_auth.resolve_request_api_key(
+            account,
+            provider=desc_provider,
+            req_api_key=payload.get("descriptor_api_key", ""),
+            base_url=payload.get("descriptor_base_url", ""),
+            model_config_id=desc_config_id,
+            model_name=desc_model,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     items = []
     profile_facts = []

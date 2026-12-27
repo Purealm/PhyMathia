@@ -245,7 +245,7 @@ window.repairBrokenFormula = async function (fid) {
       if (!slot || !slot.model) { slot = getActiveModelForRole('agent') || null; slotRole = 'agent'; }
     }
     if (!slot || !slot.model) return fail('先在模型设置里配一个模型（描述槽或主模型），才能用 AI 修公式');
-    const payload = { latex, error, provider: slot.provider || '', api_key: slot.apiKey || '', model: slot.model || '', base_url: slot.baseUrl || '' };
+    const payload = { latex, error, provider: slot.provider || '', model_config_id: slot.id || '', api_key: '', model: slot.model || '', base_url: slot.baseUrl || '' };
     // 思考档跟实际被用的槽走（同主聊天口径）；修公式是小任务，档位过高只会更慢
     if (typeof getSlotThinkingForRole === 'function') payload.thinking = getSlotThinkingForRole(slotRole);
     const resp = await fetch('/api/models/fix-formula', {

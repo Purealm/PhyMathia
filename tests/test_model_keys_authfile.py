@@ -40,11 +40,14 @@ class ModelKeysAuthfileTest(RouteTestBase):
         self.assertEqual(mode, 0o600)
 
     def test_get_returns_merged_contract(self):
-        # 前端契约不变：GET 照旧拿到带 apiKey 的条目与组密钥（发送链零改动）
+        # 配置接口 v2（去明文）：GET 返回脱敏状态（hasKey/keySource/keyHint/groupKeyStatus），不回明文
         self.client.post("/api/models/config", json=BLOB)
         data = self.client.get("/api/models/config").json()
-        self.assertEqual(data["userModels"][0]["apiKey"], "sk-test-key")
-        self.assertEqual(data["modelGroupKeys"], {"deepseek": "sk-group-key"})
+        self.assertNotIn("apiKey", data["userModels"][0])
+        self.assertTrue(data["userModels"][0]["hasKey"])
+        self.assertEqual(data["userModels"][0]["keySource"], "model")
+        self.assertEqual(data["modelGroupKeys"], {})
+        self.assertTrue(data["groupKeyStatus"]["deepseek"]["hasKey"])
         self.assertEqual(data["activeModels"]["agent_model"], "model_abc123456789")
 
     def test_get_has_no_side_effect_on_files(self):
@@ -64,21 +67,23 @@ class ModelKeysAuthfileTest(RouteTestBase):
         auth = json.loads((_user_dir(self._td.name) / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth["modelKeys"], {"model_abc123456789": "sk-test-key"})
         self.assertEqual(auth["groupKeys"], {"deepseek": "sk-group-key"})
-        # 回包把合并后的钥带回去，客户端当场补回本地镜像
-        self.assertEqual(resp.json()["modelKeys"], {"model_abc123456789": "sk-test-key"})
-        self.assertEqual(resp.json()["groupKeys"], {"deepseek": "sk-group-key"})
+        # 回包只带脱敏状态，不带明文 modelKeys/groupKeys
+        self.assertNotIn("modelKeys", resp.json())
+        self.assertNotIn("groupKeys", resp.json())
+        self.assertTrue(resp.json()["modelKeyStatus"]["model_abc123456789"]["hasKey"])
+        self.assertTrue(resp.json()["groupKeyStatus"]["deepseek"]["hasKey"])
 
     def test_clear_keys_is_the_only_delete_path(self):
         self.client.post("/api/models/config", json=BLOB)
-        # 显式清空口：clearKeys 点名的 id 才删；分组密钥用显式空串
+        # 显式清空口：条目 id 与组 provider 均通过 clearKeys 删除（空串不删组密钥）
         cleared = {**BLOB, "userModels": [{**BLOB["userModels"][0], "apiKey": ""}],
-                   "modelGroupKeys": {"deepseek": ""}, "clearKeys": ["model_abc123456789"]}
+                   "modelGroupKeys": {}, "clearKeys": ["model_abc123456789", "deepseek"]}
         self.client.post("/api/models/config", json=cleared)
         auth = json.loads((_user_dir(self._td.name) / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth, {"modelKeys": {}, "groupKeys": {}})
         data = self.client.get("/api/models/config").json()
-        self.assertFalse(data["userModels"][0].get("apiKey"))
-        self.assertFalse(data["modelGroupKeys"])
+        self.assertFalse(data["userModels"][0].get("hasKey"))
+        self.assertEqual(data["groupKeyStatus"], {})
 
     def test_removed_entry_keeps_key_unless_explicitly_cleared(self):
         self.client.post("/api/models/config", json=BLOB)
@@ -89,10 +94,10 @@ class ModelKeysAuthfileTest(RouteTestBase):
         auth = json.loads((_user_dir(self._td.name) / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth, {"modelKeys": {"model_abc123456789": "sk-test-key"},
                                 "groupKeys": {"deepseek": "sk-group-key"}})
-        # 真要连钥一起删，必须显式点名（clearKeys / 组密钥空串）
+        # 真要连钥一起删，必须显式点名（clearKeys 同时包含条目 id 与组 provider）
         self.client.post("/api/models/config", json={
-            "userModels": [], "modelGroupKeys": {"deepseek": ""}, "activeModels": {},
-            "clearKeys": ["model_abc123456789"]})
+            "userModels": [], "modelGroupKeys": {}, "activeModels": {},
+            "clearKeys": ["model_abc123456789", "deepseek"]})
         auth = json.loads((_user_dir(self._td.name) / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth, {"modelKeys": {}, "groupKeys": {}})
 
@@ -125,13 +130,15 @@ class ModelKeysAuthfileTest(RouteTestBase):
         auth = json.loads((_user_dir(self._td.name) / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth["modelKeys"].get("model_fresh"), "sk-fresh-key")
         self.assertEqual(auth["groupKeys"], {"deepseek": "sk-group-key"})
-        # 回包带合并后的钥 → 前端 _applyServerKeyMerge 补回本地镜像（只填空位）
-        self.assertEqual(resp.json()["modelKeys"].get("model_fresh"), "sk-fresh-key")
-        # GET 回填与 auth.json 一致（密钥仍只住 auth.json）
+        # 回包只带脱敏状态（不含明文），且保留 model_fresh 的状态
+        self.assertTrue(resp.json()["modelKeyStatus"].get("model_fresh", {}).get("hasKey"))
+        # GET 返回脱敏状态，不回明文
         data = self.client.get("/api/models/config").json()
         for m in data["userModels"]:
-            self.assertEqual(m.get("apiKey"), auth["modelKeys"].get(str(m.get("id"))))
-        self.assertEqual(data["modelGroupKeys"], auth["groupKeys"])
+            self.assertNotIn("apiKey", m)
+            self.assertEqual(m.get("hasKey"), bool(auth["modelKeys"].get(str(m.get("id"))) or auth["groupKeys"].get(str(m.get("provider")))))
+        self.assertEqual(data["modelGroupKeys"], {})
+        self.assertTrue(data["groupKeyStatus"]["deepseek"]["hasKey"])
         disk = json.loads((_user_dir(self._td.name) / "models.json").read_text(encoding="utf-8"))
         self.assertNotIn("apiKey", json.dumps(disk))  # 约束：绝不把钥写回 models.json
 
@@ -177,7 +184,8 @@ class ModelKeysAuthfileTest(RouteTestBase):
             self.assertEqual(auth["modelKeys"], {"m_a": "sk-A", "m_b": "sk-B"})
             data = self.client.get("/api/models/config").json()
             for m in data["userModels"]:
-                self.assertEqual(m.get("apiKey"), auth["modelKeys"].get(str(m.get("id"))))
+                self.assertNotIn("apiKey", m)
+                self.assertEqual(m.get("hasKey"), bool(auth["modelKeys"].get(str(m.get("id")))))
         finally:
             release.set()
             mr._write_models_auth = orig_write
@@ -193,7 +201,9 @@ class ModelKeysAuthfileTest(RouteTestBase):
         self.client.post("/api/models/config", json=no_id)
         entry = self.client.get("/api/models/config").json()["userModels"][0]
         self.assertTrue(entry.get("id"))  # 现场补 id，密钥才有地方挂
-        self.assertEqual(entry["apiKey"], "sk-x")
+        self.assertNotIn("apiKey", entry)
+        self.assertTrue(entry["hasKey"])
+        self.assertEqual(entry["keyHint"], "已配置")
         disk = json.loads((_user_dir(self._td.name) / "models.json").read_text(encoding="utf-8"))
         self.assertNotIn("apiKey", disk["userModels"][0])
 
@@ -210,9 +220,10 @@ class ModelKeysAuthfileTest(RouteTestBase):
         auth = json.loads((d / "auth.json").read_text(encoding="utf-8"))
         self.assertEqual(auth["modelKeys"], {"model_abc123456789": "sk-test-key"})
         self.assertEqual(auth["groupKeys"], {"deepseek": "sk-group-key"})
-        # 迁移后 GET 照旧拿到全量（回填生效）
+        # 迁移后 GET 返回脱敏状态（不回明文）
         data = self.client.get("/api/models/config").json()
-        self.assertEqual(data["userModels"][0]["apiKey"], "sk-test-key")
+        self.assertNotIn("apiKey", data["userModels"][0])
+        self.assertTrue(data["userModels"][0]["hasKey"])
 
     def test_startup_migration_idempotent(self):
         d = _user_dir(self._td.name)

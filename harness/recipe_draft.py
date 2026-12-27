@@ -217,6 +217,7 @@ async def draft_recipe(
     level: str = "",
     thinking: str = "",
     max_tokens: Any = None,
+    account: str = "default",
 ) -> dict:
     """产一份配方草稿补丁（P1 起稿 / P2 补丁共用一条通道）。"""
     mode = "draft" if str(mode or "").strip().lower() == "draft" else "patch"
@@ -232,7 +233,7 @@ async def draft_recipe(
     msg_mode = "patch" if template is not None else mode
     template_label = str((template or {}).get("label") or "")
     sample_materials = dict(template.get("sample_materials") or {}) if isinstance(template, dict) else {}
-    resolved = _resolve_model(model)
+    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
     _apply_thinking_default(resolved, str(thinking or ""))
     messages = build_recipe_draft_messages(
         instruction=instruction,

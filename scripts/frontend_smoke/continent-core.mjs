@@ -1812,12 +1812,13 @@ try {
     sandbox.fetch = origFetch;
   }
   if (!captured) throw new Error('fetch 未被调用');
-  if (captured.body.api_key !== 'sk-group-e2e') throw new Error('请求应携带组密钥，实际 ' + captured.body.api_key);
+  if (captured.body.model_config_id !== cfg.id) throw new Error('请求应携带 model_config_id，实际 ' + captured.body.model_config_id);
+  if (captured.body.api_key !== '') throw new Error('请求不应携带明文 api_key，实际 ' + captured.body.api_key);
   if (captured.body.model !== cfg.model) throw new Error('请求 model 与条目不符');
-  console.log('✓ model-group：请求边界携带同步后的组密钥');
+  console.log('✓ model-group：请求边界走 model_config_id 且不携带明文密钥');
 } catch (e) {
   addFailed();
-  console.error('❌ model-group：请求边界携带同步后的组密钥 ->', e.message);
+  console.error('❌ model-group：请求边界走 model_config_id 且不携带明文密钥 ->', e.message);
 }
 // 串行边界（依赖替换全局 fetch）：思考档位已从模型条目迁到槽位（2026-10-11）——
 // 旧条目档位一次性播种到指向它的槽位；主聊天走 agent 槽、苏格拉底/进阶学习走 branch 槽；

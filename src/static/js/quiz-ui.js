@@ -693,7 +693,8 @@ ${getLevelOnlyPrompt()}
           { role: 'user', content: userContent }
         ],
         provider: model.provider,
-        api_key: model.apiKey,
+        model_config_id: model.id || '',
+        api_key: '',
         model: model.model,
         base_url: model.baseUrl,
         thinking: getSlotThinkingForRole('quiz'),
@@ -891,7 +892,8 @@ async function askQuizExplain() {
           { role: 'user', content: prompt }
         ],
         provider: model.provider,
-        api_key: model.apiKey,
+        model_config_id: model.id || '',
+        api_key: '',
         model: model.model,
         base_url: model.baseUrl,
         thinking: getSlotThinkingForRole('quiz'),

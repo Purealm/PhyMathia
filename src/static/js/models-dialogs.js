@@ -112,11 +112,54 @@ function _setFetchStatus(elId, text, isError) {
 // 添加弹窗密钥取值：优先弹窗输入；留空时回落到该供应商已保存的分组密钥——
 // 组里已有密钥时不填也能在线拉清单（与「添加」时空密钥继承组密钥同口径）。
 // 返回 fromSaved 让状态行说明密钥来源，用户不至于疑惑密钥从哪来的。
-function _dialogApiKeyWithFallback(provider) {
+function _urlOriginSafe(url) {
+  const s = String(url || '').trim();
+  if (!s) return '';
+  try { return new URL(s).origin.toLowerCase(); } catch { return ''; }
+}
+
+function _effectiveModelBaseUrl(cfg) {
+  if (!cfg) return '';
+  const b = String(cfg.baseUrl || '').trim();
+  if (b) return b;
+  const preset = (typeof MODEL_PRESETS !== 'undefined' && MODEL_PRESETS[cfg.provider]) || null;
+  return (preset && preset.baseUrl) || '';
+}
+
+function _pickAuthConfigIdForProvider(provider, targetBaseUrl, modelName = '') {
+  const sameProv = userModelConfigs.filter(m => m && m.provider === provider);
+  if (!sameProv.length) return '';
+  const presetBase = (typeof MODEL_PRESETS !== 'undefined' && MODEL_PRESETS[provider] && MODEL_PRESETS[provider].baseUrl) || '';
+  const targetOrigin = _urlOriginSafe(targetBaseUrl || presetBase);
+  const isSameOrigin = (m) => {
+    if (!targetOrigin) return true;
+    const mo = _urlOriginSafe(_effectiveModelBaseUrl(m));
+    return !!mo && mo === targetOrigin;
+  };
+  const hasKey = (m) => (typeof modelHasKey === 'function' ? modelHasKey(m) : !!m.hasKey);
+  const sameOriginModels = sameProv.filter(isSameOrigin);
+  if (modelName) {
+    const exactKeyed = sameOriginModels.find(m => m.model === modelName && hasKey(m));
+    if (exactKeyed) return exactKeyed.id || '';
+  }
+  const ownKeyed = sameOriginModels.find(m => m.keySource === 'model' && hasKey(m));
+  if (ownKeyed) return ownKeyed.id || '';
+  const anyKeyed = sameOriginModels.find(hasKey);
+  if (anyKeyed) return anyKeyed.id || '';
+  if (typeof hasGroupKey === 'function' && hasGroupKey(provider)) return '';
+  if (sameOriginModels.length) return sameOriginModels[0].id || '';
+  return '';
+}
+
+function _dialogApiKeyWithFallback(provider, targetBaseUrl = '') {
   const typed = /** @type {HTMLInputElement} */ (document.getElementById('newApiKey')).value.trim();
-  if (typed) return { key: typed, fromSaved: false };
-  const saved = getGroupKey(provider);
-  return { key: saved, fromSaved: !!saved };
+  const groupSaved = typeof hasGroupKey === 'function' && hasGroupKey(provider);
+  const pickedId = _pickAuthConfigIdForProvider(provider, targetBaseUrl);
+  const picked = pickedId ? userModelConfigs.find(m => m && m.id === pickedId) : null;
+  const entrySaved = !!(picked && (typeof modelHasKey === 'function' ? modelHasKey(picked) : !!picked.hasKey));
+  const hasSaved = groupSaved || entrySaved;
+  if (typed) return { key: typed, hasSaved, fromSaved: false };
+  return { key: '', hasSaved, fromSaved: hasSaved };
 }
 
 // 在线补充行去重（纯逻辑，冒烟直测）：已列出的 id 不再追加，保持上游顺序。
@@ -136,14 +179,16 @@ function _modelProbeKey(provider, baseUrl, model) {
   return [provider || '', baseUrl || '', model || ''].join('|');
 }
 
-async function _probeModelLive(provider, baseUrl, model, apiKey) {
+async function _probeModelLive(provider, baseUrl, model, apiKey, modelConfigId = '') {
   const key = _modelProbeKey(provider, baseUrl, model);
   const hit = _modelProbeCache.get(key);
   if (hit && Date.now() - hit.at < MODEL_PROBE_TTL_MS) return hit;
+  const body = { provider, api_key: apiKey || '', base_url: baseUrl || '', model };
+  if (modelConfigId) body.model_config_id = modelConfigId;
   const resp = await fetch('/api/models/probe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider, api_key: apiKey || '', base_url: baseUrl || '', model }),
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(30000),
   });
   const data = await resp.json().catch(() => ({}));
@@ -167,24 +212,31 @@ async function _probePresetRow(btn, ctxType) {
   const input = row && row.querySelector('input[type="checkbox"]');
   const model = input ? input.value : '';
   if (!model) return;
-  let provider = '', baseUrl = '', apiKey = '';
+  let provider = '', baseUrl = '', apiKey = '', modelConfigId = '';
   if (ctxType === 'update') {
     const ctx = _modelUpdateCtx;
     if (!ctx) return;
     provider = ctx.provider;
     baseUrl = ctx.baseUrl;
-    apiKey = getGroupKey(provider) || (userModelConfigs.find(m => m.provider === provider)?.apiKey) || '';
+    const keyEl = /** @type {HTMLInputElement|null} */ (document.getElementById('umApiKey'));
+    apiKey = String((keyEl && keyEl.value) || '').trim();
+    if (!apiKey) {
+      modelConfigId = _pickAuthConfigIdForProvider(provider, baseUrl, model);
+    }
   } else {
     provider = /** @type {HTMLSelectElement} */ (document.getElementById('newProvider')).value;
     baseUrl = /** @type {HTMLInputElement} */ (document.getElementById('newBaseUrl')).value.trim();
-    apiKey = _dialogApiKeyWithFallback(provider).key;
+    apiKey = _dialogApiKeyWithFallback(provider, baseUrl).key;
+    if (!apiKey) {
+      modelConfigId = _pickAuthConfigIdForProvider(provider, baseUrl, model);
+    }
   }
   btn.disabled = true;
   const state = row.querySelector('.am-probe-state');
   if (state) { state.textContent = '探活中…'; state.classList.remove('am-probe-ok', 'am-probe-bad'); }
   let result;
   try {
-    result = await _probeModelLive(provider, baseUrl, model, apiKey);
+    result = await _probeModelLive(provider, baseUrl, model, apiKey, modelConfigId);
   } catch (e) {
     result = { ok: false, detail: String((e && e.message) || e), at: 0 };
   }
@@ -198,7 +250,7 @@ async function probeCheckedPresetModels() {
   if (!boxes.length) { _setFetchStatus('presetFetchStatus', '先勾选要探活的模型', true); return; }
   const provider = /** @type {HTMLSelectElement} */ (document.getElementById('newProvider')).value;
   const baseUrl = /** @type {HTMLInputElement} */ (document.getElementById('newBaseUrl')).value.trim();
-  const apiKey = _dialogApiKeyWithFallback(provider).key;
+  const apiKey = _dialogApiKeyWithFallback(provider, baseUrl).key;
   const btn = /** @type {HTMLButtonElement|null} */ (document.getElementById('presetProbeBtn'));
   if (btn) btn.disabled = true;
   const total = boxes.length;
@@ -207,7 +259,8 @@ async function probeCheckedPresetModels() {
   const worker = async () => {
     while (queue.length) {
       const model = queue.shift();
-      const r = await _probeModelLive(provider, baseUrl, model, apiKey)
+      const _mcId = apiKey ? '' : _pickAuthConfigIdForProvider(provider, baseUrl, model);
+      const r = await _probeModelLive(provider, baseUrl, model, apiKey, _mcId)
         .catch(e => ({ ok: false, detail: String((e && e.message) || e), at: 0 }));
       done++;
       if (r.ok) okCount++;
@@ -225,15 +278,21 @@ async function probeCheckedPresetModels() {
 async function fetchProviderModelList() {
   const provider = /** @type {HTMLSelectElement} */ (document.getElementById('newProvider')).value;
   const baseUrl = /** @type {HTMLInputElement} */ (document.getElementById('newBaseUrl')).value.trim();
-  const { key: apiKey, fromSaved } = _dialogApiKeyWithFallback(provider);
+  const { key: apiKey, fromSaved } = _dialogApiKeyWithFallback(provider, baseUrl);
   const btn = /** @type {HTMLButtonElement|null} */ (document.getElementById('presetFetchBtn'));
-  _setFetchStatus('presetFetchStatus', fromSaved ? '正在获取…（密钥留空，使用已保存的分组密钥）' : '正在获取…', false);
+  _setFetchStatus('presetFetchStatus', fromSaved ? '正在获取…（密钥留空，使用已保存的密钥）' : '正在获取…', false);
   if (btn) btn.disabled = true;
   try {
+    const pickedId = apiKey ? '' : _pickAuthConfigIdForProvider(provider, baseUrl);
     const resp = await fetch('/api/models/list', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+      body: JSON.stringify({
+        provider,
+        api_key: apiKey,
+        base_url: baseUrl,
+        ...(pickedId ? { model_config_id: pickedId } : {}),
+      }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `API ${resp.status}`);
@@ -270,16 +329,22 @@ async function fetchProviderModelList() {
 async function fetchManualModelList() {
   const provider = /** @type {HTMLInputElement} */ (document.getElementById('newCustomProvider')).value.trim();
   const baseUrl = /** @type {HTMLInputElement} */ (document.getElementById('newBaseUrl')).value.trim();
-  const { key: apiKey, fromSaved } = _dialogApiKeyWithFallback(provider);
+  const { key: apiKey, fromSaved } = _dialogApiKeyWithFallback(provider, baseUrl);
   if (!baseUrl) { _setFetchStatus('manualFetchStatus', '请先填写 API 地址', true); return; }
   const btn = /** @type {HTMLButtonElement|null} */ (document.getElementById('manualFetchBtn'));
-  _setFetchStatus('manualFetchStatus', fromSaved ? '正在获取…（密钥留空，使用已保存的分组密钥）' : '正在获取…', false);
+  _setFetchStatus('manualFetchStatus', fromSaved ? '正在获取…（密钥留空，使用已保存的密钥）' : '正在获取…', false);
   if (btn) btn.disabled = true;
   try {
+    const pickedId = apiKey ? '' : _pickAuthConfigIdForProvider(provider, baseUrl);
     const resp = await fetch('/api/models/list', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: baseUrl }),
+      body: JSON.stringify({
+        provider,
+        api_key: apiKey,
+        base_url: baseUrl,
+        ...(pickedId ? { model_config_id: pickedId } : {}),
+      }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `API ${resp.status}`);
@@ -300,15 +365,15 @@ async function fetchManualModelList() {
 function addModelsForProvider(provider, apiKey, baseUrl, entries) {
   const preset = MODEL_PRESETS[provider];
   const finalBaseUrl = baseUrl || preset?.baseUrl || '';
-  const effectiveKey = apiKey || getGroupKey(provider) || '';
+  const newKey = String(apiKey || '').trim();
   let added = 0;
   for (const e of entries) {
     if (!e || !e.model) continue;
     if (userModelConfigs.some(c => c.provider === provider && c.model === e.model)) continue;
-    addUserModel({ provider, apiKey: effectiveKey, model: e.model, label: e.label || e.model, baseUrl: finalBaseUrl });
+    addUserModel({ provider, model: e.model, label: e.label || e.model, baseUrl: finalBaseUrl });
     added++;
   }
-  if (apiKey) saveGroupKey(provider, apiKey);
+  if (newKey) saveGroupKey(provider, newKey);
   return added;
 }
 
@@ -412,7 +477,7 @@ function diffUpstreamModels(existingIds, upstreamIds) {
 function _applyModelListDiff(provider, baseUrl, addedEntries, removedModelIds) {
   let addedCount = 0;
   if (Array.isArray(addedEntries) && addedEntries.length) {
-    addedCount = addModelsForProvider(provider, getGroupKey(provider), baseUrl, addedEntries);
+    addedCount = addModelsForProvider(provider, '', baseUrl, addedEntries);
   }
   const removeSet = new Set(Array.isArray(removedModelIds) ? removedModelIds : []);
   let removedCount = 0;
@@ -448,7 +513,7 @@ function _syncModelUpdateApplyBtn() {
   if (!ctx || ctx.fetching) { applyBtn.disabled = true; return; }
   const keyEl = /** @type {HTMLInputElement|null} */ (document.getElementById('umApiKey'));
   const typed = keyEl ? keyEl.value : '';
-  applyBtn.disabled = !_modelUpdateApplyState(getGroupKey(ctx.provider), typed, ctx.diff).canApply;
+  applyBtn.disabled = !_modelUpdateApplyState('', typed, ctx.diff).canApply;
 }
 
 // 输入即刷新按钮态：填了新钥后「应用更新」立刻可点（保存并重取），不再无反应。
@@ -464,7 +529,12 @@ function openModelListUpdate(provider) {
   _modelUpdateCtx = { provider, baseUrl, diff: null, fetching: false };
   document.getElementById('umGroupTitle').textContent = MODEL_PRESETS[provider]?.name || provider;
   const keyEl = /** @type {HTMLInputElement|null} */ (document.getElementById('umApiKey'));
-  if (keyEl) keyEl.value = getGroupKey(provider);
+  if (keyEl) {
+    keyEl.value = '';
+    keyEl.placeholder = (typeof hasGroupKey === 'function' && hasGroupKey(provider))
+      ? '已配置分组密钥，留空不修改'
+      : (MODEL_PRESETS[provider]?.apiKeyHint || 'sk-...');
+  }
   document.getElementById('umNewSection').hidden = true;
   document.getElementById('umStaleSection').hidden = true;
   document.getElementById('umSameNote').hidden = true;
@@ -499,12 +569,17 @@ async function _fetchModelListForUpdate() {
   if (fetchBtn) fetchBtn.disabled = true;
   if (applyBtn) applyBtn.disabled = true;
   try {
-    // 弹窗里填的新钥优先；留空才沿用已保存的组密钥/首条目密钥
-    const apiKey = typedAtStart || getGroupKey(provider) || (userModelConfigs.find(m => m.provider === provider)?.apiKey) || '';
+    // 弹窗里填的新钥优先；留空时按同源有钥优先挑 model_config_id 由服务端补钥
+    const modelConfigId = typedAtStart ? '' : _pickAuthConfigIdForProvider(provider, ctx.baseUrl);
     const resp = await fetch('/api/models/list', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, api_key: apiKey, base_url: ctx.baseUrl }),
+      body: JSON.stringify({
+        provider,
+        api_key: typedAtStart,
+        base_url: ctx.baseUrl,
+        ...(modelConfigId ? { model_config_id: modelConfigId } : {}),
+      }),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || `API ${resp.status}`);
@@ -580,7 +655,7 @@ function applyModelListUpdate() {
   const statusEl = document.getElementById('umFetchStatus');
   const keyEl = /** @type {HTMLInputElement|null} */ (document.getElementById('umApiKey'));
   const typedKey = String((keyEl && keyEl.value) || '').trim();
-  const state = _modelUpdateApplyState(getGroupKey(provider), typedKey, ctx.diff);
+  const state = _modelUpdateApplyState('', typedKey, ctx.diff);
   if (!state.canApply) {
     statusEl.textContent = '没有可应用的变更：请在上方填写新密钥，或先「重新获取」并勾选模型增删。';
     statusEl.classList.remove('um-fetch-error');
@@ -759,7 +834,7 @@ async function modelWizardGo() {
     : sel.value;
   if (!model) { _setMwStatus('请选择或填写一个模型', true); return; }
   const apiKey = String(/** @type {HTMLInputElement} */ (document.getElementById('mwApiKey')).value || '').trim();
-  if (!apiKey && !preset.keyOptional && !getGroupKey(provider)) {
+  if (!apiKey && !preset.keyOptional && !(typeof hasGroupKey === 'function' && hasGroupKey(provider))) {
     _setMwStatus('先填 API 密钥' + (preset.apiKeyHint ? '（' + preset.apiKeyHint + '）' : ''), true);
     document.getElementById('mwApiKey').focus({ preventScroll: true });
     return;
@@ -771,7 +846,8 @@ async function modelWizardGo() {
   _setMwStatus('正在测通（真发一条最小消息，几秒钟）…', false);
   let result;
   try {
-    result = await _probeModelLive(provider, baseUrl, model, apiKey || getGroupKey(provider) || '');
+    const _wMcId = apiKey ? '' : _pickAuthConfigIdForProvider(provider, baseUrl, model);
+    result = await _probeModelLive(provider, baseUrl, model, apiKey, _wMcId);
   } catch (e) {
     result = { ok: false, detail: String((e && e.message) || e), at: 0 };
   }

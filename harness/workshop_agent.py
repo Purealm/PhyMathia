@@ -101,12 +101,13 @@ async def workshop_step_call(
     model: Any = None,
     thinking: str = "",
     max_tokens: Any = None,
+    account: str = "default",
 ) -> Dict[str, Any]:
     """一步工坊工具循环的模型调用：返回 {status, content, tool_calls}（OpenAI 原样形状）。"""
     clean = sanitize_workshop_messages(messages)
     if clean is None:
         raise HarnessError("messages 不合法：需要至少一条 user/assistant/tool 消息（system 会被剔除）")
-    resolved = _resolve_model(model)
+    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
     _apply_thinking_default(resolved, str(thinking or ""))
     try:
         tokens = int(max_tokens or WORKSHOP_STEP_MAX_TOKENS)

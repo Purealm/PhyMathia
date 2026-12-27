@@ -55,8 +55,11 @@ class ModelsConfigRouteTest(RouteTestBase):
         self.assertNotEqual(resp2.json()["updatedAt"], 12345.0)
         data = self.client.get("/api/models/config").json()
         self.assertEqual(len(data["userModels"]), 1)
-        self.assertEqual(data["userModels"][0]["apiKey"], "sk-test-key")
-        self.assertEqual(data["modelGroupKeys"], {"deepseek": "sk-group-key"})
+        self.assertNotIn("apiKey", data["userModels"][0])
+        self.assertTrue(data["userModels"][0]["hasKey"])
+        self.assertEqual(data["userModels"][0]["keySource"], "model")
+        self.assertEqual(data["modelGroupKeys"], {})
+        self.assertTrue(data["groupKeyStatus"]["deepseek"]["hasKey"])
         self.assertEqual(data["activeModels"]["agent_model"], "model_abc123456789")
         self.assertEqual(data["activeModels"]["agent_thinking"], "high")
 
@@ -108,7 +111,8 @@ class ModelsConfigRouteTest(RouteTestBase):
         self.assertEqual(self.client.get("/api/models/config").json()["userModels"], [])
         data = self.client.get("/api/models/config?account_id=alice").json()
         self.assertEqual(len(data["userModels"]), 1)
-        self.assertEqual(data["modelGroupKeys"], {"deepseek": "sk-group-key"})
+        self.assertEqual(data["modelGroupKeys"], {})
+        self.assertTrue(data["groupKeyStatus"]["deepseek"]["hasKey"])
 
     def test_unregistered_account_404_with_gone_marker(self):
         resp = self.client.get("/api/models/config?account_id=ghost")

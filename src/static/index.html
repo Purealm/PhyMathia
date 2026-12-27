@@ -289,7 +289,7 @@
   <!-- phi-pet.js 必须先于 app.js：两个都是 defer，按文档顺序执行；harness.js 建主页面
        桌宠时运行时取 PhiPet.html()，晚加载会只剩空壳（2026-12-13 实踩）。 -->
   <script src="/phi/phi-pet.js?v=937a3bbb" defer></script>
-  <script src="/dist/app.js?v=6cc59f88" defer></script>
+  <script src="/dist/app.js?v=01243939" defer></script>
   <script>
     // app.js 改 defer 后本脚本先于它执行，而 APP_VERSION 是 config.js 的顶层
     // const——内联脚本无法加 defer，只能等 DOMContentLoaded：所有 defer 脚本
@@ -672,7 +672,10 @@
       </div>
       <div class="md-field">
         <label>API 密钥</label>
-        <input type="password" id="mcApiKey" placeholder="sk-...">
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="password" id="mcApiKey" placeholder="sk-..." autocomplete="new-password" style="flex:1">
+          <button type="button" id="mcClearKeyBtn" class="md-btn md-btn-cancel" onclick="markMcApiKeyCleared()" style="display:none;white-space:nowrap">清除密钥</button>
+        </div>
       </div>
       <div class="md-field">
         <label>API 地址</label>

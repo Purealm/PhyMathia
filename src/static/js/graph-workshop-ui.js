@@ -206,7 +206,8 @@ function _rwModelPayload(model) {
   if (!model) return null;
   const out = {
     provider: model.provider,
-    api_key: model.apiKey,
+    model_config_id: model.id || '',
+    api_key: '',
     model: model.model,
     base_url: model.baseUrl,
   };

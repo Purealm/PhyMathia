@@ -106,13 +106,14 @@ async def workshop_critic_call(
     model: Any = None,
     thinking: str = "",
     max_tokens: Any = None,
+    account: str = "default",
 ) -> Dict[str, Any]:
     """一次内容初筛评分：返回 {status, verdict, score, issues, say}（清洗后）。"""
     output_text = str(output or "").strip()
     if not output_text:
         # 没输出可评＝没评上：降级，不白烧一次模型调用（实际链路上体检已保 ≥120 字）
         return _degrade_result()
-    resolved = _resolve_model(model)
+    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
     _apply_thinking_default(resolved, str(thinking or ""))
     try:
         tokens = int(max_tokens or WORKSHOP_CRITIC_MAX_TOKENS)

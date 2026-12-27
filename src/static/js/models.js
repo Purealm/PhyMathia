@@ -260,11 +260,52 @@ const MODEL_PRESETS = {
 window.MODEL_PRESETS = MODEL_PRESETS;
 
 const MODELS_STORAGE_KEY = 'phymathia_user_models';
-// 模型分组密钥：按 provider 分组，一组共用一个密钥（如 OpenCode Go 订阅 key 组内共用）。
-// 写入时同步落到组内每个条目的 apiKey 上——下游 8 处直读 model.apiKey 的调用点、
-// 「密钥已配置」徽标、hasKey 全部零改动；组内单个条目仍可用模型配置弹窗覆盖自己的密钥。
+// 密钥后端代管（2026-12-27）：localStorage 与前端持久状态不再保存明文 apiKey/组密钥；
+// 浏览器端只保留服务端下发的脱敏状态（hasKey/keySource/keyHint/groupKeyStatus），
+// 用户本次新输入的明文仅暂存于内存 _pendingEntryKeys/_pendingGroupKeys，POST 成功后即刻清除。
 const MODEL_GROUP_KEYS_STORAGE = 'phymathia_model_group_keys';
-let modelGroupKeys = {};
+const MODEL_KEY_MIGRATION_DONE_KEY = 'phymathia_key_migration_v2';
+/** @type {Record<string, { hasKey: boolean, keyHint: string }>} */
+let modelGroupKeyStatus = {};
+/** @type {Record<string, string>} */
+let _pendingEntryKeys = {};
+/** @type {Record<string, string>} */
+let _pendingGroupKeys = {};
+/** @type {Record<string, string>} */
+let _legacyLocalEntryKeys = {};
+/** @type {Record<string, string>} */
+let _legacyLocalGroupKeys = {};
+let _mcClearKeyPending = false;
+
+function _stripModelApiKey(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  if (!('apiKey' in cfg)) return cfg;
+  const copy = { ...cfg };
+  delete copy.apiKey;
+  return copy;
+}
+
+function hasGroupKey(provider) {
+  const p = String(provider || '');
+  if (!p) return false;
+  if (_pendingGroupKeys[p]) return true;
+  return !!(modelGroupKeyStatus[p] && modelGroupKeyStatus[p].hasKey);
+}
+window.hasGroupKey = hasGroupKey;
+
+function getGroupKeyHint(provider) {
+  const p = String(provider || '');
+  return (modelGroupKeyStatus[p] && modelGroupKeyStatus[p].keyHint) || '';
+}
+
+function modelHasKey(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  if (cfg.id && _pendingEntryKeys[cfg.id]) return true;
+  if (cfg.hasKey) return true;
+  if (cfg.provider && hasGroupKey(cfg.provider)) return true;
+  return false;
+}
+window.modelHasKey = modelHasKey;
 // 供应商级开关（2026-11-19，模仿 zcode 的供应商 toggle）：按 provider 记「已停用」，
 // 键缺失＝启用。停用＝该供应商全部模型从聊天模型下拉里消失；设置页仍列出整组，
 // 好让人重新打开。与单模型的 enabled 互相独立——先关供应商再打开，各模型原本的
@@ -286,8 +327,17 @@ function isModelGroupCollapsed(provider) {
 window.isModelGroupCollapsed = isModelGroupCollapsed;
 
 function loadGroupKeys() {
-  try { modelGroupKeys = JSON.parse(localStorage.getItem(MODEL_GROUP_KEYS_STORAGE) || '{}'); }
-  catch { modelGroupKeys = {}; }
+  // 仅一次性捕获旧版 localStorage 遗留的明文组密钥，待 syncModelsConfigFromServer 迁移上送；
+  // 不再把明文塞进持久内存变量 modelGroupKeys。
+  _legacyLocalGroupKeys = {};
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MODEL_GROUP_KEYS_STORAGE) || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'string' && v.trim()) _legacyLocalGroupKeys[k] = v.trim();
+      }
+    }
+  } catch {}
 }
 
 function loadDisabledProviders() {
@@ -304,47 +354,55 @@ function isProviderEnabled(provider) {
   return modelDisabledProviders[String(provider || '')] !== true;
 }
 
+// 兼容保留：不再返回明文，只返回空串，杜绝任何调用方误以为能拿到明文。
 function getGroupKey(provider) {
-  return modelGroupKeys[provider] || '';
+  void provider;
+  return '';
 }
 
-// 组密钥写入（2026-10-24 重做语义，密钥丢失复盘）：
-//  · trim 后落盘——粘贴带换行/空格的钥原样送上游必 401（看着像「钥没了」）
-//  · 只同步给**继承了组密钥**的条目（自己没钥，或钥＝旧组钥）；单条目在配置
-//    弹窗里单独设过的钥是用户的显式选择，不被组密钥覆盖（旧版无差别覆盖）
-//  · 清空＝显式动作：继承的条目钥一并清，并把条目 id 记进「待清空清单」——
-//    服务端整包上传默认「缺钥＝保留」，只有清单点名的才真删
+// 组密钥写入（密钥后端代管版）：
+//  · 非空新密钥只暂存 _pendingGroupKeys[provider] 等待 POST 上送，绝不落 localStorage
+//  · 空串＝显式清空：记 provider 进 clearKeys，服务端仅删该组密钥，单条目自有钥不受影响
 function saveGroupKey(provider, key) {
-  const prev = modelGroupKeys[provider] || '';
+  const p = String(provider || '').trim();
+  if (!p) return;
   const next = String(key == null ? '' : key).trim();
-  modelGroupKeys[provider] = next;
-  try { localStorage.setItem(MODEL_GROUP_KEYS_STORAGE, JSON.stringify(modelGroupKeys)); } catch (e) {}
-  let changed = false;
-  for (const cfg of userModelConfigs) {
-    if (cfg.provider !== provider) continue;
-    const inherited = !cfg.apiKey || cfg.apiKey === prev; // 空＝还没有钥，等于旧组钥＝继承来的
-    if (!inherited) continue;                            // 单条目自有钥：不动
-    if (cfg.apiKey === next) continue;
-    if (cfg.apiKey && !next) _markModelKeyCleared(cfg.id);
-    cfg.apiKey = next;
-    changed = true;
+  if (next) {
+    _pendingGroupKeys[p] = next;
+    _pendingModelKeyClears = _pendingModelKeyClears.filter(x => x !== p);
+    modelGroupKeyStatus[p] = { hasKey: true, keyHint: '' };
+    for (const cfg of userModelConfigs) {
+      if (cfg.provider !== p) continue;
+      if (cfg.keySource !== 'model') {
+        cfg.hasKey = true;
+        cfg.keySource = 'group';
+      }
+    }
+  } else {
+    delete _pendingGroupKeys[p];
+    _markModelKeyCleared(p);
+    modelGroupKeyStatus[p] = { hasKey: false, keyHint: '' };
+    for (const cfg of userModelConfigs) {
+      if (cfg.provider !== p) continue;
+      if (cfg.keySource !== 'model' && !_pendingEntryKeys[cfg.id]) {
+        cfg.hasKey = false;
+        cfg.keySource = null;
+        cfg.keyHint = '';
+      }
+    }
   }
-  if (changed) saveUserModels();
-  else scheduleModelsSync(); // 只动了组密钥、条目没变也要上传（saveUserModels 里已含镜像写入）
-  _refreshGroupKeyBadges(provider);
+  try { localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE); } catch (e) {}
+  saveUserModels();
+  _refreshGroupKeyBadges(p);
 }
 
-// 备份导入通道（ui-backup.js 调用）：合并组密钥——本地仍持有的组密钥优先
-// （与导入时 apiKey 合并同口径），缺失的组从备份补入；saveGroupKey 顺带把组密钥
-// 同步到组内条目并走统一保存出口。按 localStorage 判「本地仍持有」，replace 模式
-// 清过存储后内存已被 reloadModelsFromStorage 拉空，两处口径一致。
+// 备份导入通道（ui-backup.js 调用）：新版备份不再含组密钥明文；
+// 若导入旧版历史备份中带有非空组密钥明文且服务端当前未配置，经 saveGroupKey 一次性上送。
 function importModelGroupKeys(incoming) {
   if (!incoming || typeof incoming !== 'object') return;
-  let stored = {};
-  try { stored = JSON.parse(localStorage.getItem(MODEL_GROUP_KEYS_STORAGE) || '{}') || {}; } catch (e) {}
   for (const [provider, key] of Object.entries(incoming)) {
-    if (typeof key !== 'string' || !key) continue;
-    if (!stored[provider]) saveGroupKey(provider, key);
+    if (typeof key !== 'string' || !key.trim()) continue;
+    if (!hasGroupKey(provider)) saveGroupKey(provider, key.trim());
   }
 }
 
@@ -354,7 +412,7 @@ function _refreshGroupKeyBadges(provider) {
   try {
     document.querySelectorAll('#modelList .model-group').forEach(g => {
       if (g.getAttribute('data-provider') !== provider) return;
-      const has = !!getGroupKey(provider);
+      const has = hasGroupKey(provider);
       const html = has ? UI_ICON_SVG.check + ' 密钥已配置' : UI_ICON_SVG.key + ' 密钥可留空（后端环境变量）';
       g.querySelectorAll('.model-item-key').forEach(el => { el.innerHTML = html; });
     });
@@ -387,15 +445,8 @@ function toggleModelGroup(provider) {
 // 就写进了 auth.json）。逐键保存已经删掉：只有失焦这一处落盘。
 function saveGroupKeyCommitted(provider, inputEl) {
   const raw = String((inputEl && inputEl.value) || '').trim();
-  const prev = getGroupKey(provider);
-  if (!raw && prev) {
-    const preset = MODEL_PRESETS[provider];
-    const name = (preset && preset.name) || provider;
-    if (!confirm('清空「' + name + '」的分组密钥？组内继承该密钥的模型会一起失去密钥。')) {
-      renderModelList();
-      return;
-    }
-  }
+  // 输入框默认留空（不回填明文）：失焦留空表示不修改，清空须走显式「清除」按钮
+  if (!raw) return;
   saveGroupKey(provider, raw);
   renderModelList();
   renderModelSelects();
@@ -406,6 +457,15 @@ function saveGroupKeyCommitted(provider, inputEl) {
       setTimeout(() => fresh.classList.remove('saved-flash'), 1200);
     }
   } catch (e) {}
+}
+
+function clearGroupKeyCommitted(provider) {
+  const preset = MODEL_PRESETS[provider];
+  const name = (preset && preset.name) || provider;
+  if (!confirm('清空「' + name + '」的分组密钥？组内继承该密钥的模型会一起失去密钥。')) return;
+  saveGroupKey(provider, '');
+  renderModelList();
+  renderModelSelects();
 }
 
 let userModelConfigs = [];
@@ -480,19 +540,39 @@ function _thinkingDisplayValue(current, entries) {
 }
 
 function loadUserModels() {
+  _legacyLocalEntryKeys = {};
   try {
     const raw = localStorage.getItem(MODELS_STORAGE_KEY);
-    userModelConfigs = raw ? JSON.parse(raw) : [];
+    const parsed = raw ? JSON.parse(raw) : [];
+    userModelConfigs = Array.isArray(parsed) ? parsed.filter(m => m && typeof m === 'object').map(m => {
+      if (typeof m.apiKey === 'string' && m.apiKey.trim() && m.id) {
+        _legacyLocalEntryKeys[m.id] = m.apiKey.trim();
+      }
+      return _stripModelApiKey(m);
+    }) : [];
   } catch { userModelConfigs = []; }
   loadGroupKeys();
   loadDisabledProviders();
-  // 刻意不预置任何模型：列表里只出现用户在「添加模型」里主动加过的条目。
-  // （旧版 _ensure* 每次 loadUserModels 都把 OpenCode/DeepSeek 预设全量灌进列表，
-  //  用户反馈「没添加过的预设不该出现」——预设只活在添加弹窗里。）
+}
+
+function _hasPendingLegacyLocalKeys() {
+  return Object.keys(_legacyLocalEntryKeys).length > 0
+    || Object.keys(_legacyLocalGroupKeys).length > 0;
+}
+
+function _persistSanitizedModelsToLocal() {
+  try {
+    // 旧版明文密钥尚未确认迁移到服务端之前，严禁先擦除 localStorage 里的旧明文，
+    // 否则一旦迁移 POST 失败，刷新后旧密钥会永久丢失。
+    if (_hasPendingLegacyLocalKeys()) return;
+    const clean = userModelConfigs.map(_stripModelApiKey);
+    localStorage.setItem(MODELS_STORAGE_KEY, JSON.stringify(clean));
+    localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE);
+  } catch (e) {}
 }
 
 function saveUserModels() {
-  try { localStorage.setItem(MODELS_STORAGE_KEY, JSON.stringify(userModelConfigs)); } catch (e) {}
+  _persistSanitizedModelsToLocal();
   scheduleModelsSync();
 }
 
@@ -510,6 +590,8 @@ const MODELS_CONFIG_SYNC_PATH = '/api/models/config';
 const MODELS_SYNCED_AT_KEY = 'phymathia_models_synced_at';
 let _modelsSyncTimer = null;
 let _modelsSyncInflight = false;
+let _modelsSyncPromise = null;
+let _modelsBaseUrlDirty = false;
 let _modelsDirtyAfterInflight = false;
 let _modelsSyncedAt = 0; // 服务端最后确认的 updatedAt（上传成功或采纳服务端时推进）
 // 显式清空清单（2026-10-24 立，2026-11-20 并发修复后口径不变）：服务端整包上传的
@@ -533,68 +615,87 @@ function _modelsSyncAction(serverTs, localTs, localHas) {
 
 function _localModelsHasAny() {
   return userModelConfigs.length > 0
-    || Object.keys(modelGroupKeys).some(k => modelGroupKeys[k])
+    || Object.keys(_pendingGroupKeys).some(k => _pendingGroupKeys[k])
+    || Object.keys(_legacyLocalGroupKeys).some(k => _legacyLocalGroupKeys[k])
     || Object.keys(activeModels).some(k => activeModels[k])
     || Object.keys(modelDisabledProviders).length > 0;
 }
 
 function _modelsSyncBlob() {
+  const modelsForPost = userModelConfigs.map(cfg => {
+    const clean = _stripModelApiKey(cfg);
+    if (cfg && cfg.id && _pendingEntryKeys[cfg.id]) {
+      return { ...clean, apiKey: _pendingEntryKeys[cfg.id] };
+    }
+    return clean;
+  });
+  const groupKeysForPost = {};
+  for (const [p, k] of Object.entries(_pendingGroupKeys)) {
+    if (typeof k === 'string' && k.trim()) groupKeysForPost[p] = k.trim();
+  }
   return {
-    userModels: userModelConfigs,
-    modelGroupKeys: modelGroupKeys,
+    userModels: modelsForPost,
+    modelGroupKeys: groupKeysForPost,
     activeModels: activeModels,
-    disabledProviders: modelDisabledProviders, // 供应商级停用表（整包上传，新盖旧同 activeModels 口径）
-    clearKeys: _pendingModelKeyClears.slice(), // 显式清空清单（服务端唯一删钥口）
+    disabledProviders: modelDisabledProviders,
+    clearKeys: _pendingModelKeyClears.slice(),
   };
 }
 
-// 回包补钥（2026-10-24）：服务端合并后把 auth 里的钥回传，本地镜像缺的按 id 补回。
-// 只补不删、只填空位——不覆盖本地已有钥，也不触发二次上传。
+// 服务端回包状态对齐（Config API v2）：不再回传明文，仅同步脱敏后的 hasKey/keySource/keyHint/groupKeyStatus。
 function _applyServerKeyMerge(data) {
   if (!data || typeof data !== 'object') return false;
-  const keys = data.modelKeys, groups = data.groupKeys;
+  const mStatus = data.modelKeyStatus;
+  const gStatus = data.groupKeyStatus;
   let changed = false;
-  if (keys && typeof keys === 'object') {
-    for (const cfg of userModelConfigs) {
-      if (!cfg || !cfg.id || cfg.apiKey) continue;
-      const k = keys[cfg.id];
-      if (typeof k === 'string' && k) { cfg.apiKey = k; changed = true; }
-    }
+  if (gStatus && typeof gStatus === 'object') {
+    modelGroupKeyStatus = { ...gStatus };
+    changed = true;
   }
-  if (groups && typeof groups === 'object') {
-    for (const provider of Object.keys(groups)) {
-      if (groups[provider] && !modelGroupKeys[provider]) { modelGroupKeys[provider] = groups[provider]; changed = true; }
+  if (mStatus && typeof mStatus === 'object') {
+    for (const cfg of userModelConfigs) {
+      if (!cfg || !cfg.id) continue;
+      const st = mStatus[cfg.id];
+      if (!st || typeof st !== 'object') continue;
+      if (cfg.hasKey !== !!st.hasKey || cfg.keySource !== (st.keySource || null) || cfg.keyHint !== (st.keyHint || '')) {
+        cfg.hasKey = !!st.hasKey;
+        cfg.keySource = st.keySource || null;
+        cfg.keyHint = st.keyHint || '';
+        changed = true;
+      }
     }
   }
   if (!changed) return false;
-  try { localStorage.setItem(MODELS_STORAGE_KEY, JSON.stringify(userModelConfigs)); } catch (e) {}
-  try { localStorage.setItem(MODEL_GROUP_KEYS_STORAGE, JSON.stringify(modelGroupKeys)); } catch (e) {}
-  // 面板正开着且焦点在密钥框里时不重渲染（会吞掉正在输入的字符），徽标下一帧再说
+  _persistSanitizedModelsToLocal();
   try {
     const active = document.activeElement;
     if (!active || !active.classList || !active.classList.contains('model-group-key')) {
       renderModelList();
       renderModelSelects();
     }
-    for (const provider of Object.keys(modelGroupKeys)) _refreshGroupKeyBadges(provider);
+    for (const provider of Object.keys(modelGroupKeyStatus)) _refreshGroupKeyBadges(provider);
   } catch (e) {}
   return true;
 }
 
-// 服务端 blob → 内存＋本地镜像。返回是否采纳（调用方负责按需重渲染）。
-// 采纳＝服务端赢：挂起的清空清单一并丢弃（它针对的是旧本地状态，留着会误删）
+// 服务端 blob → 内存＋本地脱敏镜像。返回是否采纳。
 function _adoptModelsConfig(blob) {
   if (!blob || typeof blob !== 'object') return false;
   _pendingModelKeyClears = [];
-  if (Array.isArray(blob.userModels)) userModelConfigs = blob.userModels.filter(m => m && typeof m === 'object');
-  if (blob.modelGroupKeys && typeof blob.modelGroupKeys === 'object') modelGroupKeys = { ...blob.modelGroupKeys };
+  if (Array.isArray(blob.userModels)) {
+    userModelConfigs = blob.userModels.filter(m => m && typeof m === 'object').map(_stripModelApiKey);
+  }
+  if (blob.groupKeyStatus && typeof blob.groupKeyStatus === 'object') {
+    modelGroupKeyStatus = { ...blob.groupKeyStatus };
+  } else {
+    modelGroupKeyStatus = {};
+  }
   if (blob.activeModels && typeof blob.activeModels === 'object') activeModels = { ...blob.activeModels };
   if (blob.disabledProviders && typeof blob.disabledProviders === 'object' && !Array.isArray(blob.disabledProviders)) {
     modelDisabledProviders = { ...blob.disabledProviders };
   }
   try {
-    localStorage.setItem(MODELS_STORAGE_KEY, JSON.stringify(userModelConfigs));
-    localStorage.setItem(MODEL_GROUP_KEYS_STORAGE, JSON.stringify(modelGroupKeys));
+    _persistSanitizedModelsToLocal();
     localStorage.setItem('phymathia_active_models', JSON.stringify(activeModels));
     localStorage.setItem(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders));
   } catch (e) {}
@@ -617,27 +718,91 @@ function scheduleModelsSync(delay = 400) {
 }
 
 async function flushModelsSync() {
-  if (_modelsSyncInflight) { _modelsDirtyAfterInflight = true; return; }
+  if (_modelsSyncInflight) { _modelsDirtyAfterInflight = true; return false; }
   _modelsSyncInflight = true;
-  const sentClears = _pendingModelKeyClears.slice(); // 本次随包发出的清空清单
-  try {
-    const resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(_modelsSyncBlob()),
-    });
-    if (resp.ok) {
-      const data = await resp.json().catch(() => null);
-      if (data && typeof data.updatedAt === 'number') _stampSynced(data.updatedAt);
-      _applyServerKeyMerge(data); // 服务端保留下来的钥补回本地镜像
-      _pendingModelKeyClears = _pendingModelKeyClears.filter(id => !sentClears.includes(id));
+  const sentClears = _pendingModelKeyClears.slice();
+  const sentEntryKeys = { ..._pendingEntryKeys };
+  const sentGroupKeys = { ..._pendingGroupKeys };
+  const run = (async () => {
+    let ok = false;
+    try {
+      const resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(_modelsSyncBlob()),
+      });
+      if (resp.ok) {
+        ok = true;
+        _modelsBaseUrlDirty = false;
+        for (const [id, k] of Object.entries(sentEntryKeys)) {
+          if (_pendingEntryKeys[id] === k) delete _pendingEntryKeys[id];
+        }
+        for (const [p, k] of Object.entries(sentGroupKeys)) {
+          if (_pendingGroupKeys[p] === k) delete _pendingGroupKeys[p];
+        }
+        const data = await resp.json().catch(() => null);
+        if (data && typeof data.updatedAt === 'number') _stampSynced(data.updatedAt);
+        _applyServerKeyMerge(data);
+        _pendingModelKeyClears = _pendingModelKeyClears.filter(id => !sentClears.includes(id));
+      }
+    } catch (e) {
+    } finally {
+      _modelsSyncInflight = false;
+      _modelsSyncPromise = null;
+      if (_modelsDirtyAfterInflight) { _modelsDirtyAfterInflight = false; scheduleModelsSync(0); }
     }
-    // 非 2xx（含只读查阅 403、离线）：静默放弃，本地镜像仍在；下次改动或下次加载再收敛
-  } catch (e) {
-  } finally {
-    _modelsSyncInflight = false;
-    if (_modelsDirtyAfterInflight) { _modelsDirtyAfterInflight = false; scheduleModelsSync(0); }
+    return ok;
+  })();
+  _modelsSyncPromise = run;
+  return run;
+}
+
+async function ensureModelsSynced() {
+  if (!_modelsBaseUrlDirty) return;
+  if (_modelsSyncTimer != null) {
+    clearTimeout(_modelsSyncTimer);
+    _modelsSyncTimer = null;
+    await flushModelsSync();
+  } else if (_modelsSyncInflight && _modelsSyncPromise) {
+    try { await _modelsSyncPromise; } catch (e) {}
   }
+}
+
+// 一次性安全迁移：仅当服务端对应位置缺钥时才上送旧版 localStorage 明文，
+// 且只在 POST 成功后才清除本地明文并打迁移标记（避免覆盖服务端新钥或迁移中途丢钥）。
+async function _migrateLegacyLocalKeysIfNeeded(serverBlob) {
+  const hasLegacyEntries = Object.keys(_legacyLocalEntryKeys).length > 0;
+  const hasLegacyGroups = Object.keys(_legacyLocalGroupKeys).length > 0;
+  if (!hasLegacyEntries && !hasLegacyGroups) return;
+  const serverModels = (serverBlob && Array.isArray(serverBlob.userModels)) ? serverBlob.userModels : [];
+  const serverById = new Map(serverModels.filter(m => m && m.id).map(m => [m.id, m]));
+  const serverGroupStatus = (serverBlob && serverBlob.groupKeyStatus && typeof serverBlob.groupKeyStatus === 'object')
+    ? serverBlob.groupKeyStatus : {};
+  let needUpload = false;
+  for (const [id, k] of Object.entries(_legacyLocalEntryKeys)) {
+    const sm = serverById.get(id);
+    if (!sm || sm.keySource !== 'model') {
+      if (!_pendingEntryKeys[id]) _pendingEntryKeys[id] = k;
+      needUpload = true;
+    }
+  }
+  for (const [p, k] of Object.entries(_legacyLocalGroupKeys)) {
+    if (!(serverGroupStatus[p] && serverGroupStatus[p].hasKey)) {
+      if (!_pendingGroupKeys[p]) _pendingGroupKeys[p] = k;
+      needUpload = true;
+    }
+  }
+  let didFlush = false;
+  if (needUpload) {
+    const flushed = await flushModelsSync();
+    if (!flushed) return false; // 失败时保留旧 localStorage 以便下次重试
+    didFlush = true;
+  }
+  _legacyLocalEntryKeys = {};
+  _legacyLocalGroupKeys = {};
+  _persistSanitizedModelsToLocal();
+  try { localStorage.setItem(MODEL_KEY_MIGRATION_DONE_KEY, '1'); } catch (e) {}
+  return didFlush;
 }
 
 // 启动对齐：服务端空＋本地有 → 首启迁移上传；服务端较新或本地空 → 采纳服务端；
@@ -651,8 +816,6 @@ async function syncModelsConfigFromServer() {
   try {
     const resp = await fetch(MODELS_CONFIG_SYNC_PATH, { cache: 'no-cache' });
     if (resp.ok) blob = await resp.json();
-    // 503＝服务端 models.json/auth.json 损坏或读盘失败（已带损坏告警头由横幅接管）。
-    // 此时绝不能把 blob 留空让 serverTs=0 走 'push' 自动整包回写——横幅会给恢复入口。
     else if (resp.status === 503) storageCorrupt = true;
   } catch (e) {}
   if (storageCorrupt) return;
@@ -660,7 +823,12 @@ async function syncModelsConfigFromServer() {
   const action = _modelsSyncAction(serverTs, _modelsSyncedAt, _localModelsHasAny());
   if (action === 'adopt') {
     if (_adoptModelsConfig(blob)) _stampSynced(serverTs);
-  } else if (action === 'push') {
+  }
+  let migratedAndFlushed = false;
+  if (blob && typeof blob === 'object') {
+    migratedAndFlushed = !!(await _migrateLegacyLocalKeysIfNeeded(blob));
+  }
+  if (action === 'push' && !migratedAndFlushed) {
     scheduleModelsSync(0);
   }
 }
@@ -706,17 +874,43 @@ function persistActiveModels() {
 }
 
 function addUserModel(config) {
-  config.id = 'model_' + crypto.randomUUID().replace(/-/g, '').substring(0, 12);
-  config.createdAt = Date.now();
-  userModelConfigs.push(config);
+  const id = 'model_' + crypto.randomUUID().replace(/-/g, '').substring(0, 12);
+  const rawKey = (config && typeof config.apiKey === 'string') ? config.apiKey.trim() : '';
+  const clean = _stripModelApiKey({ ...config, id, createdAt: Date.now() });
+  if (rawKey) {
+    _pendingEntryKeys[id] = rawKey;
+    clean.hasKey = true;
+    clean.keySource = 'model';
+    clean.keyHint = '';
+  } else {
+    const grpHas = hasGroupKey(clean.provider);
+    clean.hasKey = grpHas;
+    clean.keySource = grpHas ? 'group' : null;
+    clean.keyHint = grpHas ? getGroupKeyHint(clean.provider) : '';
+  }
+  userModelConfigs.push(clean);
   saveUserModels();
-  return config.id;
+  return id;
 }
 
 function updateUserModel(id, updates) {
   const idx = userModelConfigs.findIndex(m => m.id === id);
   if (idx === -1) return false;
-  userModelConfigs[idx] = { ...userModelConfigs[idx], ...updates };
+  const rawKey = (updates && typeof updates.apiKey === 'string') ? updates.apiKey.trim() : '';
+  const cleanUpdates = _stripModelApiKey(updates);
+  const prevBaseUrl = String((userModelConfigs[idx] && userModelConfigs[idx].baseUrl) || '').trim();
+  const merged = _stripModelApiKey({ ...userModelConfigs[idx], ...cleanUpdates });
+  if (String(merged.baseUrl || '').trim() !== prevBaseUrl) {
+    _modelsBaseUrlDirty = true;
+  }
+  if (rawKey) {
+    _pendingEntryKeys[id] = rawKey;
+    _pendingModelKeyClears = _pendingModelKeyClears.filter(x => x !== id);
+    merged.hasKey = true;
+    merged.keySource = 'model';
+    merged.keyHint = '';
+  }
+  userModelConfigs[idx] = merged;
   saveUserModels();
   return true;
 }
@@ -735,6 +929,9 @@ function _clearActiveModelRefs(ids) {
 
 function deleteUserModel(id) {
   userModelConfigs = userModelConfigs.filter(m => m.id !== id);
+  delete _pendingEntryKeys[id];
+  delete _legacyLocalEntryKeys[id];
+  _markModelKeyCleared(id);
   _clearActiveModelRefs([id]);
   saveUserModels();
 }
@@ -782,8 +979,15 @@ function deleteModelGroup(provider) {
   if (!ids.length) return 0;
   userModelConfigs = userModelConfigs.filter(m => m.provider !== provider);
   _clearActiveModelRefs(ids);
-  delete modelGroupKeys[provider];
-  try { localStorage.setItem(MODEL_GROUP_KEYS_STORAGE, JSON.stringify(modelGroupKeys)); } catch {}
+  delete _pendingGroupKeys[provider];
+  delete _legacyLocalGroupKeys[provider];
+  delete modelGroupKeyStatus[provider];
+  _markModelKeyCleared(provider);
+  for (const id of ids) {
+    delete _pendingEntryKeys[id];
+    delete _legacyLocalEntryKeys[id];
+    _markModelKeyCleared(id);
+  }
   // 组都没了，供应商停用标记一并清掉（否则重建同名自定义供应商会被旧标记直接藏掉）
   if (modelDisabledProviders[provider]) {
     delete modelDisabledProviders[provider];
@@ -814,7 +1018,7 @@ function getAllModels() {
     // 旧档没有 disabledProviders 键）按启用处理，不需要迁移。
     // display 单独带出：下拉里按供应商分组后，组内只显示模型名（不重复组标题）；
     // 原 name 仍是「供应商 · 模型名」，供需要完整称呼的地方（如筛选、日志）使用
-    result.push({ id: cfg.id, name: (preset?.name || cfg.provider) + ' · ' + display, display, desc: preset?.name || cfg.provider, tags: [display], provider: cfg.provider, hasKey: !!(cfg.apiKey || getGroupKey(cfg.provider)), enabled: cfg.enabled !== false, providerOn: isProviderEnabled(cfg.provider) });
+    result.push({ id: cfg.id, name: (preset?.name || cfg.provider) + ' · ' + display, display, desc: preset?.name || cfg.provider, tags: [display], provider: cfg.provider, hasKey: modelHasKey(cfg), enabled: cfg.enabled !== false, providerOn: isProviderEnabled(cfg.provider) });
   }
   return result;
 }
@@ -827,9 +1031,8 @@ const SLOT_MODEL_KEYS = { agent: 'agent_model', html: 'html_model', descriptor: 
 // 发送链也不会带着空钥出去 401——8 处直读 model.apiKey 的调用点零改动受益。
 function getModelById(id) {
   const cfg = userModelConfigs.find(m => m.id === id) || null;
-  if (!cfg || cfg.apiKey) return cfg;
-  const groupKey = getGroupKey(cfg.provider);
-  return groupKey ? { ...cfg, apiKey: groupKey } : cfg;
+  if (!cfg) return null;
+  return { ...cfg, hasKey: modelHasKey(cfg) };
 }
 
 function getActiveModelForRole(role) {
@@ -988,7 +1191,7 @@ function _fillModelMeta(selectValue, descEl, tagsEl, isMain) {
   if (model) {
     const preset = MODEL_PRESETS[model.provider];
     descEl.textContent = (preset?.name || model.provider) + ' · ' + (model.label || model.model);
-      tagsEl.innerHTML = `<span class="model-tag">${escapeHtml(model.provider)}</span><span class="model-tag">${model.apiKey ? UI_ICON_SVG.check + ' 已配置密钥' : UI_ICON_SVG.key + ' 密钥可留空'}</span>`;
+      tagsEl.innerHTML = `<span class="model-tag">${escapeHtml(model.provider)}</span><span class="model-tag">${modelHasKey(model) ? UI_ICON_SVG.check + ' 已配置密钥' : UI_ICON_SVG.key + ' 密钥可留空'}</span>`;
   } else if (isMain) {
     descEl.textContent = selectValue ? '' : '未配置模型。请在下方「管理自定义模型」里添加';
     tagsEl.innerHTML = selectValue ? '' : '<span class="model-tag">未配置</span>';
@@ -1261,11 +1464,12 @@ function renderModelList() {
     const items = models.map(m => {
       // label/model 是用户自由输入，必须转义；id 进 onclick 单引号串需做 JS 转义
       const jsId = String(m.id || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-      const hasKey = !!(m.apiKey || getGroupKey(provider));
+      const hasKey = modelHasKey(m);
+      const hintTitle = (hasKey && m.keyHint && m.keyHint.startsWith('****')) ? ('尾号 ' + m.keyHint.slice(-4)) : '';
       return `<div class="model-item">
         <div class="model-item-info">
           <div class="model-item-name">${escapeHtml(m.label || m.model)}</div>
-          <div class="model-item-key">${hasKey ? UI_ICON_SVG.check + ' 密钥已配置' : UI_ICON_SVG.key + ' 密钥可留空（后端环境变量）'}${m.enabled === false ? ' · 已停用（设置→模型 里可重新启用）' : ''}</div>
+          <div class="model-item-key"${hintTitle ? ' title="' + escapeHtml(hintTitle) + '"' : ''}>${hasKey ? UI_ICON_SVG.check + ' 密钥已配置' : UI_ICON_SVG.key + ' 密钥可留空（后端环境变量）'}${m.enabled === false ? ' · 已停用（设置→模型 里可重新启用）' : ''}</div>
         </div>
         <div class="model-item-actions">
           <button class="model-item-btn" onclick="openModelConfig('${jsId}')" title="配置">${UI_ICON_SVG.sliders}</button>
@@ -1273,11 +1477,19 @@ function renderModelList() {
         </div>
       </div>`;
     }).join('');
+    const grpHas = hasGroupKey(provider);
+    const grpHint = getGroupKeyHint(provider);
+    const grpPlaceholder = grpHas
+      ? ('已配置' + (grpHint && grpHint.startsWith('****') ? ' 尾号 ' + grpHint.slice(-4) + '，' : '，') + '留空不修改')
+      : ('分组密钥（' + hint + '）');
+    const clearGrpBtn = grpHas
+      ? `<button class="model-group-refresh" onclick="clearGroupKeyCommitted('${jsProvider}')" title="清除该分组密钥">${UI_ICON_SVG.x || '×'}</button>`
+      : '';
     return `<div class="model-group" data-provider="${escapeHtml(provider)}">
       <div class="model-group-header">
         <button class="model-group-toggle" onclick="toggleModelGroup('${jsProvider}')" title="${collapsed ? '展开' : '折叠'}">${collapsed ? '▶' : '▼'}</button>
         <div class="model-group-title">${escapeHtml(groupName)}<span class="model-group-count">${models.length} 个模型</span></div>
-        <input type="password" class="model-group-key" placeholder="分组密钥（${escapeHtml(hint)}）" value="${escapeHtml(getGroupKey(provider))}" autocomplete="new-password" spellcheck="false" data-lpignore="true" onchange="saveGroupKeyCommitted('${jsProvider}', this)" title="统一配置组内密钥；单条目单独设过的钥不会被覆盖，输完自动保存">
+        <input type="password" class="model-group-key" placeholder="${escapeHtml(grpPlaceholder)}" value="" autocomplete="new-password" spellcheck="false" data-lpignore="true" onchange="saveGroupKeyCommitted('${jsProvider}', this)" title="统一配置组内密钥；单条目单独设过的钥不会被覆盖，输完自动保存">${clearGrpBtn}
         <button class="model-group-refresh" onclick="openModelListUpdate('${jsProvider}')" title="从上游更新模型列表（对比新增 / 已下线）">${UI_ICON_SVG.reset}</button>
         <button class="model-group-del" onclick="confirmDeleteModelGroup('${jsProvider}')" title="删除该分组的全部模型">${UI_ICON_SVG.trash}</button>
       </div>
@@ -1290,17 +1502,43 @@ function openModelConfig(id) {
   const model = getModelById(id);
   if (!model) return;
   const preset = MODEL_PRESETS[model.provider];
+  _mcClearKeyPending = false;
   document.getElementById('mcId').value = model.id;
   document.getElementById('mcProvider').value = model.provider;
-  document.getElementById('mcApiKey').value = model.apiKey || '';
+  const keyEl = document.getElementById('mcApiKey');
+  keyEl.value = '';
+  const hasKey = modelHasKey(model);
+  keyEl.placeholder = hasKey
+    ? ('已配置' + (model.keyHint && model.keyHint.startsWith('****') ? ' 尾号 ' + model.keyHint.slice(-4) + '，' : '，') + '留空不修改')
+    : (preset?.apiKeyHint || 'sk-...');
+  const clearBtn = document.getElementById('mcClearKeyBtn');
+  if (clearBtn) {
+    clearBtn.style.display = (model.keySource === 'model' || _pendingEntryKeys[model.id]) ? '' : 'none';
+    clearBtn.textContent = '清除密钥';
+    clearBtn.disabled = false;
+  }
   document.getElementById('mcModel').value = model.model;
   document.getElementById('mcBaseUrl').value = model.baseUrl || preset?.baseUrl || '';
-  // 思考档位不再在条目上配置（2026-10-11 迁到模型面板各槽位），此弹窗只管密钥/名称/地址
   document.getElementById('mcPresetName').textContent = preset?.name || model.provider;
   document.getElementById('modelConfigDialog').classList.add('show');
 }
 
+function markMcApiKeyCleared() {
+  _mcClearKeyPending = true;
+  const keyEl = document.getElementById('mcApiKey');
+  if (keyEl) {
+    keyEl.value = '';
+    keyEl.placeholder = '保存后将清除该模型单独密钥';
+  }
+  const clearBtn = document.getElementById('mcClearKeyBtn');
+  if (clearBtn) {
+    clearBtn.textContent = '已标记清除';
+    clearBtn.disabled = true;
+  }
+}
+
 function closeModelConfig() {
+  _mcClearKeyPending = false;
   document.getElementById('modelConfigDialog').classList.remove('show');
 }
 
@@ -1310,11 +1548,24 @@ function saveModelConfig() {
   const model = document.getElementById('mcModel').value.trim();
   const baseUrl = document.getElementById('mcBaseUrl').value.trim();
   if (!model) { alert('请填写模型名称'); return; }
-  // 人主动把条目密钥清空 → 点名删除（服务端合并语义下缺钥只代表「不知道」）
-  const stored = userModelConfigs.find(m => m.id === id) || null;
-  if (stored && stored.apiKey && !apiKey) _markModelKeyCleared(id);
-  const ok = updateUserModel(id, { apiKey, model, baseUrl });
+  const updates = { model, baseUrl };
+  if (apiKey) {
+    updates.apiKey = apiKey;
+  } else if (_mcClearKeyPending) {
+    delete _pendingEntryKeys[id];
+    _markModelKeyCleared(id);
+    const stored = userModelConfigs.find(m => m.id === id) || null;
+    if (stored) {
+      const grpHas = hasGroupKey(stored.provider);
+      updates.hasKey = grpHas;
+      updates.keySource = grpHas ? 'group' : null;
+      updates.keyHint = grpHas ? getGroupKeyHint(stored.provider) : '';
+    }
+  }
+  const ok = updateUserModel(id, updates);
   if (ok) {
+    if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; }
+    flushModelsSync();
     closeModelConfig();
     renderModelList();
     renderModelSelects();
@@ -1329,13 +1580,17 @@ function confirmDeleteModel(id) {
 }
 
 async function proxyChatWithModel(model, body, signal) {
+  if (_modelsBaseUrlDirty && typeof ensureModelsSynced === 'function') {
+    try { await ensureModelsSynced(); } catch (e) {}
+  }
   const resp = await fetch('/api/models/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
       provider: model.provider,
-      api_key: model.apiKey,
+      model_config_id: model.id || '',
+      api_key: '',
       model: model.model,
       base_url: model.baseUrl,
       // 思考档位：调用方按槽位传（getSlotThinkingForRole）；未传时回落条目遗留字段

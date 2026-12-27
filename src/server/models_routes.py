@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, model_auth, profile, skill_refs, skill_registry, usage_stats, viz_style
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
     build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
@@ -448,8 +448,6 @@ async def api_models_chat(request: Request):
 
 
     provider = payload.get("provider", "")
-    api_key = payload.get("api_key", "")
-    api_key, env_key_used = resolve_api_key(provider, api_key)
     model_name = payload.get("model", "")
     if not model_name and provider == "deepseek":
         model_name = "deepseek-chat"
@@ -457,6 +455,19 @@ async def api_models_chat(request: Request):
     stream = payload.get("stream", True)
     context_budget = resolve_context_budget(model_name)
     account = _account_id(request, payload)
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    try:
+        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=payload.get("api_key", ""),
+            base_url=base_url,
+            model_config_id=model_config_id,
+            model_name=model_name,
+            allow_same_origin_override=bool(payload.get("test_connection")),
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     if not api_key and provider not in ("opencode", "opencode-go", "llama", "local"):
         raise HTTPException(
@@ -1092,10 +1103,20 @@ async def api_models_list(request: Request):
     列出的就是本机已装模型。密钥回退与 SSRF 校验与 /api/models/chat 同口径。
     """
     payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
     provider = payload.get("provider", "")
-    api_key, env_key_used = resolve_api_key(provider, payload.get("api_key", ""))
-
-    base_url = payload.get("base_url", "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    try:
+        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=payload.get("api_key", ""),
+            base_url=payload.get("base_url", ""),
+            model_config_id=model_config_id,
+            allow_same_origin_override=True,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     if not base_url:
         provider_info = AI_PROVIDERS.get(provider)
         if not provider_info:
@@ -1155,13 +1176,24 @@ async def api_models_probe(request: Request):
     故意不带 max_tokens（部分新系列拒收该参数会造成假阴性），ping 一句成本可忽略。
     """
     payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
     provider = payload.get("provider", "")
-    api_key, env_key_used = resolve_api_key(provider, payload.get("api_key", ""))
     model_name = str(payload.get("model", "") or "").strip()
     if not model_name:
         raise HTTPException(status_code=400, detail="缺少 model")
-
-    base_url = payload.get("base_url", "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    try:
+        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=payload.get("api_key", ""),
+            base_url=payload.get("base_url", ""),
+            model_config_id=model_config_id,
+            model_name=model_name,
+            allow_same_origin_override=True,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     if not base_url:
         provider_info = AI_PROVIDERS.get(provider)
         if not provider_info:
@@ -1208,18 +1240,15 @@ async def api_models_probe(request: Request):
 # 实报）。现服务端按账号落盘 data/users/<id>/models.json 作真相源，前端本地
 # 镜像只当缓存与离线兜底。整包读写：模型列表撑死几百条，不做条目级增量；前端
 # 冲突解决＝updatedAt 新盖旧（服务端打戳，不信客户端时钟）。
-# 密钥分家（2026-10-12，模仿 Codex auth.json / Claude Code credentials 惯例）：
+# 密钥分家与服务端代管（2026-10-12 分家，2026-12-27 升级 Config API v2）：
 # 条目 apiKey 与组密钥只落同目录 auth.json（0600，仅本用户可读），models.json
-# 从此只存无害配置、整个文件可以随便给人看。对外 GET/POST 契约不变：GET 把
-# auth 的钥按条目 id 回填（前端与发送链零改动），POST 拆开落两份。发送侧密钥
-# 始终来自请求 payload（resolve_api_key 只做 .env 兜底），从不读 models.json，
-# 分家不触碰发送链。
-# 密钥合并（2026-10-24 密钥丢失复盘）：整包 POST 只**补充**密钥，不再按本次
-# payload 重写整份 auth.json。别人不知道的密钥不该被删——旧标签页的整包覆盖、
-# 导入备份的替换模式（快照按设计抹空 apiKey）、密码管理器把分组密钥框填空，
-# 都会让「手里没有这把钥」的客户端删掉服务端的钥（用户实报「动不动密钥就没了」）。
-# 现在：条目还在而 payload 没带钥 → 保留原钥；条目已从列表消失 → 钥随之清理；
-# 显式清空走 clearKeys 名单。详见 _merge_auth_keys。
+# 只存无害配置。Config API v2 起 GET/POST 均不再向前端回传明文 apiKey / groupKeys，
+# 改为返回脱敏状态（userModels[].hasKey/keySource/keyHint 与 groupKeyStatus）；
+# 业务发送链（聊天/知识/出题/探活/Φ harness）统一经 server.model_auth.resolve_request_api_key
+# 按 model_config_id / provider 从当前账号 auth.json 补钥并收敛 base_url。
+# 密钥合并（2026-10-24 复盘，2026-11-20 收紧，2026-12-27 去明文）：整包 POST 只**补充**
+# 非空新密钥，缺钥、空串、条目从 payload 消失均保留原钥；删除条目钥或组密钥的唯一
+# 显式信号是 clearKeys 名单。详见 _merge_auth_keys。
 
 _MODELS_CONFIG_MAX_BYTES = 512 * 1024
 _MODELS_CONFIG_EMPTY = {"userModels": [], "modelGroupKeys": {}, "activeModels": {}, "disabledProviders": {}, "updatedAt": 0}
@@ -1234,17 +1263,8 @@ def _models_auth_path(account: str):
 
 
 def _read_models_auth(account: str) -> dict:
-    """读 auth.json（密钥真相源）。缺失回空壳；**损坏或读盘失败抛错（先隔离留底）**：
-    发送侧密钥另有请求 payload 与 .env 兜底，但本函数同时服务 _merge_auth_keys 的读-改-写
-    ——若把损坏 auth 当空壳继续合并写回，会把该账号其它模型的密钥全部静默抹掉。"""
-    data = json_io.read_json_file(_models_auth_path(account), None, strict=True)
-    if not isinstance(data, dict):
-        return {"modelKeys": {}, "groupKeys": {}}
-    model_keys, group_keys = data.get("modelKeys"), data.get("groupKeys")
-    return {
-        "modelKeys": {str(k): str(v)[:4096] for k, v in model_keys.items()} if isinstance(model_keys, dict) else {},
-        "groupKeys": {str(k)[:128]: str(v)[:4096] for k, v in group_keys.items()} if isinstance(group_keys, dict) else {},
-    }
+    """读 auth.json（密钥真相源），委托给 model_auth.read_models_auth（保留同模块名供测试 patch）。"""
+    return model_auth.read_models_auth(account)
 
 
 def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None:
@@ -1257,12 +1277,17 @@ def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None
 
 
 def _split_model_keys(clean_models: list) -> dict:
-    """就地抽出条目里的 apiKey → 按 id 索引的 modelKeys（条目原位抹掉该字段）。
-    没带 id 的条目现场补一个，保证「密钥只住 auth.json」无例外。"""
+    """就地抽出条目里的 apiKey → 按 id 索引的 modelKeys（条目原位抹掉该字段及派生状态字段）。
+    没带 id 的条目现场补一个，保证「密钥只住 auth.json」无例外；含掩码占位直接 400 拒绝。"""
     model_keys = {}
     for entry in clean_models:
+        entry.pop("hasKey", None)
+        entry.pop("keySource", None)
+        entry.pop("keyHint", None)
         key = entry.pop("apiKey", "")
         if isinstance(key, str) and key:
+            if model_auth.is_masked_key_value(key):
+                raise HTTPException(status_code=400, detail=model_auth.MASK_ERROR_DETAIL)
             mid = str(entry.get("id") or "")
             if not mid:
                 mid = "m" + uuid.uuid4().hex[:12]
@@ -1281,10 +1306,10 @@ def _merge_auth_keys(account: str, clean_models: list, incoming_model_keys: dict
     「用户真的删了模型」被当成同一件事——含新模型 M 的标签页先保存，另一个
     创建 M 之前的旧快照后保存，M 刚填的钥被当孤儿清掉，下一次请求鉴权失败。
 
-    现行规则：
-      · payload 缺钥、条目根本不在 payload 里（旧标签页/导入替换）→ 保留原钥；
-      · clearKeys 点名的 id / provider → 才删（前端只在人主动清空时发）；
-      · 分组密钥 payload 显式给 '' → 清空该组；没提到 → 保留。
+    现行规则（Config API v2）：
+      · payload 缺钥、空串、条目根本不在 payload 里（旧标签页/导入替换）→ 保留原钥；
+      · clearKeys 点名的 id / provider → 才删（前端在主动清空或删除模型/整组时发）；
+      · 分组密钥 payload 给 '' → 忽略保留（不再作为删钥信号，删除唯一入口是 clearKeys）。
     `clean_models` 保留作调用点形状兼容：条目/provider 的存在性**不再**参与删钥
     决策。调用方必须持 _MODELS_CONFIG_LOCK 包住整段读-改-写，单独调用不保证
     并发安全。返回 (model_keys, group_keys)。"""
@@ -1297,8 +1322,7 @@ def _merge_auth_keys(account: str, clean_models: list, incoming_model_keys: dict
     for provider, key in incoming_group_keys.items():
         if key:
             group_keys[provider] = key
-        else:
-            group_keys.pop(provider, None)  # 显式空串＝清空该组密钥
+        # 空串忽略而非删除：删除组密钥的唯一入口是 clearKeys 包含 provider
     return model_keys, group_keys
 
 
@@ -1381,20 +1405,29 @@ def _read_models_config(account: str) -> dict:
         data = {}
     models = data.get("userModels")
     models = models if isinstance(models, list) else []
-    # 密钥回填：条目缺 apiKey（分家后的常态）按 id 从 auth 补；条目自带 apiKey
-    # （未迁移旧档）以条目为准。全程只读零副作用——GET 刻意不落盘（T187 口径）。
+    # 配置接口 v2（去明文）：永不返回条目 apiKey 或 modelGroupKeys 明文，
+    # 改为输出生效口径的 hasKey / keySource / keyHint 与 groupKeyStatus。
+    # 全程只读零副作用——GET 刻意不落盘（T187 口径）。
     auth = _read_models_auth(account)
-    filled = []
-    for m in models:
-        if isinstance(m, dict) and not m.get("apiKey"):
-            mid = str(m.get("id") or "")
-            if mid in auth["modelKeys"]:
-                m = {**m, "apiKey": auth["modelKeys"][mid]}
-        filled.append(m)
     group_keys = dict(auth["groupKeys"])
     inline_groups = data.get("modelGroupKeys")
     if isinstance(inline_groups, dict):
-        group_keys.update(inline_groups)
+        for p, k in inline_groups.items():
+            if isinstance(k, str) and k and str(p) not in group_keys:
+                group_keys[str(p)] = k
+    sanitized = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        entry = dict(m)
+        inline_key = entry.pop("apiKey", "")
+        if not isinstance(inline_key, str):
+            inline_key = ""
+        status = model_auth.compute_model_key_status(
+            entry, auth["modelKeys"], group_keys, inline_key=inline_key
+        )
+        entry.update(status)
+        sanitized.append(entry)
     active = data.get("activeModels")
     # 供应商级停用表（2026-11-19，模仿 zcode 的供应商 toggle）：{provider: true}，
     # 只存停用的、键缺失＝启用。旧档没有该键按空表处理，前端按启用渲染，无需迁移。
@@ -1403,8 +1436,9 @@ def _read_models_config(account: str) -> dict:
                 if isinstance(disabled_raw, dict) else {})
     updated = data.get("updatedAt", 0)
     return {
-        "userModels": filled,
-        "modelGroupKeys": group_keys,
+        "userModels": sanitized,
+        "modelGroupKeys": {},
+        "groupKeyStatus": model_auth.build_group_key_status(group_keys),
         "activeModels": active if isinstance(active, dict) else {},
         "disabledProviders": disabled,
         "updatedAt": updated if isinstance(updated, (int, float)) else 0,
@@ -1460,6 +1494,9 @@ async def api_models_config_save(request: Request):
         clean_models.append(clean)
     group_keys = {str(k)[:128]: str(v)[:4096] for k, v in group_keys.items()
                   if isinstance(v, (str, int, float, bool))}
+    for _gk_val in group_keys.values():
+        if model_auth.is_masked_key_value(_gk_val):
+            raise HTTPException(status_code=400, detail=model_auth.MASK_ERROR_DETAIL)
     active_models = {str(k)[:64]: str(v)[:256] for k, v in active_models.items()
                      if isinstance(v, (str, int, float, bool))}
     clear_ids = {str(x)[:128] for x in clear_keys if isinstance(x, str) and x}
@@ -1480,10 +1517,27 @@ async def api_models_config_save(request: Request):
     merged_model_keys, merged_group_keys = await asyncio.to_thread(
         _commit_models_config, account, clean_models, model_keys, group_keys,
         clear_ids, blob)
-    # 回传合并后的密钥（只补不删）：客户端手里本来就缺钥时（旧标签页/导入替换）
-    # 当场补回本地镜像，免得下一次发送带着空钥出去 401
-    return {"ok": True, "updatedAt": blob["updatedAt"],
-            "modelKeys": merged_model_keys, "groupKeys": merged_group_keys}
+    # 回传脱敏后的密钥状态（永不返回明文 modelKeys / groupKeys）
+    model_key_status = {}
+    for entry in clean_models:
+        mid = str(entry.get("id") or "")
+        if mid:
+            model_key_status[mid] = model_auth.compute_model_key_status(
+                entry, merged_model_keys, merged_group_keys
+            )
+    for mid, mkey in merged_model_keys.items():
+        if mid not in model_key_status and str(mkey or "").strip():
+            model_key_status[mid] = {
+                "hasKey": True,
+                "keySource": "model",
+                "keyHint": model_auth.format_key_hint(mkey),
+            }
+    return {
+        "ok": True,
+        "updatedAt": blob["updatedAt"],
+        "modelKeyStatus": model_key_status,
+        "groupKeyStatus": model_auth.build_group_key_status(merged_group_keys),
+    }
 
 
 def _strip_fix_formula_reply(content: str) -> str:
@@ -1509,11 +1563,21 @@ async def api_fix_formula(request: Request):
         raise HTTPException(status_code=400, detail="'latex' is required")
     if len(latex) > 800:
         raise HTTPException(status_code=400, detail="'latex' too long (>800)")
+    account = _account_id(request, payload)
     provider = str(payload.get("provider") or "")
-    api_key = str(payload.get("api_key") or "")
-    api_key, env_key_used = resolve_api_key(provider, api_key)
     model = str(payload.get("model") or "")[:128]
-    base_url = str(payload.get("base_url") or "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    try:
+        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+            account,
+            provider=provider,
+            req_api_key=str(payload.get("api_key") or ""),
+            base_url=str(payload.get("base_url") or ""),
+            model_config_id=model_config_id,
+            model_name=model,
+        )
+    except model_auth.ModelAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
     if not model or (not api_key and provider not in ("opencode", "opencode-go")):
         raise HTTPException(status_code=409, detail="未配置可用的模型（描述槽或主模型）")
     if not base_url:

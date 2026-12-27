@@ -1,0 +1,273 @@
+"""模型 API 密钥后端代管与统一解析器（2026-12-27）。
+
+分层位置：domain 层（仅依赖 accounts / json_io / llm_common 与标准库，不导入任何
+*_routes 或 harness），供 models_routes、knowledge_routes 与 harness 共同调用。
+
+职责：
+1. 密钥脱敏提示（format_key_hint）与掩码哨兵判定（is_masked_key_value）；
+2. 读取当前账号的 auth.json / models.json（strict=True，损坏抛 StorageCorruptionError，
+   绝不静默吞成无密钥）；
+3. 四级密钥解析（resolve_request_api_key）：
+   ① 请求显式携带新 key（含掩码硬拒绝 400）
+   ② 按 model_config_id 查当前账号 auth.json（条目钥 → 组钥）+ 严格 base_url 约束
+   ③ 按 provider 查组钥 + 可信 origin 集合校验
+   ④ .env 环境变量兜底（委托 llm_common.resolve_api_key）
+"""
+
+import re
+from typing import Any, Dict, List, Set, Tuple
+from urllib.parse import urlparse
+
+from . import accounts, json_io, llm_common
+
+MASK_SENTINEL_RE = re.compile(r"\*{4,}")
+MASK_ERROR_DETAIL = "密钥字段不能传掩码占位，请传完整新密钥或留空"
+ORIGIN_CHANGED_DETAIL = "更换服务域名后请先输入该服务的密钥"
+
+
+class ModelAuthError(ValueError):
+    """密钥校验或域名安全约束拒绝（带 HTTP 状态码，由路由/harness 映射为 400）。"""
+
+    def __init__(self, detail: str, status_code: int = 400):
+        super().__init__(detail)
+        self.detail = detail
+        self.status_code = status_code
+
+
+def is_masked_key_value(value: Any) -> bool:
+    """判定字符串是否为掩码占位（连续 4 个及以上 * 或短密钥占位 '已配置'）。"""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if not text:
+        return False
+    return bool(MASK_SENTINEL_RE.search(text)) or text == "已配置"
+
+
+def format_key_hint(key: Any) -> str:
+    """生成前端展示用脱敏尾号：空→''；<8 字符→'已配置'；≥8 字符→'****'+末4位。"""
+    text = str(key or "").strip()
+    if not text:
+        return ""
+    if len(text) < 8:
+        return "已配置"
+    return "****" + text[-4:]
+
+
+def build_group_key_status(group_keys: Dict[str, str]) -> Dict[str, Dict[str, Any]]:
+    """把 auth.json 的 groupKeys 转为前端安全的脱敏状态映射。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not isinstance(group_keys, dict):
+        return out
+    for provider, raw_key in group_keys.items():
+        key = str(raw_key or "").strip()
+        if key:
+            out[str(provider)] = {
+                "hasKey": True,
+                "keyHint": format_key_hint(key),
+            }
+    return out
+
+
+def compute_model_key_status(
+    entry: Dict[str, Any],
+    model_keys: Dict[str, str],
+    group_keys: Dict[str, str],
+    inline_key: str = "",
+) -> Dict[str, Any]:
+    """计算单条模型配置的生效密钥状态（hasKey / keySource / keyHint）。"""
+    mid = str(entry.get("id") or "")
+    provider = str(entry.get("provider") or "")
+    entry_key = str((model_keys.get(mid) if mid else "") or inline_key or "").strip()
+    if entry_key:
+        return {
+            "hasKey": True,
+            "keySource": "model",
+            "keyHint": format_key_hint(entry_key),
+        }
+    group_key = str(group_keys.get(provider) or "").strip() if provider else ""
+    if group_key:
+        return {
+            "hasKey": True,
+            "keySource": "group",
+            "keyHint": format_key_hint(group_key),
+        }
+    return {
+        "hasKey": False,
+        "keySource": None,
+        "keyHint": "",
+    }
+
+
+def models_config_path(account: str):
+    return accounts.resolve_paths(account).root / "models.json"
+
+
+def models_auth_path(account: str):
+    return accounts.resolve_paths(account).root / "auth.json"
+
+
+def read_models_auth(account: str) -> Dict[str, Dict[str, str]]:
+    """严格读取当前账号的 auth.json。缺失返回空壳；损坏抛 StorageCorruptionError。"""
+    data = json_io.read_json_file(models_auth_path(account), None, strict=True)
+    if not isinstance(data, dict):
+        return {"modelKeys": {}, "groupKeys": {}}
+    model_keys, group_keys = data.get("modelKeys"), data.get("groupKeys")
+    return {
+        "modelKeys": {str(k): str(v)[:4096] for k, v in model_keys.items()}
+        if isinstance(model_keys, dict) else {},
+        "groupKeys": {str(k)[:128]: str(v)[:4096] for k, v in group_keys.items()}
+        if isinstance(group_keys, dict) else {},
+    }
+
+
+def read_models_entries(account: str) -> List[Dict[str, Any]]:
+    """严格读取当前账号的 models.json 中 userModels 列表。缺失返回 []；损坏抛错。"""
+    data = json_io.read_json_file(models_config_path(account), None, strict=True)
+    if not isinstance(data, dict):
+        return []
+    raw = data.get("userModels")
+    if not isinstance(raw, list):
+        return []
+    return [m for m in raw if isinstance(m, dict)]
+
+
+def _url_origin(url: str) -> str:
+    """提取规范化 origin（scheme://host[:port]），非法 URL 返回空串。"""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    return f"{scheme}://{host}:{port}" if port is not None else f"{scheme}://{host}"
+
+
+def _provider_default_base_url(provider: str) -> str:
+    base = llm_common.PROVIDER_BASE_URLS.get(provider, "")
+    if base:
+        return base
+    if provider == "opencode-go":
+        return "https://opencode.ai/zen/go/v1"
+    return ""
+
+
+def _trusted_provider_origins(provider: str, entries: List[Dict[str, Any]]) -> Set[str]:
+    origins: Set[str] = set()
+    default_url = _provider_default_base_url(provider)
+    default_origin = _url_origin(default_url)
+    if default_origin:
+        origins.add(default_origin)
+    for item in entries:
+        if str(item.get("provider") or "").strip() != provider:
+            continue
+        item_url = str(item.get("baseUrl") or item.get("base_url") or "").strip()
+        origin = _url_origin(item_url)
+        if origin:
+            origins.add(origin)
+    return origins
+
+
+def resolve_request_api_key(
+    account: str,
+    *,
+    provider: str,
+    req_api_key: str = "",
+    base_url: str = "",
+    model_config_id: str = "",
+    model_name: str = "",
+    wide_go: bool = False,
+    deepseek_last_resort: bool = False,
+    allow_same_origin_override: bool = False,
+) -> Tuple[str, str, bool, bool]:
+    """统一四级密钥解析。
+
+    返回 `(api_key, effective_base_url, env_key_used, used_saved_key)`。
+    """
+    acct = str(account or accounts.DEFAULT_ACCOUNT).strip() or accounts.DEFAULT_ACCOUNT
+    prov = str(provider or "").strip()
+    req_key = str(req_api_key or "").strip()
+    req_base = str(base_url or "").strip()
+    cfg_id = str(model_config_id or "").strip()
+
+    # 1. 请求显式携带新 key（先拦截掩码哨兵）
+    if req_key:
+        if is_masked_key_value(req_key):
+            raise ModelAuthError(MASK_ERROR_DETAIL, status_code=400)
+        return req_key, req_base, False, False
+
+    # 2 & 3. 从当前账号 auth.json / models.json 补已存密钥（严禁跨账号、严禁吞损坏异常）
+    if cfg_id or prov:
+        auth = read_models_auth(acct)
+        entries = read_models_entries(acct)
+
+        # 2. 按 model_config_id 命中当前账号条目（及 auth.json 中保留的专属钥）
+        if cfg_id:
+            matched = next((m for m in entries if str(m.get("id") or "") == cfg_id), None)
+            own_key = str(auth["modelKeys"].get(cfg_id) or "").strip()
+            if matched is not None:
+                saved_provider = str(matched.get("provider") or prov).strip()
+                saved_base = str(matched.get("baseUrl") or matched.get("base_url") or "").strip()
+                saved_base_effective = saved_base or _provider_default_base_url(saved_provider)
+                saved_key = (
+                    own_key
+                    or str(matched.get("apiKey") or "").strip()
+                    or (str(auth["groupKeys"].get(saved_provider) or "").strip() if saved_provider else "")
+                )
+                if saved_key:
+                    if not req_base or req_base == saved_base or req_base == saved_base_effective:
+                        return saved_key, (saved_base_effective or req_base), False, True
+                    if allow_same_origin_override:
+                        req_origin = _url_origin(req_base)
+                        saved_origin = _url_origin(saved_base_effective)
+                        if req_origin and saved_origin and req_origin == saved_origin:
+                            return saved_key, req_base, False, True
+                        raise ModelAuthError(ORIGIN_CHANGED_DETAIL, status_code=400)
+                    # 业务调用：强制收敛到服务端已保存的 baseUrl，防密钥外发到篡改地址
+                    if saved_base_effective:
+                        return saved_key, saved_base_effective, False, True
+                    # 既无保存地址也无官方默认地址，不可把已存密钥发给陌生 req_base
+            elif own_key and prov:
+                # models.json 暂时缺失该条目（例如旧标签页覆盖导致延迟），但 auth.json
+                # 仍保留了该 id 的专属钥：仅允许发往该供应商的可信 origin 集合，防密钥外发，
+                # 同时避免错拿组密钥代替专属钥。
+                target_url = req_base or _provider_default_base_url(prov)
+                target_origin = _url_origin(target_url)
+                trusted = _trusted_provider_origins(prov, entries)
+                if target_origin and target_origin in trusted:
+                    return own_key, target_url, False, True
+                if allow_same_origin_override and req_base:
+                    raise ModelAuthError(ORIGIN_CHANGED_DETAIL, status_code=400)
+
+        # 3. 按供应商组补已存组密钥（仅允许发往该供应商的可信 origin 集合）
+        if prov:
+            group_key = str(auth["groupKeys"].get(prov) or "").strip()
+            if group_key:
+                target_url = req_base or _provider_default_base_url(prov)
+                target_origin = _url_origin(target_url)
+                trusted = _trusted_provider_origins(prov, entries)
+                if target_origin and target_origin in trusted:
+                    return group_key, target_url, False, True
+
+    # 4. .env 环境变量兜底（原逻辑不变）
+    env_key, env_key_used = llm_common.resolve_api_key(
+        prov,
+        "",
+        req_base,
+        wide_go=wide_go,
+        deepseek_last_resort=deepseek_last_resort,
+    )
+    return env_key, req_base, env_key_used, False

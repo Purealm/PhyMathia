@@ -36,5 +36,89 @@ check('model-update：_applyModelListDiff（新增入库 + 移除条目 + 悬空
   sandbox.localStorage.removeItem('phymathia_models_synced_at');
   return true;
 });
+await drain();
+check('models-sync：旧密钥迁移 POST 503 失败不擦除本地旧明文，刷新后成功补传并清理', async () => {
+  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_keys_migrated_v1'];
+  for (const k of keys) sandbox.localStorage.removeItem(k);
+  // 预置旧版 localStorage 明文条目钥 + 组密钥，且本地时间戳落后于服务端（触发 adopt 分支）
+  sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
+    { id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-entry-only-111' },
+  ]));
+  sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ deepseek: 'sk-local-group-only-999' }));
+  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
+  const origFetch = sandbox.fetch;
+  let postFail = true;
+  const postedBodies = [];
+  sandbox.fetch = async (url, opts = {}) => {
+    if (String(url).includes('/api/models/config')) {
+      if ((opts.method || 'GET').toUpperCase() === 'GET') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            userModels: [{ id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', hasKey: false, keySource: null, keyHint: '' }],
+            groupKeyStatus: {},
+            activeModels: {},
+            disabledProviders: {},
+            updatedAt: 200,
+          }),
+        };
+      }
+      postedBodies.push(JSON.parse(opts.body || '{}'));
+      if (postFail) return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          updatedAt: 300,
+          modelKeyStatus: { m_leg1: { hasKey: true, keySource: 'model', keyHint: '****-111' } },
+          groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****-999' } },
+        }),
+      };
+    }
+    return origFetch(url, opts);
+  };
+  try {
+    // 第一次启动：清空先前用例遗留内存暂存，模拟冷启动 adopt + 迁移 POST 503 失败
+    vm.runInContext('_pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
+    sandbox.loadUserModels();
+    await sandbox.syncModelsConfigFromServer();
+    if (sandbox.localStorage.getItem('phymathia_model_group_keys') === null) {
+      throw new Error('迁移 POST 503 失败后不应先删 phymathia_model_group_keys');
+    }
+    if (!(sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) {
+      throw new Error('迁移 POST 503 失败后不应先抹条目旧明文');
+    }
+    // 模拟刷新页面后服务端恢复 200：清空内存态并重新 loadUserModels + syncModelsConfigFromServer
+    postFail = false;
+    postedBodies.length = 0;
+    vm.runInContext('_pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
+    sandbox.loadUserModels();
+    await sandbox.syncModelsConfigFromServer();
+    if (!postedBodies.length) throw new Error('刷新后未重试迁移 POST');
+    const retryBody = postedBodies[0];
+    if ((retryBody.modelGroupKeys || {}).deepseek !== 'sk-local-group-only-999') {
+      throw new Error('刷新重试包丢失旧组密钥: ' + JSON.stringify(retryBody.modelGroupKeys));
+    }
+    const legEntry = (retryBody.userModels || []).find(m => m.id === 'm_leg1');
+    if (!legEntry || legEntry.apiKey !== 'sk-local-entry-only-111') {
+      throw new Error('刷新重试包丢失旧条目密钥: ' + JSON.stringify(legEntry));
+    }
+    // 确认 200 成功后本地明文才被彻底清空
+    if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) {
+      throw new Error('迁移成功后应清除 phymathia_model_group_keys');
+    }
+    if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) {
+      throw new Error('迁移成功后 localStorage 不应残留明文条目密钥');
+    }
+  } finally {
+    sandbox.fetch = origFetch;
+    for (const k of keys) sandbox.localStorage.removeItem(k);
+    sandbox.loadUserModels();
+  }
+  return true;
+});
+
 await drain(); // 串行边界收口：本段全部用例结算完才放行下一段
 }
