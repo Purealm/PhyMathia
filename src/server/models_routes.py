@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, llm_common, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, profile, skill_refs, skill_registry, usage_stats, viz_style
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
     build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
@@ -1234,12 +1234,10 @@ def _models_auth_path(account: str):
 
 
 def _read_models_auth(account: str) -> dict:
-    """读 auth.json（密钥真相源）。缺失/损坏一律回空壳：发送侧密钥另有请求
-    payload 与 .env 兜底，auth 读不到只表现为「这个账号的密钥暂时不可见」。"""
-    try:
-        data = json.loads(_models_auth_path(account).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return {"modelKeys": {}, "groupKeys": {}}
+    """读 auth.json（密钥真相源）。缺失回空壳；**损坏或读盘失败抛错（先隔离留底）**：
+    发送侧密钥另有请求 payload 与 .env 兜底，但本函数同时服务 _merge_auth_keys 的读-改-写
+    ——若把损坏 auth 当空壳继续合并写回，会把该账号其它模型的密钥全部静默抹掉。"""
+    data = json_io.read_json_file(_models_auth_path(account), None, strict=True)
     if not isinstance(data, dict):
         return {"modelKeys": {}, "groupKeys": {}}
     model_keys, group_keys = data.get("modelKeys"), data.get("groupKeys")
@@ -1252,23 +1250,10 @@ def _read_models_auth(account: str) -> dict:
 def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None:
     path = _models_auth_path(account)
     path.parent.mkdir(parents=True, exist_ok=True)
+    json_io.check_overwrite_allowed(path)
     raw = json.dumps({"modelKeys": model_keys, "groupKeys": group_keys}, ensure_ascii=False, indent=2).encode("utf-8")
-    tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(raw)
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+    # 密钥落盘是用户明确动作且丢失难找回：0600 权限保留，同时开 fsync（backlog 601）
+    json_io.atomic_write_bytes(path, raw, fsync=True, mode=0o600)
 
 
 def _split_model_keys(clean_models: list) -> dict:
@@ -1339,8 +1324,9 @@ def _commit_models_config(account: str, clean_models: list, incoming_model_keys:
             raise HTTPException(status_code=400, detail="密钥体量异常（>256KB），拒绝写入")
         # 先密钥后配置：两写之间崩溃最坏留「新钥＋旧配置」，GET 回填与前端本地
         # 镜像都会推下一次 POST 收敛，不存在密钥丢失窗口
-        _write_models_auth(account, merged_model_keys, merged_group_keys)
-        accounts._write_json(_models_config_path(account), blob)
+        with json_io.durable_writes():
+            _write_models_auth(account, merged_model_keys, merged_group_keys)
+            accounts._write_json(_models_config_path(account), blob)
     return merged_model_keys, merged_group_keys
 
 
@@ -1388,11 +1374,9 @@ def migrate_split_model_keys(account: str) -> bool:
 
 
 def _read_models_config(account: str) -> dict:
-    try:
-        raw = _models_config_path(account).read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        data = None
+    # 缺失→空配置（首启本地有配置时前端正常首传迁移）；损坏→抛 StorageCorruptionError（503），
+    # 绝不返回 updatedAt=0 的空壳——那会被前端当成「服务端还没存档」触发自动 push 盖掉原文件。
+    data = json_io.read_json_file(_models_config_path(account), None, strict=True)
     if not isinstance(data, dict):
         data = {}
     models = data.get("userModels")

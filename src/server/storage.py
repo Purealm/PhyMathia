@@ -11,7 +11,7 @@ import threading
 import uuid
 from pathlib import Path
 
-from . import accounts, config
+from . import accounts, config, json_io
 from .accounts import DEFAULT_ACCOUNT
 
 logger = logging.getLogger(__name__)
@@ -133,12 +133,10 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _read_json(path: Path, default=None):
-    if path.exists():
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-            pass
-    return default if default is not None else {}
+    """读 JSON：文件不存在返回 default；内容损坏隔离留底并返回 default（只读降级契约，
+    供 GET 列表/聊天上下文不崩，测试 test_routes 钉死）；写路径走 _mutate_json 严格读拦截。
+    读盘 OSError（权限/IO 故障）抛 StorageReadError，绝不把读失败当成空数据继续用。"""
+    return json_io.read_json_file(path, default if default is not None else {}, strict=False)
 
 
 _JSON_READ_CACHE = OrderedDict()
@@ -156,7 +154,8 @@ def _read_json_cached(path, default=None):
     """带 mtime+size 失效与 LRU 淘汰的内存缓存读取，适合高频只读路径（如会话消息）。
 
     - 写入方通过 _write_json 自动失效缓存；
-    - 读取方不应原地修改返回的数据（如需修改请先拷贝）。
+    - 读取方不应原地修改返回的数据（如需修改请先拷贝）；
+    - 损坏降级的空壳结果不进缓存（修好或恢复后能立即读到真实内容）。
     """
     try:
         stat = path.stat()
@@ -169,6 +168,8 @@ def _read_json_cached(path, default=None):
             _JSON_READ_CACHE.move_to_end(key)
             return cached[2]
     data = _read_json(path, default)
+    if json_io.is_tracked_corrupt(path):
+        return data
     with _JSON_CACHE_LOCK:
         _JSON_READ_CACHE[key] = (stat.st_mtime_ns, stat.st_size, data)
         _JSON_READ_CACHE.move_to_end(key)
@@ -176,27 +177,31 @@ def _read_json_cached(path, default=None):
             _JSON_READ_CACHE.popitem(last=False)
     return data
 
+
 def _write_json(path: Path, data):
-    content = json.dumps(data, ensure_ascii=False)
-    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    """直接整写 JSON：保持原子替换；目标文件当前已损坏时默认拒绝覆盖（抛 StorageCorruptionError，
+    坏文件原字节先留底 .corrupt-*.bak），仅在 corrupt_overwrite_allowed() 恢复上下文中放行。"""
+    content = json.dumps(data, ensure_ascii=False).encode("utf-8")
     with _path_lock(path):
         # 拆分文件（data/kv/meta/<族>.json 等）所在的目录由写入方自保障：
         # ensure_account 只建 kv/，族目录是 T214 新增层，直写的调用方不该
         # 各自记得 mkdir（漏一个就是 FileNotFoundError）
         path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            tmp_path.write_text(content, encoding="utf-8")
-            os.replace(tmp_path, path)
-            _invalidate_json_cache(path)
-        finally:
-            if tmp_path.exists():
-                tmp_path.unlink()
+        json_io.check_overwrite_allowed(path)
+        json_io.atomic_write_bytes(path, content, fsync=json_io.fsync_enabled())
+        _invalidate_json_cache(path)
 
 
 def _mutate_json(path: Path, updater, default=None):
-    """串行执行同一 JSON 文件的读-改-写，不同文件间可并发执行。"""
+    """串行执行同一 JSON 文件的读-改-写，不同文件间可并发执行。
+
+    写入防线核心：锁内先严格读（strict=True）——文件已损坏或读盘失败时直接抛
+    StorageCorruptionError / StorageReadError，绝不调用 updater、绝不写回空壳覆盖原文件。
+    写回保持调模块全局 _write_json（2 参）：既有测试对 storage._write_json 的 monkeypatch
+    与调用次数断言依赖这条链，不可绕开。
+    """
     with _path_lock(path):
-        data = _read_json(path, default)
+        data = json_io.read_json_file(path, default if default is not None else {}, strict=True)
         result = updater(data)
         if result is not None:
             _write_json(path, result)
@@ -697,7 +702,10 @@ def kv_write(key: str, value, account: str = DEFAULT_ACCOUNT) -> None:
         return data
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    _mutate_json(path, updater, default={})
+    # backlog 601 拍板口径：画布保存属用户明确动作，落盘补 fsync；其它高频 KV 不加
+    cm = json_io.durable_writes() if str(key).startswith("graph:") else contextlib.nullcontext()
+    with cm:
+        _mutate_json(path, updater, default={})
     if target is None:
         _kv_warn_main_bloat(account, trigger_key=key)
 
@@ -725,7 +733,9 @@ def kv_mutate(key: str, value_updater, default=None, account: str = DEFAULT_ACCO
         return data
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    result = _mutate_json(path, updater, default={})
+    cm = json_io.durable_writes() if str(key).startswith("graph:") else contextlib.nullcontext()
+    with cm:
+        result = _mutate_json(path, updater, default={})
     if target is None:
         _kv_warn_main_bloat(account, trigger_key=key)
     return result.get(key) if isinstance(result, dict) else None

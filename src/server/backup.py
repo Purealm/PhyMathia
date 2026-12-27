@@ -2,14 +2,17 @@
 
 import base64
 import json
+import logging
 import math
 import os
 import re
+import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import accounts, config, storage, trash, usage_stats
+from . import accounts, config, json_io, storage, trash, usage_stats
 from .accounts import DEFAULT_ACCOUNT
 from .context import _merge_message_fields, _message_identity, merge_message_lists
 from .knowledge import (
@@ -30,6 +33,31 @@ from .storage import (
     kv_restore_bulk,
 )
 
+logger = logging.getLogger(__name__)
+
+# 备份 id 末尾排序键：原纯随机 hex 后缀在同一秒内多次备份时字典序≠生成先后，
+# 按文件名排序轮转会把刚写好的最新快照当旧文件删掉。改为「毫秒 3 位＋同毫秒序号 3 位」，
+# 保持 <时间>-<reason>-<后缀> 三段结构不变，字典序严格等于生成先后。
+_BACKUP_ID_LOCK = threading.Lock()
+_BACKUP_LAST_KEY = None
+_BACKUP_SEQ = 0
+
+
+def _new_backup_stamp_id(reason: str) -> tuple:
+    global _BACKUP_LAST_KEY, _BACKUP_SEQ
+    with _BACKUP_ID_LOCK:
+        now = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+        ms = int(now * 1000) % 1000
+        key = (stamp, ms)
+        if key == _BACKUP_LAST_KEY:
+            _BACKUP_SEQ += 1
+        else:
+            _BACKUP_LAST_KEY = key
+            _BACKUP_SEQ = 0
+        return stamp, f"{stamp}-{reason}-{ms:03d}{_BACKUP_SEQ:03d}"
+
+
 def _account_profile_keys(account: str = DEFAULT_ACCOUNT, device_id: str = "") -> set | None:
     """账号的画像归属键集合（注册表绑定 ∪ 请求设备提示）。
 
@@ -45,7 +73,10 @@ def _account_profile_keys(account: str = DEFAULT_ACCOUNT, device_id: str = "") -
     return keys or None
 
 
-_AUTO_BACKUP_KEEP = 10
+_AUTO_BACKUP_KEEP = 10          # 导入/恢复前的轻量快照保留份数（不含附件字节）
+_DAILY_BACKUP_KEEP = 3          # 每日全量快照（含附件字节）单独保留份数，不挤占上面的 10 份
+_DAILY_BACKUP_MAX_TOTAL_BYTES = 256 * 1024 * 1024  # 每日快照合计字节软顶（恒保最新 1 份）
+_SALVAGE_KEEP = 3               # 损坏修复前的原字节物理抢救目录保留份数
 _AUTO_BACKUP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 # 备份画布桶（顶层 graphs/graphHistories）的 sid 白名单，与 storage._SESSION_ID_RE
 # 同口径（kv 拆分落盘另有同款白名单，这里前置过滤是让手编备份的脏键直接丢弃）
@@ -359,33 +390,95 @@ def _auto_backup_reason(stem: str) -> str:
 
 
 def _prune_auto_backups(directory: Path) -> None:
+    """轻量快照（import/restore）与每日全量快照（daily）分开配额轮转，互不挤占。
+
+    - 非 daily：保留最近 _AUTO_BACKUP_KEEP（10）份；
+    - daily：保留最近 _DAILY_BACKUP_KEEP（3）份且合计字节不过 _DAILY_BACKUP_MAX_TOTAL_BYTES，
+      但恒保最新 1 份（防单份超软顶时刚写完就被自己清掉）。
+    """
     files = [p for p in directory.glob("*.json") if _AUTO_BACKUP_ID_RE.match(p.stem)]
-    files.sort(key=lambda p: p.stem, reverse=True)
-    for path in files[_AUTO_BACKUP_KEEP:]:
+    normal = [p for p in files if _auto_backup_reason(p.stem) != "daily"]
+    daily = [p for p in files if _auto_backup_reason(p.stem) == "daily"]
+    normal.sort(key=lambda p: p.stem, reverse=True)
+    daily.sort(key=lambda p: p.stem, reverse=True)
+    doomed = list(normal[_AUTO_BACKUP_KEEP:])
+    total = 0
+    for idx, path in enumerate(daily):
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        total += size
+        if idx >= _DAILY_BACKUP_KEEP or (idx >= 1 and total > _DAILY_BACKUP_MAX_TOTAL_BYTES):
+            doomed.append(path)
+    for path in doomed:
         try:
             path.unlink(missing_ok=True)
         except OSError:
             pass
 
 
-def create_auto_backup(account: str = DEFAULT_ACCOUNT, device_id: str = None,
-                       reason: str = "import") -> dict:
-    """导入/恢复前把当前账号数据落到 data/backups/<账号>/（保留最近 10 份）。
+def _read_backup_json(path, default, strict: bool = False):
+    if strict:
+        return json_io.read_json_file(path, default, strict=True)
+    return _read_json(path, default)
 
-    失败直接抛给调用方：备份没写成就不该继续做破坏性写入。
+
+def _kv_all_data_backup(account: str, strict: bool = False) -> dict:
+    if not strict:
+        return kv_all_data(account)
+    merged = {}
+    for path in storage._kv_layer_paths(account):
+        data = json_io.read_json_file(path, {}, strict=True)
+        if isinstance(data, dict):
+            merged.update(data)
+    return merged
+
+
+def _verify_written_backup(path: Path, expected_created_at: float) -> None:
+    """落盘后立刻读回解析校验（自动恢复演练）：确认这份备份真的能读回完整结构。
+
+    校验不过说明磁盘写入/读回有异常——删掉这份坏快照并抛错，绝不留下「以为有备份其实读不出」
+    的假安全感，也绝不拿它去轮换掉更早的好快照。
+    """
+    try:
+        loaded = json_io.read_json_file(path, None, strict=True)
+        ok = (isinstance(loaded, dict)
+              and loaded.get("version") == 3
+              and loaded.get("backupCreatedAt") == expected_created_at
+              and isinstance(loaded.get("sessions"), dict)
+              and isinstance(loaded.get("kv"), dict))
+    except Exception as exc:
+        path.unlink(missing_ok=True)
+        raise RuntimeError(f"备份写入后读回校验失败，已删除坏备份文件：{exc}") from exc
+    if not ok:
+        path.unlink(missing_ok=True)
+        raise RuntimeError("备份写入后读回校验不一致，已取消本次备份")
+
+
+def create_auto_backup(account: str = DEFAULT_ACCOUNT, device_id: str = None,
+                       reason: str = "import", include_files: bool = None) -> dict:
+    """把当前账号数据落到 data/backups/<账号>/。
+
+    - reason="import"/"restore"：轻量快照（不含附件字节，保留最近 10 份）——导入/恢复前的安全网；
+    - reason="daily"：每日全量快照（含附件字节，独立保留最近 3 份＋256MB 配额）。
+    两种快照都在生成前做严格读（strict=True）：任一账号 JSON 文件损坏就拒绝生成空壳假备份，
+    绝不用空壳把历史好快照轮换掉。写盘开 fsync 并读回校验。失败直接抛给调用方。
     """
     reason = re.sub(r"[^a-z0-9_-]", "", str(reason or "import").lower())[:24] or "import"
-    # 586：自动备份不带附件字节（素材只增不删，恢复不会碰它们）——否则每份
-    # 快照平白多出几十 MB，10 份轮转把 data/backups 撑爆。
-    payload = _build_backup_payload(account, device_id, include_files=False)
+    if include_files is None:
+        include_files = reason == "daily"
+    # 严格构建：遇到损坏 JSON 会抛 StorageCorruptionError（坏文件原字节已在读取时留底 .bak）
+    payload = _build_backup_payload(account, device_id, include_files=bool(include_files), strict=True)
     payload["backupReason"] = reason
     payload["backupCreatedAt"] = time.time()
     directory = _backup_dir(account)
     directory.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-    backup_id = f"{stamp}-{reason}-{uuid.uuid4().hex[:6]}"
+    _stamp, backup_id = _new_backup_stamp_id(reason)
     path = directory / (backup_id + ".json")
-    _write_json(path, payload)
+    with json_io.durable_writes():
+        _write_json(path, payload)
+    _verify_written_backup(path, payload["backupCreatedAt"])
     _prune_auto_backups(directory)
     stat = path.stat()
     return {
@@ -394,7 +487,42 @@ def create_auto_backup(account: str = DEFAULT_ACCOUNT, device_id: str = None,
         "size": stat.st_size,
         "reason": reason,
         "counts": _payload_counts(payload),
+        "uploadsSkipped": int((payload.get("uploads") or {}).get("skipped") or 0),
+        "verified": True,
     }
+
+
+_DAILY_BACKUP_LOCK = threading.Lock()
+
+
+def run_daily_backup_if_due(account: str = DEFAULT_ACCOUNT, force: bool = False):
+    """当天尚未生成 daily 全量快照时生成一份；返回备份元信息（未到期或失败返回 None）。
+
+    由 main.py lifespan 后台任务周期调用（后台线程 to_thread 跑，不占事件循环）。
+    遇到文件损坏只记 error 并跳过——宁可少做一份快照，也不造空壳顶替好快照。
+    """
+    if not _DAILY_BACKUP_LOCK.acquire(blocking=False):
+        return None
+    try:
+        directory = _backup_dir(account)
+        today = time.strftime("%Y%m%d", time.localtime())
+        if not force and directory.is_dir():
+            for existing in directory.glob(f"{today}-*-daily-*.json"):
+                if _auto_backup_reason(existing.stem) == "daily":
+                    return None
+        try:
+            meta = create_auto_backup(account, None, reason="daily")
+            logger.info("每日全量备份完成（账号 %s）：%s（含附件，skipped=%d）",
+                        account, meta["id"], meta.get("uploadsSkipped", 0))
+            return meta
+        except (json_io.StorageCorruptionError, json_io.StorageReadError) as exc:
+            logger.error("每日备份已跳过：数据文件损坏或读取失败，拒绝生成空壳备份（账号 %s）：%s", account, exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 - 后台附带任务不能影响服务
+            logger.warning("每日备份失败（账号 %s）：%s", account, exc)
+            return None
+    finally:
+        _DAILY_BACKUP_LOCK.release()
 
 
 def list_auto_backups(account: str = DEFAULT_ACCOUNT) -> list:
@@ -420,12 +548,16 @@ def list_auto_backups(account: str = DEFAULT_ACCOUNT) -> list:
 
 
 def read_auto_backup(account: str = DEFAULT_ACCOUNT, backup_id: str = "") -> dict:
-    """按 id 读一份自动备份；id 白名单校验防路径穿越。"""
+    """按 id 读一份自动备份；id 白名单校验防路径穿越。
+
+    注意：必须用 strict=True 且 default=None——旧版 _read_json(path, None) 在文件缺失/损坏时
+    因 `default if default is not None else {}` 返回 `{}`，会被当成空备份 replace 恢复到线上抹空数据！
+    """
     text = str(backup_id or "")
     if not _AUTO_BACKUP_ID_RE.match(text):
         raise ValueError("备份 id 不合法")
     path = _backup_dir(account) / (text + ".json")
-    payload = _read_json(path, None)
+    payload = json_io.read_json_file(path, None, strict=True)
     if not isinstance(payload, dict):
         raise FileNotFoundError("备份不存在")
     return payload
@@ -533,14 +665,14 @@ def _collect_usage() -> list:
     return entries
 
 
-def _collect_uploads(include_files: bool = True) -> dict:
+def _collect_uploads(include_files: bool = True, strict: bool = False) -> dict:
     """素材篮附件：元数据照抄 + 文件字节（base64）。
 
     只收「元数据在、.bin 也在」的条目（本机就有元数据残留但文件已不在的旧账，
     收进去只会在新机器上变成断卡）。总量超 _UPLOAD_BACKUP_MAX_TOTAL 时按
     savedAt 新→旧收录，其余记 skipped 供 UI 说明。
     """
-    meta = _read_json(_uploads_meta_path(), {})
+    meta = _read_backup_json(_uploads_meta_path(), {}, strict=strict)
     if not isinstance(meta, dict):
         meta = {}
     upload_dir = _uploads_dir()
@@ -631,9 +763,9 @@ def _collect_skills(account: str = DEFAULT_ACCOUNT) -> dict:
                               _SKILLS_BACKUP_MAX_BYTES, _SKILL_FILE_MAX_BYTES)
 
 
-def _collect_skills_state(account: str = DEFAULT_ACCOUNT) -> dict:
+def _collect_skills_state(account: str = DEFAULT_ACCOUNT, strict: bool = False) -> dict:
     return _sanitize_skills_state(
-        _read_json(accounts.resolve_paths(account).root / "skills_state.json", {}))
+        _read_backup_json(accounts.resolve_paths(account).root / "skills_state.json", {}, strict=strict))
 
 
 def _collect_trash(account: str = DEFAULT_ACCOUNT) -> dict:
@@ -641,15 +773,18 @@ def _collect_trash(account: str = DEFAULT_ACCOUNT) -> dict:
                               _TRASH_BACKUP_MAX_BYTES, _TRASH_FILE_MAX_BYTES)
 
 
-def _collect_models(account: str = DEFAULT_ACCOUNT) -> dict:
+def _collect_models(account: str = DEFAULT_ACCOUNT, strict: bool = False) -> dict:
     path = accounts.resolve_paths(account).root / "models.json"
-    return _sanitize_models_payload(_read_json(path, {}))
+    return _sanitize_models_payload(_read_backup_json(path, {}, strict=strict))
 
 
 def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
-                          include_files: bool = True) -> dict:
+                          include_files: bool = True, strict: bool = False) -> dict:
+    """构建备份包。strict=True 供自动快照落盘前使用：任何 JSON 文件损坏直接抛错，不产出空壳备份。"""
     paths = accounts.resolve_paths(account)
-    sessions = _read_json(paths.sessions_path, {})
+    sessions = _read_backup_json(paths.sessions_path, {}, strict=strict)
+    if not isinstance(sessions, dict):
+        sessions = {}
     messages = {}
     for sid in sessions:
         if not isinstance(sessions[sid], dict):
@@ -660,13 +795,13 @@ def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
             # 历史脏键（非法 id 曾经能写进 sessions.json）：跳过而不是让
             # 整个导出 500——写入口已加同口径校验，这里只做纵深防御
             continue
-        value = _read_json(path, [])
+        value = _read_backup_json(path, [], strict=strict)
         messages[sid] = value if isinstance(value, list) else []
     for path in sorted(paths.messages_dir.glob("*.json")):
         sid = path.stem
         if sid in messages:
             continue
-        value = _read_json(path, [])
+        value = _read_backup_json(path, [], strict=strict)
         messages[sid] = value if isinstance(value, list) else []
     profiles = {}
     # 画像按账号隔离（2026-10-07）：只带走本账号归属的设备画像——旧口径全量
@@ -676,7 +811,7 @@ def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
     for path in sorted(PROFILES_DIR.glob("*.json")):
         if profile_keys is not None and path.stem not in profile_keys:
             continue
-        value = _read_json(path, None)
+        value = _read_backup_json(path, None, strict=strict)
         if isinstance(value, dict):
             profiles[path.stem] = value
     return {
@@ -684,19 +819,19 @@ def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
         "exportedAt": time.time(),
         "sessions": sessions,
         "messages": messages,
-        "knowledge": _read_json(paths.knowledge_path, {}),
-        "formulas": _read_json(paths.formulas_path, {}),
+        "knowledge": _read_backup_json(paths.knowledge_path, {}, strict=strict),
+        "formulas": _read_backup_json(paths.formulas_path, {}, strict=strict),
         # 合并视图：主文件 + data/kv/ 会话文件（graph:<sid> 等会话键已拆分存放）
-        "kv": kv_all_data(account),
+        "kv": _kv_all_data_backup(account, strict=strict),
         "profiles": profiles,
         # 586 覆盖补齐：技能与技能开关、模型槽位（密钥住 auth.json，不在这里）、
         # 回收站、用量账本、素材篮附件。恢复口径见 _apply_restore 尾部。
         "skills": _collect_skills(account),
-        "skillsState": _collect_skills_state(account),
-        "models": _collect_models(account),
+        "skillsState": _collect_skills_state(account, strict=strict),
+        "models": _collect_models(account, strict=strict),
         "trash": _collect_trash(account),
         "usage": _collect_usage(),
-        "uploads": _collect_uploads(include_files=include_files),
+        "uploads": _collect_uploads(include_files=include_files, strict=strict),
     }
 
 
@@ -814,14 +949,24 @@ def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = 
     return count
 
 
-def _restore_target_paths(account: str = DEFAULT_ACCOUNT) -> list:
+def _restore_target_paths(account: str = DEFAULT_ACCOUNT, extra_upload_ids=None) -> list:
     p = accounts.resolve_paths(account)
     paths = [p.sessions_path, p.knowledge_path, p.formulas_path, p.kv_path,
              # 586：模型槽位会整包覆盖、技能文件在 replace 下会先清空——三者
-             # 都进回滚快照；素材/用量只增不删，不需要快照（回收站同理，但
-             # 它会被同名覆盖，一并纳入）
+             # 都进回滚快照；回收站与墓碑登记表会被同名覆盖/除名，也一并纳入
              p.root / "models.json", p.root / "skills_state.json",
-             _uploads_meta_path()]
+             _uploads_meta_path(),
+             trash.deleted_registry_path(p),
+             trash.knowledge_deleted_registry_path(p),
+             trash.formulas_deleted_registry_path(p)]
+    # 附件字节：_restore_uploads 在 replace 下会覆盖同名 .bin/.txt，凡本次备份
+    # 涉及写入的附件 id 都进快照与回滚扫描清单（只列本次会写的 id，避免回滚第二段
+    # 误删恢复窗口内并发新上传的其它附件）
+    for fid in (extra_upload_ids or ()):
+        text = str(fid)
+        if _UPLOAD_FILE_ID_RE.match(text):
+            paths.append(_uploads_dir() / (text + ".bin"))
+            paths.append(_uploads_dir() / (text + ".txt"))
     paths.extend(sorted(p.messages_dir.glob("*.json")))
     # 画像按账号隔离（T189）：快照与回滚枚举只覆盖本账号归属的画像——回滚第二
     # 段「快照外新文件一并移除」用同一枚举，不过滤会把导入窗口内邻账号新建的
@@ -858,35 +1003,203 @@ def _snapshot_restore_targets(account: str = DEFAULT_ACCOUNT) -> dict:
     return snap
 
 
-def _rollback_restore_targets(snap: dict, account: str = DEFAULT_ACCOUNT) -> list:
-    """尽力把数据文件恢复到快照状态；返回仍然失败的目标名。"""
+def _rollback_restore_targets(snap: dict, account: str = DEFAULT_ACCOUNT,
+                              scan_paths=None) -> list:
+    """尽力把数据文件恢复到快照状态；返回仍然失败的目标名。
+
+    原子写字节（不经过 JSON 解析闸，快照原字节一字不差写回），空文件 b"" 也原样恢复。
+    scan_paths 供落盘 journal 重启续滚传入当时记录的精确扫描清单；缺省保持原枚举口径。
+    """
     failed = []
-    for path_str, content in snap.items():
-        p = Path(path_str)
-        try:
-            if content is _SNAPSHOT_MISSING:
-                p.unlink(missing_ok=True)
-            else:
-                tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex}.tmp")
-                try:
-                    tmp.write_bytes(content)
-                    os.replace(tmp, p)
-                finally:
-                    if tmp.exists():
-                        tmp.unlink()
-            _invalidate_json_cache(p)
-        except OSError:
-            failed.append(p.name)
-    # 恢复过程中新建、快照里不存在的文件也一并移除（account 必须传：漏传会
-    # 按默认账号枚举，误删邻账号在恢复窗口内新建的文件）
-    for p in _restore_target_paths(account):
-        if str(p) not in snap:
+    with json_io.corrupt_overwrite_allowed():
+        for path_str, content in snap.items():
+            p = Path(path_str)
             try:
-                p.unlink(missing_ok=True)
+                if content is _SNAPSHOT_MISSING:
+                    p.unlink(missing_ok=True)
+                else:
+                    json_io.atomic_write_bytes(p, content, fsync=True)
                 _invalidate_json_cache(p)
             except OSError:
                 failed.append(p.name)
+        # 恢复过程中新建、快照里不存在的文件也一并移除（account 必须传：漏传会
+        # 按默认账号枚举，误删邻账号在恢复窗口内新建的文件）
+        candidates = scan_paths if scan_paths is not None else _restore_target_paths(account)
+        for p in candidates:
+            p = Path(p)
+            if str(p) not in snap:
+                try:
+                    p.unlink(missing_ok=True)
+                    _invalidate_json_cache(p)
+                except OSError:
+                    failed.append(p.name)
     return failed
+
+
+# ====== 恢复事务日志（落盘快照 + 断电/进程被杀后启动续滚） ======
+# 旧版快照只存在内存 dict：恢复中途进程被杀或断电，内存快照蒸发，磁盘停在「恢复了一半」
+# 且下次启动无从回滚。现在恢复前先把快照原字节与目标清单 fsync 落盘到
+# data/restore_journals/<txn_id>/（manifest.json 记状态机），状态迁移顺序严格为：
+#   prepared → rolling_back → rolled_back（成功回滚后删目录）
+#   prepared → committed（提交后先落 committed 标记再删目录——删目录途中断电也只会清垃圾，绝不误回滚）
+# 启动时 recover_interrupted_restores() 扫到 prepared/rolling_back/rollback_failed 即自动幂等续滚。
+
+
+def _journal_root() -> Path:
+    return Path(config.DATA_DIR) / "restore_journals"
+
+
+def _manifest_path(journal_dir: Path) -> Path:
+    return journal_dir / "manifest.json"
+
+
+def _write_journal_manifest(journal_dir: Path, manifest: dict) -> None:
+    raw = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    json_io.atomic_write_bytes(_manifest_path(journal_dir), raw, fsync=True)
+
+
+def _write_journal_snapshot(journal_dir: Path, scan_list: list) -> dict:
+    """在 _JSON_LOCK 独占期内把目标文件原字节落盘成 journal 快照，返回 manifest。
+
+    源文件读取刻意用 Path.read_bytes()（与既有 B1 故障注入测试同一打桩点）：
+    任何非 FileNotFoundError 的读取异常都在写入前原样抛出，journal 由调用方清理。
+    """
+    entries = []
+    blobs_dir = journal_dir / "files"
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+    for idx, p in enumerate(scan_list):
+        try:
+            raw = Path(p).read_bytes()
+        except FileNotFoundError:
+            entries.append({"path": str(p), "existed": False, "blob": ""})
+            continue
+        blob_rel = f"files/{idx:05d}.bin"
+        json_io.atomic_write_bytes(journal_dir / blob_rel, raw, fsync=True)
+        entries.append({"path": str(p), "existed": True, "blob": blob_rel})
+    return {
+        "version": 1,
+        "status": "prepared",
+        "startedAt": time.time(),
+        "entries": entries,
+        "scanPaths": [str(p) for p in scan_list],
+    }
+
+
+def _snapshot_dict_from_manifest(journal_dir: Path, manifest: dict) -> tuple:
+    """把落盘 journal 还原成 _rollback_restore_targets 用的 snap dict；返回 (snap, missing_blobs)。"""
+    snap = {}
+    missing_blobs = []
+    for entry in manifest.get("entries") or []:
+        path_str = str(entry.get("path") or "")
+        if not path_str:
+            continue
+        if not entry.get("existed"):
+            snap[path_str] = _SNAPSHOT_MISSING
+            continue
+        blob = journal_dir / str(entry.get("blob") or "")
+        try:
+            snap[path_str] = blob.read_bytes()
+        except OSError:
+            # 快照 blob 读不出时不能假装「恢复前不存在」去删用户文件——保留文件并记入失败项
+            missing_blobs.append(Path(path_str).name)
+    return snap, missing_blobs
+
+
+def _finish_journal(journal_dir: Path, manifest: dict, final_status: str) -> None:
+    manifest["status"] = final_status
+    _write_journal_manifest(journal_dir, manifest)
+    shutil.rmtree(journal_dir, ignore_errors=True)
+
+
+def recover_interrupted_restores() -> dict:
+    """启动恢复扫描：续滚上次因进程被杀/断电/回滚失败而未完成的恢复事务，清理已提交残留目录。
+
+    绝不触碰 manifest 缺失/损坏或结构不符的目录（保留现场并打 error 日志供人工查看）。
+    """
+    root = _journal_root()
+    stats = {"rolledBack": 0, "cleaned": 0, "stillFailed": 0}
+    if not root.is_dir():
+        return stats
+    for child in sorted(root.iterdir(), key=lambda p: p.name):
+        if not child.is_dir():
+            continue
+        mp = _manifest_path(child)
+        try:
+            manifest = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.error("恢复事务日志 manifest 读取失败，保留现场不自动处置：%s (%s)", child, exc)
+            stats["stillFailed"] += 1
+            continue
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("entries"), list) \
+                or not isinstance(manifest.get("scanPaths"), list):
+            logger.error("恢复事务日志 manifest 结构非法，保留现场不自动处置：%s", child)
+            stats["stillFailed"] += 1
+            continue
+        status = manifest.get("status")
+        if status in ("committed", "rolled_back"):
+            shutil.rmtree(child, ignore_errors=True)
+            stats["cleaned"] += 1
+            continue
+        if status not in ("prepared", "rolling_back", "rollback_failed"):
+            logger.error("恢复事务日志状态未知，保留现场不自动处置：%s (%s)", child, status)
+            stats["stillFailed"] += 1
+            continue
+        acct = manifest.get("account") or DEFAULT_ACCOUNT
+        with storage._JSON_LOCK:
+            try:
+                snap, missing_blobs = _snapshot_dict_from_manifest(child, manifest)
+                # 回滚时刻现场重新枚举目标文件：把恢复期间新建落盘的半成品（如新建会话消息文件）
+                # 也纳入第二段「快照外新文件删除」；不能用恢复前冻结的清单（那时新文件还不存在）
+                fresh_scan = _restore_target_paths(
+                    acct, extra_upload_ids=manifest.get("extraUploadIds"))
+                failed = _rollback_restore_targets(
+                    snap, acct, scan_paths=fresh_scan)
+                failed = sorted(set(list(failed) + missing_blobs))
+            except Exception as exc:  # noqa: BLE001 - 单个日志失败不拖垮服务启动
+                logger.exception("启动续滚恢复日志异常：%s (%s)", child, exc)
+                failed = [str(exc)]
+        if failed:
+            manifest["status"] = "rollback_failed"
+            manifest["lastError"] = ", ".join(failed)[:500]
+            try:
+                _write_journal_manifest(child, manifest)
+            except OSError:
+                pass
+            logger.error("中断恢复的自动回滚仍有文件未恢复（下次启动将继续重试）：%s → %s",
+                         child, ", ".join(failed))
+            stats["stillFailed"] += 1
+        else:
+            _finish_journal(child, manifest, "rolled_back")
+            logger.warning("检测到上次备份恢复被中断（进程退出/断电），已自动回滚到恢复前状态：%s", child.name)
+            stats["rolledBack"] += 1
+    return stats
+
+
+def create_salvage_backup(account: str = DEFAULT_ACCOUNT, reason: str = "corrupt") -> dict:
+    """原字节物理抢救备份：不解析 JSON，把账号现存文件原样复制到
+    data/backups/<账号>/salvage/<时间戳>-<原因>/（保留最近 _SALVAGE_KEEP 份）。
+
+    用于「现存数据文件已损坏」时的恢复/导入前置兜底——逻辑快照在损坏时只能导出空壳，
+    物理快照原样留住坏文件字节，恢复不成也能完整找回现场。
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    clean_reason = re.sub(r"[^a-z0-9_-]", "", str(reason or "corrupt").lower())[:24] or "corrupt"
+    base = _backup_dir(account) / "salvage"
+    salvage_dir = base / f"{stamp}-{clean_reason}-{uuid.uuid4().hex[:6]}"
+    scan_list = _restore_target_paths(account)
+    manifest = _write_journal_snapshot(salvage_dir, scan_list)
+    manifest["kind"] = "salvage"
+    manifest["account"] = account
+    manifest["reason"] = clean_reason
+    _write_journal_manifest(salvage_dir, manifest)
+    total = sum((salvage_dir / e["blob"]).stat().st_size
+                for e in manifest["entries"] if e.get("existed") and e.get("blob"))
+    if base.is_dir():
+        dirs = [d for d in base.iterdir() if d.is_dir()]
+        dirs.sort(key=lambda d: d.name, reverse=True)
+        for old in dirs[_SALVAGE_KEEP:]:
+            shutil.rmtree(old, ignore_errors=True)
+    return {"id": salvage_dir.name, "path": str(salvage_dir), "files": len(manifest["entries"]), "bytes": total}
 
 
 def _restore_skills(files, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
@@ -1090,7 +1403,7 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
             if restored_bytes + len(content) > _UPLOAD_RESTORE_MAX_BYTES:
                 continue
             try:
-                target.write_bytes(content)
+                json_io.atomic_write_bytes(target, content, fsync=True)
             except OSError:
                 continue
             restored_bytes += len(content)
@@ -1104,7 +1417,7 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
                 txt_safe = False
             if txt_safe and (not txt_target.exists() or replace):
                 try:
-                    txt_target.write_text(txt, encoding="utf-8")
+                    json_io.atomic_write_bytes(txt_target, txt.encode("utf-8"))
                 except OSError:
                     pass
         entry = meta_in.get(file_id)
@@ -1129,21 +1442,70 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                     device_id: str = None, conflict: str = "newer",
                     decisions: dict = None) -> dict:
     # 恢复按 sessions→消息→知识→公式→kv→画像 依次落盘，中途异常（文件被占用/
-    # 磁盘满）会留下半恢复状态。这里先做内容级快照，任一环节失败即整体回滚。
-    # 决定只在逐项选择模式下生效——newer/backup 收到 decisions 也不改口径
-    # （旧客户端或手改请求不该借此越过「保留较新」）。
+    # 磁盘满/进程被杀/断电）都可能打断。这里先把完整原字节快照落到磁盘事务日志
+    # （data/restore_journals/<id>/，fsync）再开始写：Python 异常当场回滚，进程被杀/断电
+    # 由下次启动 recover_interrupted_restores() 依据落盘日志幂等续滚，不再留半恢复状态。
+    # 决定只在逐项选择模式下生效——newer/backup 收到 decisions 也不改口径。
     decisions = _normalize_decisions(decisions) if conflict == "manual" else {}
     with storage._JSON_LOCK:
-        snapshot = _snapshot_restore_targets(account)
+        uploads_in = backup.get("uploads") if isinstance(backup, dict) else None
+        upload_files = uploads_in.get("files") if isinstance(uploads_in, dict) else {}
+        extra_ids = list(upload_files.keys()) if isinstance(upload_files, dict) else []
+        scan_list = _restore_target_paths(account, extra_upload_ids=extra_ids)
+        journal_dir = _journal_root() / (
+            time.strftime("%Y%m%d-%H%M%S", time.localtime()) + "-" + uuid.uuid4().hex[:8])
+        manifest = None
         try:
-            return _apply_restore(backup, replace, account=account, device_id=device_id,
-                                  conflict=conflict, decisions=decisions)
+            manifest = _write_journal_snapshot(journal_dir, scan_list)
+            manifest["account"] = account
+            manifest["extraUploadIds"] = extra_ids
+            _write_journal_manifest(journal_dir, manifest)
+        except Exception:
+            # 快照没落盘成功＝尚未写任何业务文件：清理半成品 journal 后原样抛出异常，
+            # 绝不能进入回滚（否则会拿不全的快照去删用户原有文件——B1 测试红线）
+            shutil.rmtree(journal_dir, ignore_errors=True)
+            raise
+
+        try:
+            with json_io.corrupt_overwrite_allowed():
+                result = _apply_restore(backup, replace, account=account, device_id=device_id,
+                                        conflict=conflict, decisions=decisions)
         except Exception as exc:
-            rollback_failed = _rollback_restore_targets(snapshot, account)
+            try:
+                manifest["status"] = "rolling_back"
+                _write_journal_manifest(journal_dir, manifest)
+            except OSError:
+                pass
+            snapshot, missing_blobs = _snapshot_dict_from_manifest(journal_dir, manifest)
+            fresh_scan = _restore_target_paths(account, extra_upload_ids=extra_ids)
+            rollback_failed = _rollback_restore_targets(snapshot, account, scan_paths=fresh_scan)
+            rollback_failed = sorted(set(list(rollback_failed) + missing_blobs))
+            if rollback_failed:
+                manifest["status"] = "rollback_failed"
+                manifest["lastError"] = ", ".join(rollback_failed)[:500]
+            else:
+                manifest["status"] = "rolled_back"
+            try:
+                _write_journal_manifest(journal_dir, manifest)
+            except OSError:
+                pass
+            if not rollback_failed:
+                shutil.rmtree(journal_dir, ignore_errors=True)
             detail = f"恢复失败，已回滚到导入前状态：{exc}"
             if rollback_failed:
-                detail += f"；以下文件回滚仍失败，请手动检查：{', '.join(rollback_failed)}"
+                detail += (f"；以下文件回滚仍失败（已保留恢复日志，重启后会自动继续回滚）："
+                           f"{', '.join(rollback_failed)}")
             raise RuntimeError(detail) from exc
+
+        # 提交成功：先把 manifest 改成 committed 并 fsync，再删 journal 目录。
+        # 若删目录途中断电，启动扫描看到 committed 只继续清目录，绝不回滚已成功的恢复。
+        try:
+            manifest["status"] = "committed"
+            _write_journal_manifest(journal_dir, manifest)
+        except OSError as exc:
+            logger.warning("恢复已成功但写入 committed 标记失败（保留 journal 供检查）：%s", exc)
+        shutil.rmtree(journal_dir, ignore_errors=True)
+        return result
 
 
 def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
@@ -1317,6 +1679,9 @@ __all__ = [
     "_rollback_restore_targets",
     "_preview_backup",
     "create_auto_backup",
+    "create_salvage_backup",
+    "run_daily_backup_if_due",
+    "recover_interrupted_restores",
     "list_auto_backups",
     "read_auto_backup",
 ]

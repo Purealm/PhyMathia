@@ -17,7 +17,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import accounts, continent, context, graph_merge, profile, storage, trash
+from . import accounts, continent, context, graph_merge, json_io, profile, storage, trash
 from .context import _delete_socratic_state, _graph_message_summary, merge_message_lists
 from .knowledge import _delete_items_by_session
 from .request_ctx import _account_id, _account_id_raw, _account_paths, _parse_json_object
@@ -942,7 +942,9 @@ async def api_save_messages(session_id: str, request: Request, response: Respons
 
     # T201：读并+合并+写盘挪 to_thread，长会话保存不再卡流式下发
     # （单文件写入走 _path_lock 共享槽 + 路径级 RLock，与独占 _JSON_LOCK 事务互斥）
-    final_msgs = await asyncio.to_thread(_mutate_json, msgs_path, msgs_updater, default=[])
+    # backlog 601：会话消息属用户明确动作落盘，开 fsync 防断电后本次写在掉电丢失
+    with json_io.durable_writes():
+        final_msgs = await asyncio.to_thread(_mutate_json, msgs_path, msgs_updater, default=[])
     # 可读归档（2026-11-19）：每次真切写就把整份历史刷到 data/history/<账号>/。
     # 写失败只告警——消息本体已落盘，归档是派生副本，不许反过来让保存失败。
     if not tombstoned_msgs and wrote_msgs and isinstance(final_msgs, list) and final_msgs:

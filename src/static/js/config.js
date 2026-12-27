@@ -181,6 +181,17 @@ if (typeof fetch === 'function') {
                   && resp.headers.get('X-Phymathia-Account-Gone')) {
                 _phyHandleAccountGone();
               }
+              // 数据文件损坏/读盘失败防线（2026-12-27）：服务端写阻断 503 或对损坏文件的
+              // 只读降级响应都会带 X-Phymathia-Storage-Corrupt。这里只旁路通知横幅模块
+              // （ui-backup.js），绝不自动重载或切账号；模块未就绪时记 pending 供其启动补弹。
+              if (resp && resp.headers && typeof resp.headers.get === 'function'
+                  && resp.headers.get('X-Phymathia-Storage-Corrupt')) {
+                if (typeof window.phyNotifyStorageAlert === 'function') {
+                  window.phyNotifyStorageAlert();
+                } else {
+                  window.__phyStorageAlertPending = true;
+                }
+              }
             } catch (e) {}
           }).catch(() => {});
         }

@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
+from . import json_io
 from .config import UPLOAD_DIR, UPLOADS_META_PATH
 from .storage import _mutate_json, _read_json
 
@@ -37,13 +38,14 @@ def _read_upload(file_id: str):
 
 
 def _save_upload(file_id: str, filename: str, content: bytes) -> None:
-    # meta 走 _mutate_json 锁内读-改-写：并发上传时后写者不再覆盖前者的条目
+    # 先原子落 .bin 字节（fsync）再写 meta：掉电/崩溃不会留下「meta 有记录但 .bin 半截或缺失」的断卡；
+    # meta 走 _mutate_json 锁内读-改-写（uploads.json 损坏时拒绝覆盖并报错）
+    json_io.atomic_write_bytes(UPLOAD_DIR / f"{file_id}.bin", content, fsync=True)
     _mutate_json(UPLOADS_META_PATH, lambda meta: {**meta, file_id: {
         "id": file_id,
         "filename": filename,
         "savedAt": int(time.time() * 1000),
     }})
-    (UPLOAD_DIR / f"{file_id}.bin").write_bytes(content)
 
 
 # OCR 引擎进程级单例：RapidOCR() 构造要加载 ONNX 模型，是图片识别最贵的一步

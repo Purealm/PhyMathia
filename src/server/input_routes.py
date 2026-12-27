@@ -15,6 +15,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from . import json_io
 from .config import UPLOAD_DIR, UPLOAD_MAX_BYTES
 from .documents import (
     PDF_PAGE_MAX,
@@ -77,7 +78,7 @@ def _guess_mime(filename: str) -> str:
 def _write_fulltext(file_id: str, text: str) -> None:
     # 只在截断时落全文：没截断时 resp.text 本身就是全文，<fileId>.txt 的存在
     # 即「有超出展示额度的全文」，不额外占盘
-    (UPLOAD_DIR / f"{file_id}.txt").write_text(text, "utf-8")
+    json_io.atomic_write_bytes(UPLOAD_DIR / f"{file_id}.txt", text.encode("utf-8"))
 
 
 @router.post("/api/input/ingest")

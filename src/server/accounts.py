@@ -33,34 +33,27 @@ import os
 import re
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config  # 模块属性读取：测试 patch config.DATA_DIR 即整体重定向
+from . import config, json_io  # 模块属性读取：测试 patch config.DATA_DIR 即整体重定向
 
 logger = logging.getLogger(__name__)
 
 
 def _read_json(path: Path, default=None):
-    # 本层是存储栈最底层（storage 反向依赖本模块的 resolve_paths），不能
-    # import storage，注册表读写自带最小实现
-    if path.exists():
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-            pass
-    return default if default is not None else {}
+    # 本层是存储栈底层（storage 反向依赖本模块的 resolve_paths），共享原语放
+    # 更底层的 json_io（不依赖 storage/accounts，无循环导入）
+    return json_io.read_json_file(path, default if default is not None else {}, strict=False)
 
 
 def _write_json(path: Path, data) -> None:
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            tmp.unlink(missing_ok=True)
+    # 直写前现场校验目标未损坏（恢复上下文才放行，且放行前已留底 .corrupt-*.bak）：
+    # 注册表/模型配置绝不能再把「读坏当空表」的结果整份盖回去
+    path.parent.mkdir(parents=True, exist_ok=True)
+    json_io.check_overwrite_allowed(path)
+    content = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    json_io.atomic_write_bytes(path, content, fsync=json_io.fsync_enabled())
 
 DEFAULT_ACCOUNT = "default"
 DEFAULT_ACCOUNT_NAME = "我的"
@@ -167,7 +160,11 @@ def load_registry() -> dict:
     with _LOCK:
         if key[1] is not None and _REGISTRY_CACHE["key"] == key:
             return _REGISTRY_CACHE["entries"]
-        data = _read_json(path, {})
+        # 严格读：accounts.json 是账号存在性的唯一权威判据——若损坏后降级成空表，
+        # 所有非 default 账号会被误判为「已彻底删除」触发 404 自动切号；一旦后续 save_registry
+        # 更会把整本注册表覆盖成只剩 default。这里损坏必须抛 StorageCorruptionError（503），
+        # 写路径另有 check_overwrite_allowed 双重兜底。
+        data = json_io.read_json_file(path, {}, strict=True)
         accounts = data.get("accounts") if isinstance(data, dict) else None
         entries = {}
         if isinstance(accounts, list):

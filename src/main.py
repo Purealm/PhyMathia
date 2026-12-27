@@ -8,6 +8,7 @@ PhyMathia Web Application - 物理数学双域解释与可视化助手 (离线�
 import argparse
 import asyncio
 import base64
+import contextlib
 import copy
 import hashlib
 import json
@@ -40,7 +41,7 @@ from server import http_client  # noqa: E402  共享层：HTTP 客户端单例�
 from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/token 估算唯一事实源
 from server import usage_stats  # noqa: E402  共享层：token 用量与缓存命中计量落盘
 
-from server import accounts, backup, concept, continent, context, documents, embedding, family, knowledge, profile, prompts, storage, trash  # noqa: F401
+from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, storage, trash  # noqa: F401
 from server.config import ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS
 from server.knowledge import _dedupe_knowledge_file
 from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
@@ -197,6 +198,15 @@ def _server_log_config(log_file: Path) -> dict:
     return cfg
 
 # ====== FastAPI 应用 ======
+def _registered_accounts_safe() -> list:
+    """读已登记账号列表；accounts.json 损坏时不阻塞 default 的启动迁移与后台任务。"""
+    try:
+        return [accounts.DEFAULT_ACCOUNT, *accounts.load_registry().keys()]
+    except Exception as e:
+        logger.warning(f"accounts registry unavailable, fallback to default only: {e}")
+        return [accounts.DEFAULT_ACCOUNT]
+
+
 def _migrate_kv_split_all_accounts() -> None:
     """启动迁移（幂等）：把主文件里的会话级键与族键搬进各自拆分文件。
 
@@ -204,7 +214,7 @@ def _migrate_kv_split_all_accounts() -> None:
     （T214 前 socratic/mem/quiz/continent 都写主文件）会变成读不到的孤儿。
     单个账号失败只记警告不中断启动——下次启动幂等重跑。
     """
-    for account in [accounts.DEFAULT_ACCOUNT, *accounts.load_registry()]:
+    for account in _registered_accounts_safe():
         try:
             storage.kv_migrate_split_keys(account=account)
         except Exception as e:
@@ -217,21 +227,50 @@ def _migrate_model_keys_all_accounts() -> None:
     在本文件尾部才 import，这里函数内局部取模块（lifespan 运行时早已加载完）。
     逐账号跑，单个失败只记警告不中断——下次启动幂等重跑。"""
     from server import models_routes as _models_routes
-    for account in [accounts.DEFAULT_ACCOUNT, *accounts.load_registry()]:
+    for account in _registered_accounts_safe():
         try:
             _models_routes.migrate_split_model_keys(account=account)
         except Exception as e:
             logger.warning(f"model key split migration failed for account {account}: {e}")
 
 
+async def _daily_backup_loop():
+    """每日全量自动备份后台循环：启动 60s 后首查，之后每小时检查一次是否跨天未备份。
+
+    首查留 60s 延迟让短生命周期实例（如测试 TestClient 启停）在零 IO 下即可取消任务；
+    实际打包在 asyncio.to_thread 工作线程跑，不占事件循环。写盘与含附件口径见 backup.py。
+    """
+    await asyncio.sleep(60)
+    while True:
+        try:
+            for account in await asyncio.to_thread(_registered_accounts_safe):
+                await asyncio.to_thread(backup.run_daily_backup_if_due, account)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - 后台任务永不因单次失败退出
+            logger.warning(f"daily backup loop tick failed: {e}")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _app.state.http_client = http_client.get_http_client()
+    # 启动第一件事：续滚上次进程被杀/断电留下的未完成恢复事务，清掉已提交残留日志
+    try:
+        stats = await asyncio.to_thread(backup.recover_interrupted_restores)
+        if stats.get("rolledBack"):
+            logger.warning(f"startup rolled back {stats['rolledBack']} interrupted restore(s)")
+    except Exception as e:
+        logger.error(f"startup interrupted-restore recovery failed: {e}")
     _migrate_kv_split_all_accounts()
     _migrate_model_keys_all_accounts()
+    daily_task = asyncio.create_task(_daily_backup_loop())
     try:
         yield
     finally:
+        daily_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await daily_task
         await http_client.close_http_client()
 
 
@@ -319,6 +358,54 @@ async def _readonly_browse_gate(request: Request, call_next):
         if path.startswith("/api/") and path not in _READONLY_SAFE_POST:
             return JSONResponse({"detail": "查阅模式：只读，不能修改数据"}, status_code=403)
     return await call_next(request)
+
+
+# ====== 数据损坏 / 读盘失败防线（2026-12-27）======
+# 两类情况统一返回 503 + JSON detail/code + X-Phymathia-Storage-Corrupt 头：
+# ① StorageCorruptionError：文件内容损坏，写入已被阻断且原字节已留底 .corrupt-*.bak；
+# ② StorageReadError：文件存在但读盘 OSError（权限/IO 故障），拒绝盲目覆盖。
+# 前端 config.js 全局 fetch 包装监听该响应头弹出常驻警示横幅与备份恢复入口——
+# 不会像 404 Account-Gone 那样触发自动切账号，也不会像普通 500 那样只留 console 报错。
+@app.exception_handler(json_io.StorageCorruptionError)
+async def _storage_corruption_error_handler(request: Request, exc: json_io.StorageCorruptionError):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": exc.detail,
+            "code": "storage_corrupt",
+            "path": Path(exc.path).name,
+            "quarantine": exc.quarantine,
+        },
+        headers={"X-Phymathia-Storage-Corrupt": "1"},
+    )
+
+
+@app.exception_handler(json_io.StorageReadError)
+async def _storage_read_error_handler(request: Request, exc: json_io.StorageReadError):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": exc.detail,
+            "code": "storage_read_error",
+            "path": Path(exc.path).name,
+        },
+        headers={"X-Phymathia-Storage-Corrupt": "1"},
+    )
+
+
+@app.middleware("http")
+async def _storage_corruption_header_gate(request: Request, call_next):
+    """只读接口遇到损坏降级返回 200/304 时（如 GET messages 返回 [] 保持兼容），本中间件
+    也会补上 X-Phymathia-Storage-Corrupt 头，确保用户同样立刻收到前端醒目告警，不被静默蒙住。
+    正常请求零开销（仅比较两次整数版本号）。"""
+    before = json_io.corruption_version()
+    response = await call_next(request)
+    try:
+        if json_io.corruption_version() != before:
+            response.headers["X-Phymathia-Storage-Corrupt"] = "1"
+    except Exception:
+        pass
+    return response
 
 
 # ====== 页面路由 ======
@@ -413,8 +500,16 @@ async def serve_static_file(filename: str, request: Request):
 # 启动前初始化账号域（默认账号）并清理历史重复知识点：
 # ensure_account 幂等——首次启动把 data/ 根的旧全局文件整体搬进 default 账号
 # 目录（只 mv 不删，flag 防重跑），之后每请求 ensure 命中缓存零开销。
-accounts.ensure_account()
-_dedupe_knowledge_file()
+# 账号注册表或知识库若损坏，启动阶段记 error 后继续拉起服务（健康检查、备份恢复与
+# 体检接口照常可用；坏文件的写入仍由底层写闸拒绝，绝不会在启动时被空壳覆盖）。
+for _startup_init_name, _startup_init_fn in (
+    ("ensure default account", accounts.ensure_account),
+    ("dedupe knowledge file", _dedupe_knowledge_file),
+):
+    try:
+        _startup_init_fn()
+    except Exception as _init_e:
+        logger.error(f"startup {_startup_init_name} skipped: {_init_e}")
 try:
     # 回收站过期清理（2026-10-07，全账号惰性兜底；trash 目录缺失时 no-op）
     trash.purge_expired_all()

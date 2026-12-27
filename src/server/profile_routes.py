@@ -4,19 +4,21 @@
 
 import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import profile
+from . import accounts, json_io, profile
 from .backup import (
     _build_backup_payload,
     _preview_backup,
     _restore_backup,
     create_auto_backup,
+    create_salvage_backup,
     list_auto_backups,
     read_auto_backup,
 )
-from .request_ctx import _account_id, _parse_json_object, _readonly_request
+from .request_ctx import _account_id, _account_id_raw, _parse_json_object, _readonly_request
 
 logger = logging.getLogger(__name__)
 
@@ -179,10 +181,35 @@ async def api_backup_preview(request: Request):
 
 @router.get("/api/backup/snapshots")
 async def api_backup_snapshots(request: Request = None):
-    """本账号最近的自动备份（导入/恢复前自动生成，最多 10 份）。"""
+    """本账号最近的自动备份（导入/恢复前自动生成，最多 10 份；另有每日全量备份最多 3 份）。"""
     account = _account_id(request)
     snapshots = await asyncio.to_thread(list_auto_backups, account)
     return {"snapshots": snapshots}
+
+
+@router.get("/api/backup/storage-health")
+async def api_backup_storage_health(request: Request = None):
+    """存储损坏体检（供前端全局告警横幅轮询与恢复入口使用）。
+
+    刻意用 _account_id_raw 而非 _account_id：accounts.json 损坏时 _account_id 会抛 503，
+    而体检接口正是给用户看「到底哪坏了、最近有什么备份可恢复」的，本身必须能打开。
+    """
+    account = accounts.validate_account_id(_account_id_raw(request))
+
+    def _collect():
+        snapshots = list_auto_backups(account)
+        latest = snapshots[0] if snapshots else None
+        items = []
+        for info in json_io.list_active_corruptions():
+            items.append({
+                "file": Path(info["path"]).name,
+                "path": info["path"],
+                "quarantine": info["quarantine"],
+                "detectedAt": info.get("detectedAt", 0),
+            })
+        return {"ok": True, "corruptions": items, "latestSnapshot": latest}
+
+    return await asyncio.to_thread(_collect)
 
 
 @router.post("/api/backup/snapshots/{snapshot_id}/restore")
@@ -196,8 +223,18 @@ async def api_backup_snapshot_restore(snapshot_id: str, request: Request):
         profile.note_device_binding(device_id, account=account)
     try:
         backup = await asyncio.to_thread(read_auto_backup, account, snapshot_id)
-        # 恢复本身也是破坏性写入：先把当前状态再存一份，恢复错了还能退回
-        auto = await asyncio.to_thread(create_auto_backup, account, device_id, "restore")
+        # 恢复本身也是破坏性写入：先把当前状态再存一份，恢复错了还能退回。
+        # 若当前数据文件已损坏导致无法生成正常逻辑快照，改做原字节物理抢救快照（不生成空壳假备份），
+        # 绝不因为「前置备份失败」把用户修复损坏文件的路堵死。
+        try:
+            auto = await asyncio.to_thread(create_auto_backup, account, device_id, "restore")
+        except (json_io.StorageCorruptionError, json_io.StorageReadError) as exc:
+            logger.warning("恢复前逻辑快照因现存文件损坏未生成，改做原字节抢救备份：%s", exc)
+            try:
+                salvage = await asyncio.to_thread(create_salvage_backup, account, "restore")
+            except Exception as salvage_exc:
+                raise HTTPException(status_code=500, detail=f"原文件抢救备份失败，已取消恢复：{salvage_exc}") from salvage_exc
+            auto = {"salvage": True, "reason": "salvage", "note": str(exc), **salvage}
         result = await asyncio.to_thread(
             _restore_backup, backup, True, account=account, device_id=device_id,
             conflict="backup")
@@ -205,7 +242,7 @@ async def api_backup_snapshot_restore(snapshot_id: str, request: Request):
         raise HTTPException(status_code=404, detail="备份不存在或已清理")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except HTTPException:
+    except (HTTPException, json_io.StorageError):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
@@ -238,6 +275,14 @@ async def api_backup_import(request: Request):
         try:
             auto_meta = await asyncio.to_thread(
                 create_auto_backup, account, device_id, "import")
+        except (json_io.StorageCorruptionError, json_io.StorageReadError) as exc:
+            # 现存文件本身损坏时逻辑快照只能是空壳（拒绝污染快照池）；改做原字节物理抢救后继续导入修复
+            logger.warning("导入前逻辑快照因现存文件损坏未生成，改做原字节抢救备份：%s", exc)
+            try:
+                salvage = await asyncio.to_thread(create_salvage_backup, account, "import")
+            except Exception as salvage_exc:
+                raise HTTPException(status_code=500, detail=f"原文件抢救备份失败，已取消导入：{salvage_exc}") from salvage_exc
+            auto_meta = {"salvage": True, "reason": "salvage", "note": str(exc), **salvage}
         except Exception as exc:
             raise HTTPException(
                 status_code=500, detail=f"导入前自动备份失败，已取消导入：{exc}")
@@ -247,7 +292,7 @@ async def api_backup_import(request: Request):
             _restore_backup, backup, mode == "replace", account=account,
             device_id=device_id, conflict="backup" if mode == "replace" else conflict,
             decisions=decisions)
-    except HTTPException:
+    except (HTTPException, json_io.StorageError):
         raise
     except Exception as exc:
         # _restore_backup 失败时已整体回滚，把回滚报告带回给调用方

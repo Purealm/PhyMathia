@@ -647,10 +647,15 @@ async function syncModelsConfigFromServer() {
     _modelsSyncedAt = Number(localStorage.getItem(MODELS_SYNCED_AT_KEY) || 0) || 0;
   } catch (e) {}
   let blob = null;
+  let storageCorrupt = false;
   try {
     const resp = await fetch(MODELS_CONFIG_SYNC_PATH, { cache: 'no-cache' });
     if (resp.ok) blob = await resp.json();
+    // 503＝服务端 models.json/auth.json 损坏或读盘失败（已带损坏告警头由横幅接管）。
+    // 此时绝不能把 blob 留空让 serverTs=0 走 'push' 自动整包回写——横幅会给恢复入口。
+    else if (resp.status === 503) storageCorrupt = true;
   } catch (e) {}
+  if (storageCorrupt) return;
   const serverTs = blob && typeof blob === 'object' ? (Number(blob.updatedAt) || 0) : 0;
   const action = _modelsSyncAction(serverTs, _modelsSyncedAt, _localModelsHasAny());
   if (action === 'adopt') {

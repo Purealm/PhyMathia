@@ -289,7 +289,7 @@
   <!-- phi-pet.js 必须先于 app.js：两个都是 defer，按文档顺序执行；harness.js 建主页面
        桌宠时运行时取 PhiPet.html()，晚加载会只剩空壳（2026-12-13 实踩）。 -->
   <script src="/phi/phi-pet.js?v=937a3bbb" defer></script>
-  <script src="/dist/app.js?v=8a013811" defer></script>
+  <script src="/dist/app.js?v=cb38dbdf" defer></script>
   <script>
     // app.js 改 defer 后本脚本先于它执行，而 APP_VERSION 是 config.js 的顶层
     // const——内联脚本无法加 defer，只能等 DOMContentLoaded：所有 defer 脚本
@@ -881,11 +881,11 @@
         <input type="file" id="utopiaImportFileInput" accept=".pmu" style="display:none;" onchange="if(this.files&&this.files[0])importUtopiaSnapshotFile(this.files[0])">
       </div>
       <div id="dataStats" style="margin-top:12px;font-size:12px;color:var(--text-secondary);"></div>
-      <!-- 自动备份（583，2026-11-24）：每次导入/恢复前服务端先存一份到 data/backups/，
-           这里列最近 10 份并支持一键恢复。列表渲染在 ui-backup.js。 -->
+      <!-- 自动备份（583，2026-11-24；2026-12-27 增每日全量）：导入/恢复前服务端存轻量快照，
+           每天另有含附件的每日全量快照，分池保留并支持一键恢复。列表渲染在 ui-backup.js。 -->
       <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <div style="font-size:11px;color:var(--text-secondary);">自动备份（导入前）</div>
+          <div style="font-size:11px;color:var(--text-secondary);">自动备份（含每日全量）</div>
           <button type="button" onclick="updateBackupSnapshots()"
             style="font-size:11px;color:var(--accent);background:none;border:none;cursor:pointer;padding:2px 4px;">刷新</button>
         </div>
