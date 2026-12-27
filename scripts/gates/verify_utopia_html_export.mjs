@@ -494,7 +494,32 @@ async function run() {
         }));
 
         const before = await viewState();
-        const cx = 195, cy = 480;
+        // #614（2026-12-28）：原来写死捏合中心 (195, 480)，夹具布局变化后该点落在
+        // 可视化卡的 iframe 上——落在 iframe 里的那根手指的 pointerdown 由 iframe
+        // 文档接收，外层画布收不到第二根手指，捏合永远起不来（单指反而开始平移）。
+        // 按当前 DOM 找一片两指起落全程都在空白画布上的区域，不跟节点布局耦合。
+        const pinchAt = await touchPage.evaluate(() => {
+          const canvas = document.getElementById('graphCanvas');
+          if (!canvas) return null;
+          const blank = (x, y) => {
+            if (x < 4 || x > innerWidth - 4 || y < 80 || y > innerHeight - 4) return false;
+            return document.elementFromPoint(x, y) === canvas;
+          };
+          const offsets = [-150, -120, -90, -60, -30, 0, 30, 60, 90, 120, 150];
+          // 优先离视口中心最近的空白带：捏合会以落点为中心放大，贴着屏幕底/顶放大
+          // 会把全部卡片推到视口外，紧接着的单指拖卡片就找不着目标。
+          let best = null, bestDist = Infinity;
+          for (let cy = 100; cy <= innerHeight - 40; cy += 10) {
+            for (let cx = 160; cx <= innerWidth - 160; cx += 10) {
+              if (!offsets.every(dx => blank(cx + dx, cy))) continue;
+              const dist = Math.abs(cy - innerHeight / 2) + Math.abs(cx - innerWidth / 2) * 0.1;
+              if (dist < bestDist) { best = { cx, cy }; bestDist = dist; }
+            }
+          }
+          return best;
+        });
+        if (!pinchAt) throw new Error('视口里找不到可双指捏合的空白区');
+        const { cx, cy } = pinchAt;
         await cdp.send('Input.dispatchTouchEvent', {
           type: 'touchStart',
           touchPoints: [
@@ -534,7 +559,7 @@ async function run() {
                 if (x < 8 || x > innerWidth - 8 || y < 80 || y > innerHeight - 8) continue;
                 const el = document.elementFromPoint(x, y);
                 if (!el || !node.contains(el)) continue;
-                if (el.closest('button, a, input, textarea, select, .graph-port, .graph-add-port-btn, .graph-port-remove')) continue;
+                if (el.closest('button, a, input, textarea, select, iframe, .graph-port, .graph-add-port-btn, .graph-port-remove')) continue;
                 return { x, y };
               }
             }

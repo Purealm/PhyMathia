@@ -2538,13 +2538,25 @@ checkSync('15秒推送：稳态零推送，内容变化才推整份历史，失�
   const prevHist = syncEval('JSON.stringify(chatHistory)');
   const posts = [];
   let failPost = false;
+  // #510②：消息保存的 stored 走 X-Phy-Stored 响应头。null＝旧服务端/桩缺口（头缺失按成功）；
+  // '0'＝服务端没真存下，不得记签名；'1'＝真存下，记签名后稳态零推送。
+  let storedHeader = null;
+  const msgReply = () => {
+    const resp = syncOkJson({ ok: true });
+    if (storedHeader !== null) {
+      resp.headers = {
+        get: (name) => (String(name).toLowerCase() === 'x-phy-stored' ? storedHeader : null),
+      };
+    }
+    return resp;
+  };
   sandbox.fetch = async (url, init) => {
     const u = String(url);
     const method = (init && init.method) || 'GET';
     if (method === 'POST' && u === '/api/sessions/s1/messages') {
       if (failPost) return { ok: false, status: 500, json: async () => ({}) };
       posts.push(JSON.parse(init.body));
-      return syncOkJson({ ok: true });
+      return msgReply();
     }
     if (u === '/api/sessions') return syncOkJson({ s1: { id: 's1', title: '甲', sessionId: 'p1', updatedAt: 100 } });
     if (u === '/api/knowledge') return syncOkJson({});
@@ -2577,6 +2589,31 @@ checkSync('15秒推送：稳态零推送，内容变化才推整份历史，失�
     if (posts[2].messages.length !== 3) throw new Error('重试应带最新整份历史');
     await syncEval('_periodicSyncTick()');
     if (posts.length !== 3) throw new Error('重试成功后应恢复稳态零推送');
+    // #510②：stored='0' 不得记签名——同一内容下一拍必须重推；只有 stored='1' 才记签名收敛。
+    // 此前本桩无 headers，session-storage 的读头分支只走到「头缺失→按成功」兼容支。
+    syncEval('chatHistory.push({ role: "assistant", content: "stored-zero", timestamp: 4 })');
+    storedHeader = '0';
+    await syncEval('_periodicSyncTick()');
+    if (posts.length !== 4) throw new Error('内容变化后首拍应推送（stored=0），实际 ' + posts.length);
+    if (!Array.isArray(posts[3].messages) || posts[3].messages.length !== 4) {
+      throw new Error('stored=0 首拍应带最新整份历史：' + JSON.stringify(posts[3]));
+    }
+    await syncEval('_periodicSyncTick()');
+    if (posts.length !== 5) {
+      throw new Error('X-Phy-Stored=0 不应记签名，同一内容下一拍必须重推，实际只推了 ' + (posts.length - 4) + ' 次');
+    }
+    if (JSON.stringify(posts[4]) !== JSON.stringify(posts[3])) {
+      throw new Error('stored=0 重推的应是同一份内容：' + JSON.stringify(posts[4]));
+    }
+    storedHeader = '1';
+    await syncEval('_periodicSyncTick()');
+    if (posts.length !== 6) {
+      throw new Error('上一拍 stored=0 未记签名，切到 stored=1 这拍应重推并记签名，实际 ' + posts.length);
+    }
+    await syncEval('_periodicSyncTick()');
+    if (posts.length !== 6) {
+      throw new Error('stored=1 记下签名后稳态应零推送，实际多推了 ' + (posts.length - 6) + ' 次');
+    }
   } finally {
     sandbox.fetch = prevFetch;
     syncEval('currentSessionId = ' + JSON.stringify(prevSid));
