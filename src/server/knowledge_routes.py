@@ -765,13 +765,18 @@ async def api_save_formulas(request: Request):
 async def api_delete_formulas_by_session(session_id: str = "", request: Request = None):
     """按会话删除公式（session_id 为空时删除全部）。
 
+    sessionIds 感知（#541，与 knowledge._delete_items_by_session / 前端
+    deleteFormulasBySession 同口径）：跨会话共享的公式只摘除该会话归属，
+    主 sessionId 改到剩余首归属，全没了才整删并登记 537 墓碑；返回 count 为整删条数。
+
     request 形参不可省——函数体要拿它解析账号域（P1 参数化时漏改签名，
     2026-10-07 真机实操抓出：删画布的公式清理自那时起一直 500 静默失败）。
     """
-    removed = 0
+    removed = []
+    touched = False
 
     def updater(data):
-        nonlocal removed
+        nonlocal removed, touched
         # 与 POST /api/formulas、AI 提取入库同口径：入口先全量重写，跳过
         # value 非 dict 的坏条目（null/字符串/数字/数组）。否则下面裸 v.get
         # 抛 AttributeError → updater 不写回 → 坏数据永久滞留，删画布清公式
@@ -781,19 +786,39 @@ async def api_delete_formulas_by_session(session_id: str = "", request: Request 
         sanitized = cleaned != data
         if sanitized:
             data = cleaned
+        touched = False
         if session_id:
-            removed = [k for k, v in data.items()
-                       if isinstance(v, dict) and v.get("sessionId") == session_id]
-            for k in removed:
-                data.pop(k, None)
+            removed = []
+            for k, v in list(data.items()):
+                if not isinstance(v, dict):
+                    continue
+                sids, seen = [], set()
+                for sid in [v.get("sessionId"), *(v.get("sessionIds") or [])]:
+                    s = str(sid or "")
+                    if s and s not in seen:
+                        seen.add(s)
+                        sids.append(s)
+                if session_id not in sids:
+                    continue
+                rest = [s for s in sids if s != session_id]
+                if rest:
+                    v["sessionId"] = rest[0]
+                    if len(rest) > 1:
+                        v["sessionIds"] = rest
+                    else:
+                        v.pop("sessionIds", None)
+                    touched = True
+                else:
+                    data.pop(k, None)
+                    removed.append(k)
         else:
             removed = list(data.keys())
             data.clear()
-        # 537：整删条目登记墓碑（与删除同持 _JSON_LOCK）——兄弟标签页的残留
-        # 副本经收集链推回时由 POST 闸门拒收，不再复活（526 同款纪律）
+        # 537：只给整删条目登记墓碑（与删除同持 _JSON_LOCK）——仅摘除次归属仍
+        # 存活的条目绝不进墓碑，否则剩余画布的同步推送会被 POST 闸门误拒
         if removed:
             trash.formula_tombstone_register(paths, removed)
-        return data if (removed or sanitized) else None
+        return data if (removed or touched or sanitized) else None
 
     paths = _account_paths(request)
     await asyncio.to_thread(_mutate_json, paths.formulas_path, updater)

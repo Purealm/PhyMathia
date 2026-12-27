@@ -37,8 +37,7 @@ body:has(.settings-overlay.show) .graph-harness-window {
 .phi-pet-root .phi-celebrate,
 .phi-pet-root .phi-bubbles,
 .phi-pet-root .phi-keyboard,
-.phi-pet-root .phi-happy-eyes,
-.phi-pet-root .phi-success-glow {
+.phi-pet-root .phi-happy-eyes {
   pointer-events: none;
 }
 @media (max-width: 640px) {

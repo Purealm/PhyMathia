@@ -442,7 +442,6 @@
    一有内容就长到 max-height 228px，把对话区挤到 min-height 96px 的窄条里，
    上一条消息只剩操作行、正文被横切，真机读成「两个面板，下面的把上面的挡住」
    （2026-09-30）。该容器已从 DOM 与样式里整体删除，样式搬进气泡继承。 */
-.graph-harness-summary,
 .graph-harness-empty,
 .graph-harness-error {
   padding: 10px 12px;
@@ -452,7 +451,6 @@
   background: rgba(148, 163, 184, 0.08);
   border: 1px solid rgba(148, 163, 184, 0.13);
 }
-.graph-harness-summary p,
 .graph-harness-empty p {
   margin: 4px 0;
 }
@@ -933,7 +931,6 @@
 }
 
 /* ---------- 操作卡/应用按钮：跟随主题 ---------- */
-.graph-harness-summary,
 .graph-harness-empty,
 .graph-harness-error {
   padding: 10px 12px;

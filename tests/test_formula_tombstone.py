@@ -179,6 +179,53 @@ class FormulaTombstoneTest(unittest.TestCase):
         self.assertIn("f1", reg)
         self.assertNotIn("f2", reg)
 
+    # ---- #541：按会话删除的 sessionIds 次归属感知 ----
+
+    def test_delete_by_session_detaches_ownership_without_false_tombstone(self):
+        t0 = _now_ms()
+        storage_mod._write_json(self.fp, {
+            # 主归属是 s1、次归属有 s2：摘 s1 后应把主归属改为 s2、去掉已收敛的 sessionIds
+            "f1": _formula("f1", t0, latex="F=ma", sessionId="s1", sessionIds=["s1", "s2"]),
+            # 主归属是 s2、次归属含 s1 与 s3：只摘掉 s1，主归属不动、保留其余两个归属
+            "f2": _formula("f2", t0, latex="E=mc^2", sessionId="s2", sessionIds=["s2", "s1", "s3"]),
+            # 独占 s1（sessionIds 也带 s1）：整删并登记墓碑
+            "f3": _formula("f3", t0, latex="p=mv", sessionId="s1", sessionIds=["s1"]),
+            # 仅名字相近的 s10 与 s1 无关：不受影响
+            "f4": _formula("f4", t0, latex="v=s/t", sessionId="s10", sessionIds=["s10"]),
+        })
+
+        r = self.client.delete("/api/formulas", params={"session_id": "s1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["count"], 1)  # count 只计整条删除
+        data = storage_mod._read_json(self.fp)
+        self.assertEqual(set(data), {"f1", "f2", "f4"})
+        self.assertEqual(data["f1"]["sessionId"], "s2")
+        self.assertNotIn("sessionIds", data["f1"])
+        self.assertEqual(data["f2"]["sessionId"], "s2")
+        self.assertEqual(data["f2"]["sessionIds"], ["s2", "s3"])
+        self.assertEqual(data["f4"]["sessionId"], "s10")
+
+        # 仍存活的 f1/f2 绝不能进墓碑，否则剩余画布 s2 的 15 秒推送会被 POST 闸门拒收
+        reg = self._registry()
+        self.assertIn("f3", reg)
+        self.assertNotIn("f1", reg)
+        self.assertNotIn("f2", reg)
+
+    def test_delete_by_session_pure_detach_persists_without_deleted_items(self):
+        """没有任何公式被整删、只发生归属摘除时，也要写盘落库（不能被空 removed 短路）。"""
+        t0 = _now_ms()
+        storage_mod._write_json(self.fp, {
+            "f1": _formula("f1", t0, latex="F=ma", sessionId="s1", sessionIds=["s1", "s2"]),
+        })
+
+        r = self.client.delete("/api/formulas", params={"session_id": "s1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["count"], 0)
+        data = storage_mod._read_json(self.fp)
+        self.assertEqual(data["f1"]["sessionId"], "s2")
+        self.assertNotIn("sessionIds", data["f1"])
+        self.assertNotIn("f1", self._registry())
+
     # ---- 回收站恢复：回写条目除名 ----
 
     def test_trash_restore_unregisters_formula_tombstones(self):
