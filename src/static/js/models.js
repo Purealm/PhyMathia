@@ -391,7 +391,16 @@ function saveGroupKey(provider, key) {
       }
     }
   }
-  try { localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE); } catch (e) {}
+  // 本组旧迁移暂存已被本次显式新值/清空取代：从 _legacyLocalGroupKeys 剔除并回写剩余未迁旧组钥，
+  // 绝不裸 removeItem 把其它组还没上送服务端的旧组钥一起从 localStorage 抹掉。
+  delete _legacyLocalGroupKeys[p];
+  try {
+    if (Object.keys(_legacyLocalGroupKeys).length > 0) {
+      localStorage.setItem(MODEL_GROUP_KEYS_STORAGE, JSON.stringify(_legacyLocalGroupKeys));
+    } else {
+      localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE);
+    }
+  } catch (e) {}
   saveUserModels();
   _refreshGroupKeyBadges(p);
 }
@@ -723,22 +732,25 @@ async function flushModelsSync() {
   const sentClears = _pendingModelKeyClears.slice();
   const sentEntryKeys = { ..._pendingEntryKeys };
   const sentGroupKeys = { ..._pendingGroupKeys };
+  const payload = _modelsSyncBlob();
+  const sentBodyEntryIds = new Set(payload.userModels.filter(m => m && m.id && m.apiKey).map(m => m.id));
   const run = (async () => {
     let ok = false;
     try {
       const resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(_modelsSyncBlob()),
+        body: JSON.stringify(payload),
       });
       if (resp.ok) {
         ok = true;
         _modelsBaseUrlDirty = false;
+        // 只销「本次确实随包发出」的键，未装进包里的暂存键保留以便重试
         for (const [id, k] of Object.entries(sentEntryKeys)) {
-          if (_pendingEntryKeys[id] === k) delete _pendingEntryKeys[id];
+          if (sentBodyEntryIds.has(id) && _pendingEntryKeys[id] === k) delete _pendingEntryKeys[id];
         }
         for (const [p, k] of Object.entries(sentGroupKeys)) {
-          if (_pendingGroupKeys[p] === k) delete _pendingGroupKeys[p];
+          if (Object.prototype.hasOwnProperty.call(payload.modelGroupKeys, p) && _pendingGroupKeys[p] === k) delete _pendingGroupKeys[p];
         }
         const data = await resp.json().catch(() => null);
         if (data && typeof data.updatedAt === 'number') _stampSynced(data.updatedAt);
@@ -762,9 +774,13 @@ async function ensureModelsSynced() {
   if (_modelsSyncTimer != null) {
     clearTimeout(_modelsSyncTimer);
     _modelsSyncTimer = null;
+  }
+  if (!_modelsSyncInflight) {
+    // 无 timer 无 inflight（如上次立即上传已失败）：发送前主动补传一次
     await flushModelsSync();
-  } else if (_modelsSyncInflight && _modelsSyncPromise) {
+  } else if (_modelsSyncPromise) {
     try { await _modelsSyncPromise; } catch (e) {}
+    if (_modelsBaseUrlDirty && !_modelsSyncInflight) await flushModelsSync();
   }
 }
 
@@ -779,7 +795,11 @@ async function _migrateLegacyLocalKeysIfNeeded(serverBlob) {
   const serverGroupStatus = (serverBlob && serverBlob.groupKeyStatus && typeof serverBlob.groupKeyStatus === 'object')
     ? serverBlob.groupKeyStatus : {};
   let needUpload = false;
+  // 只迁移当前 userModelConfigs 里还存在的条目：adopt 服务端列表后本地独有条目已被移除，
+  // 其旧钥不会随包发出（_modelsSyncBlob 只遍历 userModelConfigs），绝不能塞进 _pendingEntryKeys 后当已迁移清掉。
+  const localIds = new Set(userModelConfigs.filter(m => m && m.id).map(m => m.id));
   for (const [id, k] of Object.entries(_legacyLocalEntryKeys)) {
+    if (!localIds.has(id)) continue;
     const sm = serverById.get(id);
     if (!sm || sm.keySource !== 'model') {
       if (!_pendingEntryKeys[id]) _pendingEntryKeys[id] = k;

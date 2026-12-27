@@ -1503,7 +1503,7 @@ async def api_models_config_save(request: Request):
     model_keys = _split_model_keys(clean_models)  # 密钥出列：条目钥与组密钥都只进 auth.json
     blob = {
         "userModels": clean_models,
-        "modelGroupKeys": {},  # 分家后恒空：组密钥住 auth.json，读路径回填
+        "modelGroupKeys": {},  # 分家后恒空：组密钥住 auth.json，GET 只回 groupKeyStatus 脱敏状态
         "activeModels": active_models,
         "disabledProviders": disabled_providers,
         "updatedAt": time.time(),
