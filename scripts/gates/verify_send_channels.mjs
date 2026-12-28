@@ -17,6 +17,9 @@
 // 用法：node scripts/gates/verify_send_channels.mjs
 // 前置：服务在 5050 起着，且 opencode 网关可达（脚本会先探，不通就直接退出而不是
 // 假装通过）。真实 data/ 只读不碰——全程在临时数据目录里跑。
+// 临时实例的解释器经 ../ops/py.mjs 的 resolvePython() 解析项目虚拟环境（与
+// scripts/lib/test_server.mjs 同源，backlog #641）：沙箱 PATH 里的 python3 会被顶成
+// 托管裸 Python 3.13（缺 uvicorn 等依赖），硬编码 python3 会直接报「服务未就绪」。
 //
 // **不烧钱的跑法（backlog T57，2026-09-29 落地）**：先起本地 mock 上游
 //   node scripts/bench/mock_upstream.mjs        # 127.0.0.1:5065，OpenAI 兼容 SSE/JSON 双格式
@@ -33,6 +36,7 @@ import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { resolvePython } from '../ops/py.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
 const PORT = 5079;
@@ -98,7 +102,7 @@ async function main() {
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-verify-send-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
   cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
-  const server = spawn('python3', ['src/main.py', '-p', String(PORT)], {
+  const server = spawn(resolvePython(), ['src/main.py', '-p', String(PORT)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
