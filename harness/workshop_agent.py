@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # 单步输出上限：工具循环每步只要「下一步动作＋一句话」，2000 封顶防客户端灌大预算
 WORKSHOP_STEP_MAX_TOKENS = 1500
 WORKSHOP_STEP_TOKENS_CEILING = 2000
-# 消息条数上限：10 步 ×（1 assistant＋若干 tool 回灌）远用不到 60，超了＝客户端异常
+# 消息条数上限：超出时保留最新尾部窗口（#548：续对话不丢最新轮，切点不拆 tool 配对）
 WORKSHOP_STEP_MAX_MESSAGES = 60
 # 单条 content 上限（字符）：工具回灌里最大的是配方快照/输出节选（<8KB），留足余量
 WORKSHOP_STEP_CONTENT_MAX_CHARS = 20000
@@ -39,7 +39,7 @@ _ALLOWED_MESSAGE_KEYS = {
 
 
 def sanitize_workshop_messages(raw: Any) -> Optional[List[Dict[str, Any]]]:
-    """客户端消息表消毒：剔 system、剥多余键、截超长 content；不合法返回 None。
+    """客户端消息表消毒：剔 system、剥多余键、截超长 content、超上限保留最新尾部；不合法返回 None。
 
     系统提示词是服务端人格（角色/规矩/枚举），客户端上送的 system 一律不认——
     剔除而不是拒绝，前端不需要为此先过滤一遍。
@@ -90,10 +90,19 @@ def sanitize_workshop_messages(raw: Any) -> Optional[List[Dict[str, Any]]]:
             if item.get("name") is not None:
                 clean["name"] = str(item.get("name"))[:64]
         out.append(clean)
-        if len(out) >= WORKSHOP_STEP_MAX_MESSAGES:
-            break
     # 全被剔成空（客户端只送了 system）＝没有可续的对话
-    return out or None
+    if not out:
+        return None
+    # #548：超上限保留最新尾部而非最旧 60 条——修前 break 在旧消息处，续对话把用户
+    # 刚发的最新一轮静默丢掉。切点若落在 tool 回包批中间，向前退到所属 assistant：
+    # 让该批 assistant.tool_calls 与全部 tool 回包完整同进退（不切开配对、不留孤立
+    # tool 触发上游 400，也不丢模型正等着读的最新工具结果）；代价仅窗口多几条回包。
+    if len(out) > WORKSHOP_STEP_MAX_MESSAGES:
+        start = len(out) - WORKSHOP_STEP_MAX_MESSAGES
+        while start > 0 and out[start]["role"] == "tool":
+            start -= 1
+        out = out[start:]
+    return out
 
 
 async def workshop_step_call(

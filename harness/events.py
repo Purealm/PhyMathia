@@ -89,9 +89,15 @@ def _drop_cache(path: Path) -> None:
 
 
 def _parse_event_lines(text: str) -> list:
-    """整份文本 → [(lineno, evt_dict)]。坏行/空行/非 dict 行跳过，行号照留（seq 契约）。"""
+    """整份文本 → [(lineno, evt_dict)]。坏行/空行/非 dict 行跳过，行号照留（seq 契约）。
+
+    #559：只按 '\\n' 切物理行——写盘 ensure_ascii=False 会把 U+2028/U+2029 原样留在
+    JSON 字符串里，而它们正是 str.splitlines() 的分行符：用 splitlines 会把一条事件
+    劈成两段坏行、后续行号（seq）整体漂移，压缩时还会把碎行换成 pruned 占位固化错位。
+    CRLF 的 '\\r' 与首尾空白由下方 strip() 去掉。
+    """
     parsed: list = []
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for lineno, line in enumerate(text.split("\n"), 1):
         line = line.strip()
         if not line:
             continue

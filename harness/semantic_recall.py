@@ -179,7 +179,8 @@ async def semantic_kb_recall(kind: str, kb: Any, keyword: str, account: str = "d
                              min_score: float = SEMANTIC_MIN_SCORE) -> List[Dict[str, Any]]:
     """知识库/公式速查的语义召回：[{item,score}]（item＝原始条目，由 tools.py 按
     各自形状组装命中行）。降级/无命中 → []。与节点召回共用账号桶的不同 slot，
-    签名基于条目 key 集合——文件变更（mtime 缓存换清单）即重建。"""
+    签名基于条目 key＋向量文本（#547，与 nodes 桶同口径）——同 id 原地改 summary／
+    概念释义也重建桶签名；持久向量缓存只重算变化文本，未变条目零重复推理。"""
     if not _enabled() or kind not in ("knowledge", "formulas"):
         return []
     keyword = str(keyword or "").strip()
@@ -195,7 +196,7 @@ async def semantic_kb_recall(kind: str, kb: Any, keyword: str, account: str = "d
         return []
     vectors = await _vectors_for(
         _bucket(account), "kb_" + kind,
-        _sig(sorted(texts.keys())), texts,
+        _sig([f"{k}|{v}" for k, v in sorted(texts.items())]), texts,
     )
     if not vectors:
         return []

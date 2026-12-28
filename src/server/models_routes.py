@@ -140,7 +140,8 @@ def _sanitize_chat_images(images) -> list:
 
 def _attach_images_to_last_user(messages: list, image_parts: list) -> list:
     """messages 直传格式（旧格式：重试/带字修订等）附图：把图片部件挂到最后一条
-    user 消息上，文字部件在前。无 user 消息时原样返回——不凭空造一条消息。
+    user 消息上。纯字符串转 text 部件在前；已是多部件数组时保留原有全部部件
+    （含此前已附的图片，#564）再追加新图部件。无 user 消息时原样返回——不凭空造消息。
 
     浅拷贝列表与目标消息，改完返回新对象：调用方（payload）结构不被就地改写，
     「无图恒纯字符串」的回归锚也不受影响（无图时根本走不到这里）。
@@ -150,9 +151,13 @@ def _attach_images_to_last_user(messages: list, image_parts: list) -> list:
         if not isinstance(message, dict) or message.get("role") != "user":
             continue
         content = message.get("content")
-        text = content if isinstance(content, str) else _message_text_for_log(message)
+        if isinstance(content, list):
+            next_content = list(content) + list(image_parts)
+        else:
+            text = content if isinstance(content, str) else _message_text_for_log(message)
+            next_content = [{"type": "text", "text": text}] + list(image_parts)
         patched = dict(message)
-        patched["content"] = [{"type": "text", "text": text}] + list(image_parts)
+        patched["content"] = next_content
         out = list(messages)
         out[index] = patched
         return out

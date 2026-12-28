@@ -619,6 +619,13 @@ async def api_clear_all_sessions(request: Request = None):
 
         for f in paths.messages_dir.glob("*.json"):
             _unlink_quiet(f)
+        # 551：可读 Markdown 归档同步清（单删/清空单画布已清，整清此前漏清，成了
+        # 「删不掉的第二份历史」，也与 :716 回收站恢复注释的预期不符）。只清本账号
+        # history/<account>/*.md；回收站快照在 trash/ 目录不受影响，恢复时会重建归档。
+        history_dir = storage.history_dir(account)
+        if history_dir.is_dir():
+            for f in history_dir.glob("*.md"):
+                _unlink_quiet(f)
         # 526/537：知识/公式整库清空与墓碑登记收进同一 _mutate_json 临界区
         # （T524 会话侧同款纪律）——单删链随删登记（见 _delete_session_sync），
         # 这条清空链漏了：空登记表下兄弟标签页 15 秒同步的全量推送在 POST

@@ -888,12 +888,19 @@ def _restore_sessions(data: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
 
 
 def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
-                      conflict: str = "newer", decisions: dict = None) -> int:
+                      conflict: str = "newer", decisions: dict = None,
+                      touched_sids: list = None) -> int:
     paths = accounts.resolve_paths(account)
     if replace:
         paths.messages_dir.mkdir(parents=True, exist_ok=True)
         for path in paths.messages_dir.glob("*.json"):
             path.unlink(missing_ok=True)
+        # 551：replace 先清空消息，同口径清掉本账号旧可读归档——否则不在备份名单里
+        # 的会话旧 .md 会原样残留成「删不掉的第二份历史」。归档在下方全量落盘后重建。
+        history_dir = storage.history_dir(account)
+        if history_dir.is_dir():
+            for old in history_dir.glob("*.md"):
+                old.unlink(missing_ok=True)
     if not isinstance(data, dict):
         return 0
     alias_to_sid = {}
@@ -945,8 +952,37 @@ def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = 
             else:
                 final_msgs = merge_message_lists(existing, msgs)
         _write_json(msgs_path, final_msgs)
+        if touched_sids is not None and sid not in touched_sids:
+            touched_sids.append(sid)
         count += len(final_msgs)
     return count
+
+
+def _rebuild_restored_archives(touched_sids: list, saved_sessions: dict, replace: bool,
+                               account: str = DEFAULT_ACCOUNT) -> None:
+    """消息与 kv 全量恢复完成后，同步受影响会话的可读 Markdown 归档（#551）。
+
+    必须在 kv_restore_bulk 之后调用：write_message_archive 会读 kv/<sid>.json 里的
+    graph:<sid> 画布节点与 sessions.json 标题，提前建会写入旧画布/旧标题。
+    归档是消息本体的副本，单会话重建失败只告警不拖垮整个恢复。
+    """
+    if replace:
+        # replace 已在前面清掉全部旧 .md，这里把恢复后仍存活于名单的会话补齐重建
+        # （含备份里只带画布/标题没带 messages 条目的会话）。
+        candidates = list(saved_sessions.keys()) if isinstance(saved_sessions, dict) else list(touched_sids)
+        extra = [s for s in touched_sids if s not in candidates]
+        sids_to_build = list(dict.fromkeys(list(candidates) + extra))
+    else:
+        sids_to_build = list(touched_sids)
+    for sid in sids_to_build:
+        try:
+            msgs_path = _get_messages_path(sid, account)
+            msgs = _read_json(msgs_path, []) if msgs_path.exists() else []
+            # 先按 sid 尾 8 位清旧文件：标题改过会换文件名，且内容空时不残留旧归档
+            storage.remove_message_archive(sid, account)
+            storage.write_message_archive(sid, msgs, account)
+        except Exception as exc:  # noqa: BLE001 - 归档是副本，写失败不影响恢复结果
+            logger.warning(f"restore: rebuild message archive for {sid} failed: {exc}")
 
 
 def _restore_target_paths(account: str = DEFAULT_ACCOUNT, extra_upload_ids=None) -> list:
@@ -968,6 +1004,11 @@ def _restore_target_paths(account: str = DEFAULT_ACCOUNT, extra_upload_ids=None)
             paths.append(_uploads_dir() / (text + ".bin"))
             paths.append(_uploads_dir() / (text + ".txt"))
     paths.extend(sorted(p.messages_dir.glob("*.json")))
+    # 551：可读 Markdown 归档在 replace/清空与恢复重建中会被删改或新建，一并纳入
+    # 字节快照与「快照外新文件清理」枚举；history/<account> 按账号圈定，不碰邻账号。
+    history = storage.history_dir(account)
+    if history.is_dir():
+        paths.extend(sorted(history.glob("*.md")))
     # 画像按账号隔离（T189）：快照与回滚枚举只覆盖本账号归属的画像——回滚第二
     # 段「快照外新文件一并移除」用同一枚举，不过滤会把导入窗口内邻账号新建的
     # 画像误删；归属未知（无绑定）回退全量，与导出/replace 清理同口径。
@@ -1517,8 +1558,10 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     session_count = _restore_sessions(sessions, replace, account, conflict=conflict,
                                       decisions=decisions)
     saved_sessions = _read_json(paths.sessions_path, {})
+    touched_message_sids: list = []
     message_count = _restore_messages(backup.get("messages") or {}, saved_sessions, replace,
-                                      account, conflict=conflict, decisions=decisions)
+                                      account, conflict=conflict, decisions=decisions,
+                                      touched_sids=touched_message_sids)
 
     knowledge = _normalize_knowledge(backup.get("knowledge") or {})
     # 手编备份 JSON 能带 NaN/Infinity（json.loads 收得进）——恢复回写前统一落
@@ -1652,6 +1695,9 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     trash_count = _restore_trash(backup.get("trash"), replace, account)
     usage_count = _restore_usage(backup.get("usage"))
     upload_count = _restore_uploads(backup.get("uploads"), replace)
+
+    # 551：归档重建放在消息、名单与 kv（画布节点）全部落盘之后，保证读到的标题/节点最新
+    _rebuild_restored_archives(touched_message_sids, saved_sessions, replace, account)
 
     return {
         "ok": True,
