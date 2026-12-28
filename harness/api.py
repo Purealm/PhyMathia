@@ -120,7 +120,8 @@ def _attach_view_scope(result: dict, payload: dict) -> None:
         result["snapshot_node_count"] = len(normalize_snapshot(snap)["nodes"])
     except Exception:
         result.setdefault("snapshot_node_count", 0)
-    focus_count = len(payload.get("focus_node_ids") or [])
+    focus_raw = payload.get("focus_node_ids")
+    focus_count = len(focus_raw) if isinstance(focus_raw, (list, tuple)) else 0
     result.setdefault("focus_node_count", focus_count)
     result.setdefault("view_scope", {
         "nodes": int(result.get("snapshot_node_count") or 0),
@@ -160,6 +161,9 @@ def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
         result.get("no_ops_reason")
         or (summary if status == "no_ops" and phase in ("normal", "evaluate", "apply", "expand", "coach") else "")
     )[:200]
+    # #546：异常分支也会调本函数记失败账，坏形状入参绝不能在统计里二次抛错顶掉错误响应
+    model_raw = payload.get("model")
+    focus_raw = payload.get("focus_node_ids")
     return {
         "ts": round(time.time(), 3),
         "endpoint": endpoint,
@@ -167,10 +171,10 @@ def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
         "status": status,
         "no_ops_reason": no_ops_reason,
         "instruction": str(payload.get("instruction") or "")[:200],
-        "model": str((payload.get("model") or {}).get("model") or ""),
+        "model": str(model_raw.get("model") or "") if isinstance(model_raw, dict) else str(model_raw or ""),
         "nodes": nodes,
         "edges": edges,
-        "focus_count": len(payload.get("focus_node_ids") or []),
+        "focus_count": len(focus_raw) if isinstance(focus_raw, (list, tuple)) else 0,
         "ops_count": len(result.get("operations") or []),
         "warnings_count": len(result.get("warnings") or []),
         "error": first_error,
@@ -224,6 +228,11 @@ def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, jou
         nodes = edges = 0
     model_info = payload.get("model") if isinstance(payload.get("model"), dict) else {}
     errors = result.get("errors") or []
+    # #546：本函数常在 except 分支里被调，focus/history 形状异常时绝不能再抛逃出 handler
+    focus_raw = payload.get("focus_node_ids")
+    focus_ids = list(focus_raw)[:40] if isinstance(focus_raw, (list, tuple)) else []
+    hist_raw = payload.get("harness_history") or payload.get("history")
+    history_count = len(hist_raw) if isinstance(hist_raw, list) else 0
     append_event(session_id, {
         "id": evt_id,
         "type": "review",
@@ -234,14 +243,14 @@ def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, jou
         "model": {k: model_info.get(k) for k in ("provider", "model", "base_url")},
         "instruction": str(payload.get("instruction") or "")[:4000],
         "level": str(payload.get("level") or ""),
-        "focus_node_ids": list(payload.get("focus_node_ids") or [])[:40],
+        "focus_node_ids": focus_ids,
         "stream": bool(payload.get("stream")),
         "snapshot_meta": {
             "nodes": nodes,
             "edges": edges,
             "est_tokens": int((result.get("context_metrics") or {}).get("est_tokens") or 0),
         },
-        "history_count": len(payload.get("harness_history") or payload.get("history") or []),
+        "history_count": history_count,
         "summary": str(result.get("summary") or "")[:1000],
         "operations": result.get("operations") or [],
         "errors": errors[:20],
@@ -425,6 +434,15 @@ async def graph_review(request: Request):
             return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+
+    # #546：入口形状守卫（空值仍按既有 `or {}`/`or []` 归一），非 dict/非 list 的异常入参
+    # 直接回带中文 reason 的结构化 400，不再拖到深处 AttributeError 走 500。
+    raw_snapshot = payload.get("snapshot")
+    if raw_snapshot and not isinstance(raw_snapshot, dict):
+        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "snapshot 必须为 JSON 对象"}]})
+    raw_focus = payload.get("focus_node_ids")
+    if raw_focus and not isinstance(raw_focus, list):
+        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "focus_node_ids 必须为数组"}]})
 
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""

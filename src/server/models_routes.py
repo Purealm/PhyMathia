@@ -1667,17 +1667,22 @@ _summary_tasks = {}
 
 
 def _maybe_schedule_rolling_summary(session_id, provider, api_key, model_name, base_url, account=accounts.DEFAULT_ACCOUNT):
-    """长会话后台滚动记忆：不阻塞当前请求，下次提问即可用上。"""
+    """长会话后台滚动记忆：不阻塞当前请求，下次提问即可用上。
+
+    #566：去重键纳入归一后的 account——同名 session_id＋同模型的不同账号各自有独立
+    记忆文件，不能因 A 在跑摘要就跳过 B 的摘要。
+    """
     if not session_id:
         return
+    account = accounts.validate_account_id(account)
     try:
-        generation = context._rolling_memory_generation(session_id)
+        generation = context._rolling_memory_generation(session_id, account=account)
         due = context._rolling_summary_due(session_id, account)
     except Exception:
         return
     if not due:
         return
-    key = f"{session_id}:{model_name}"
+    key = f"{account}:{session_id}:{model_name}"
     if key in _summary_tasks:
         return
     task = asyncio.create_task(
@@ -1688,10 +1693,11 @@ def _maybe_schedule_rolling_summary(session_id, provider, api_key, model_name, b
 
 
 async def _run_rolling_summary(session_id, provider, api_key, model_name, base_url, count, generation=None, account=accounts.DEFAULT_ACCOUNT):
+    account = accounts.validate_account_id(account)
     try:
         if generation is None:
-            generation = context._rolling_memory_generation(session_id)
-        elif generation != context._rolling_memory_generation(session_id):
+            generation = context._rolling_memory_generation(session_id, account=account)
+        elif generation != context._rolling_memory_generation(session_id, account=account):
             return
         snapshot = context._rolling_memory_snapshot(session_id, account=account)
         input_text = snapshot["text"]

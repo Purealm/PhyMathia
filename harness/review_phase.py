@@ -228,8 +228,11 @@ def _detect_phase(phase: str, instruction: str, snapshot: dict, focus_node_ids=N
     has_modify = any(hint in text for hint in MODIFY_HINTS)
     has_expand = any(hint in text for hint in EXPAND_HINTS)
     has_apply = any(hint in text for hint in APPLY_HINTS)
-    focus_ids = [str(item) for item in (focus_node_ids or []) if str(item)]
-    has_eval_nodes = any(node.get("kind") == "ai_eval" for node in snapshot.get("nodes", []))
+    # #546：直调或非 list 形状不把字符串/整数逐字符迭代或抛 TypeError，统一按无焦点处理
+    focus_list = focus_node_ids if isinstance(focus_node_ids, list) else []
+    focus_ids = [str(item) for item in focus_list if str(item)]
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    has_eval_nodes = any(node.get("kind") == "ai_eval" for node in (snap.get("nodes") or []))
     # 创造模式（P3，D-R6）：只有前端「✦ 创造模式」按钮显式锁定 phase=preset 才进入，
     # 意图词检测永不猜它——误触少、边界清楚
     if phase == "preset":

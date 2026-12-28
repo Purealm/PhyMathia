@@ -44,7 +44,7 @@ def test_s1_alias_task_invalidated_before_start_or_after_response(isolated, kind
             with mock.patch.object(http_client, "get_http_client", return_value=upstream):
                 main_mod._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
                                                          "https://opencode.ai/zen/v1")
-                task = models_routes._summary_tasks["remote_A:m"]
+                task = models_routes._summary_tasks["default:remote_A:m"]
                 try:
                     if started:
                         await asyncio.wait_for(entered.wait(), 2)
@@ -70,7 +70,7 @@ def test_s1_alias_task_invalidated_before_start_or_after_response(isolated, kind
                                                               if k != "mem:remote_A"})
                 main_mod._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
                                                          "https://opencode.ai/zen/v1")
-                await asyncio.wait_for(models_routes._summary_tasks["remote_A:m"], 2)
+                await asyncio.wait_for(models_routes._summary_tasks["default:remote_A:m"], 2)
                 assert context._read_rolling_memory("remote_A")["summary"] == "OLD_TASK"
     asyncio.run(run())
 

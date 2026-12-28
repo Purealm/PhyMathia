@@ -221,7 +221,7 @@ def test_s1_inflight_summary_cannot_resurrect_cleared_memory(isolated, path):
             with mock.patch.object(http_client, "get_http_client", return_value=upstream):
                 main_mod._maybe_schedule_rolling_summary("A", "opencode", "", "test-model",
                                                          "https://opencode.ai/zen/v1")
-                task = models_routes._summary_tasks["A:test-model"]
+                task = models_routes._summary_tasks["default:A:test-model"]
                 try:
                     await asyncio.wait_for(entered.wait(), timeout=2)
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main_mod.app),

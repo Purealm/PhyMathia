@@ -152,6 +152,12 @@ def repair_json(text: str):
     return None
 
 
+# 按行首 ``` 顺序切分围栏块：闭合块捕到闭合行（close 非空），未闭合块收尾于 \Z（close=None）。
+_FENCE_SPAN_RE = re.compile(
+    r"(?m)^[ \t]*```(?P<info>[^\r\n]*)\r?\n(?P<body>[\s\S]*?)(?:(?P<close>^[ \t]*```[ \t]*(?=\r?\n|$))|\Z)"
+)
+
+
 def extract_json(text: str):
     """Extract a JSON object/array from a model response.
 
@@ -164,6 +170,11 @@ def extract_json(text: str):
     真载荷。修前命中第一个围栏就把整段文本替换成围栏内容，后面的真 JSON 被
     吞掉（解析 None→ops 全丢→重试烧轮次）。围栏链路解析不出时回退原文再走
     一遍既有兜底。
+
+    未闭合围栏兜底（#549，2026-12-28）：max_tokens 在闭合 ``` 前掐断时，原文开头的
+    ```json 前缀会让 repair_json 救不回截断载荷（数组还可能被误收成首个内层对象）。
+    末尾未闭合 ```/```json 围栏若直接以 { 或 [ 起笔，剥掉围栏头先走既有主链；救不出
+    再落回原有原文兜底，既有返回非 None 的结果均不变。
     """
 
     if not isinstance(text, str):
@@ -176,8 +187,20 @@ def extract_json(text: str):
             parsed = _extract_payload(m.group(2).strip())
             if parsed is not None:
                 return parsed
-        # 围栏内容均非 JSON（思路/示例围栏在前）：回退原文，别把围栏后的真载荷吞掉
-        return _extract_payload(text.strip())
+        # 围栏内容均非 JSON（思路/示例围栏在前）：不在围栏内硬凑，继续看未闭合围栏与原文
+    open_body = None
+    for m in _FENCE_SPAN_RE.finditer(cleaned):
+        if m.group("close") is not None:
+            continue
+        info = m.group("info").strip().lower()
+        if info in ("", "json"):
+            body = m.group("body").strip()
+            if body.startswith("{") or body.startswith("["):
+                open_body = body
+    if open_body is not None:
+        parsed = _extract_payload(open_body)
+        if parsed is not None:
+            return parsed
     return _extract_payload(cleaned)
 
 

@@ -4,7 +4,7 @@
 """
 import json
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from . import concept as concept_mod
 from . import context as context_mod
@@ -39,6 +39,14 @@ async def preview_context(
         graph_path_list = json.loads(graph_path) if graph_path else []
     except Exception:
         graph_path_list = []
+    # T231 同构形状守卫（#544）：真实 chat 对 graph_path 非 list / 项非 dict 一律 400，
+    # 预览此前漏了这层，会在下游 item.get 处抛 AttributeError 成 500。
+    # 非法 JSON 字符串仍按既有契约退化为 []（下方 410 门禁接管），不改成 400。
+    if graph_path and not isinstance(graph_path_list, list):
+        raise HTTPException(status_code=400, detail="graph_path must be a list")
+    for item in graph_path_list:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="each item of graph_path must be an object")
     # 线性主聊天退役门禁（2026-09-25）与 /api/models/chat 同源——2026-10-25 T35
     # 起两端口共用 request_ctx 的同一份实现：quick 一律 410；prompt 无锚
     # （branch_id / graph_path / workflow 均空）同样 410，保证「预览里能看到」

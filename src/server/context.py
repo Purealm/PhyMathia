@@ -503,10 +503,15 @@ _rolling_memory_epoch = 0
 _rolling_memory_generations = {}
 
 
-def _rolling_memory_generation(session_id: str) -> tuple:
-    """调度前捕获；全局代次也覆盖尚无摘要/未登记的会话。"""
+def _rolling_memory_generation(session_id: str, account: str = DEFAULT_ACCOUNT) -> tuple:
+    """调度前捕获；会话代次按 (account, session_id) 隔离，全局 epoch 仍覆盖全部账号。
+
+    #566：会话代次键带账号维度——A 删同名会话只作废 A 的在途摘要，不误杀 B 的；
+    返回二元形状 (epoch, gen) 保持不变，既有 expected_generation 比较逻辑零改动。
+    """
+    owner = accounts.validate_account_id(account)
     with storage._JSON_LOCK:
-        return (_rolling_memory_epoch, _rolling_memory_generations.get(session_id, 0))
+        return (_rolling_memory_epoch, _rolling_memory_generations.get((owner, session_id), 0))
 
 
 def _write_rolling_memory(session_id: str, summary: str, message_count: int,
@@ -531,7 +536,7 @@ def _write_rolling_memory(session_id: str, summary: str, message_count: int,
 
     with storage._JSON_LOCK:
         if (expected_generation is not None
-                and expected_generation != _rolling_memory_generation(session_id)):
+                and expected_generation != _rolling_memory_generation(session_id, account=account)):
             return False
         if snapshot is None:
             snapshot = _rolling_memory_snapshot(session_id, message_count=message_count, account=account)
@@ -568,9 +573,11 @@ def _delete_rolling_memory(session_id: str, account: str = DEFAULT_ACCOUNT) -> N
     if not session_id:
         return
     with storage._JSON_LOCK:
+        owner = accounts.validate_account_id(account)
         ids = _session_aliases(session_id, account)
         for sid in ids:
-            _rolling_memory_generations[sid] = _rolling_memory_generations.get(sid, 0) + 1
+            key = (owner, sid)
+            _rolling_memory_generations[key] = _rolling_memory_generations.get(key, 0) + 1
 
         def updater(data):
             present = [key for key in (_rolling_memory_key(sid) for sid in ids) if key in data]
@@ -579,9 +586,10 @@ def _delete_rolling_memory(session_id: str, account: str = DEFAULT_ACCOUNT) -> N
                 return None  # 该会话没有记忆：不重写文件
             for key in present + orphans:
                 data.pop(key, None)
-                # 别名的在途任务同样作废，否则它会按新代次把记忆写回来
+                # 别名的在途任务同样作废（仅本账号维度，#566），否则它会按新代次把记忆写回来
                 alias = key[len(ROLLING_MEMORY_KEY_PREFIX):]
-                _rolling_memory_generations[alias] = _rolling_memory_generations.get(alias, 0) + 1
+                gen_key = (owner, alias)
+                _rolling_memory_generations[gen_key] = _rolling_memory_generations.get(gen_key, 0) + 1
             return data
 
         _mutate_json(_mem_path(account), updater)
