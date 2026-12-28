@@ -3,7 +3,7 @@
 // await syncModelsConfigFromServer()），用例共享 phymathia_user_models 键且会
 // await——按串行边界契约（见 AGENTS.md / 各分域文件头注）放 serial-*.mjs，
 // 段尾 drain() 收口后才放行下一段，杜绝 await 窗口里后续用例插改共享沙箱状态。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, readJs, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
 
 export async function run() {
 check('model-update：_applyModelListDiff（新增入库 + 移除条目 + 悬空槽位清理 + 幂等）', async () => {
@@ -269,6 +269,129 @@ check('models-sync 迁移尾巴2：改一组组密钥不抹其它组未迁旧组
     for (const k of keys) sandbox.localStorage.removeItem(k);
     sandbox.loadUserModels();
   }
+  return true;
+});
+
+await drain();
+
+check('models-sync #640：改 base_url 后上传失败，主聊天发送前先补传配置（失败不卡发送/成功清脏）', async () => {
+  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_disabled_providers', 'phymathia_key_migration_v2'];
+  const resetMem = () => vm.runInContext('if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; } _modelsBaseUrlDirty = false; _pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
+  for (const k of keys) sandbox.localStorage.removeItem(k);
+  const origFetch = sandbox.fetch;
+  let serverBlob = {
+    userModels: [{ id: 'm640', provider: 'openai', model: 'gpt-4o-mini', baseUrl: 'https://old.example.com/v1', hasKey: true, keySource: 'model', keyHint: '****-1234' }],
+    groupKeyStatus: {},
+    activeModels: { agent_model: 'm640' },
+    disabledProviders: {},
+    updatedAt: 100,
+  };
+  sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify(serverBlob.userModels));
+  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
+  let postMode = 'fail';
+  const calls = [];
+  const postedBodies = [];
+  sandbox.fetch = async (url, opts = {}) => {
+    const method = String(opts.method || 'GET').toUpperCase();
+    const u = String(url);
+    if (u.includes('/api/models/config')) {
+      calls.push(method + ' /api/models/config');
+      if (method === 'GET') return { ok: true, status: 200, json: async () => serverBlob };
+      const body = JSON.parse(opts.body || '{}');
+      postedBodies.push(body);
+      if (postMode === 'fail') return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
+      serverBlob = { ...serverBlob, userModels: body.userModels, activeModels: body.activeModels, updatedAt: 500 };
+      return { ok: true, status: 200, json: async () => ({ ok: true, updatedAt: 500, modelKeyStatus: {}, groupKeyStatus: {} }) };
+    }
+    if (u.includes('/api/models/chat')) {
+      calls.push(method + ' /api/models/chat');
+      return { ok: true, status: 200, json: async () => ({ choices: [] }) };
+    }
+    return origFetch(url, opts);
+  };
+  try {
+    resetMem();
+    sandbox.loadUserModels();
+    await sandbox.syncModelsConfigFromServer(); // 采纳服务端旧配置，dirty=false
+    if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('初始不应 dirty');
+
+    // 改 base_url → 置脏（此刻同步上传仍会失败）
+    sandbox.updateUserModel('m640', { baseUrl: 'https://new.example.com/v1' });
+    if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('改 base_url 后应置脏');
+    const model = sandbox.getModelById('m640');
+    if (!model || model.baseUrl !== 'https://new.example.com/v1') throw new Error('改后条目应带新 base_url');
+
+    // 第一次发送：补传失败也照常把聊天发出去（不卡死），顺序＝先补传再聊天
+    calls.length = 0;
+    postedBodies.length = 0;
+    postMode = 'fail';
+    await sandbox.proxyChatWithModel(model, { messages: [] });
+    if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
+      throw new Error('应先补传配置再发聊天，实际顺序: ' + calls.join(' | '));
+    }
+    if (!(postedBodies[0].userModels || []).some(m => m.id === 'm640' && m.baseUrl === 'https://new.example.com/v1')) {
+      throw new Error('补传包未带新 base_url: ' + JSON.stringify(postedBodies[0]));
+    }
+    if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传失败后应保持脏标记以便下次重试');
+    if (String(serverBlob.userModels[0].baseUrl) !== 'https://old.example.com/v1') throw new Error('桩服务端失败时不应落新地址');
+
+    // 第二次发送：补传成功（服务端落新地址）后才发聊天
+    calls.length = 0;
+    postedBodies.length = 0;
+    postMode = 'ok';
+    await sandbox.proxyChatWithModel(model, { messages: [] });
+    if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
+      throw new Error('第二次发送应先补传再聊天，实际顺序: ' + calls.join(' | '));
+    }
+    if (String(serverBlob.userModels[0].baseUrl) !== 'https://new.example.com/v1') throw new Error('补传成功后服务端应落新 base_url');
+    if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传成功后脏标记应清除');
+    if (String(sandbox.localStorage.getItem('phymathia_models_synced_at')) !== '500') throw new Error('补传成功后本地同步戳应回写服务端 updatedAt');
+  } finally {
+    sandbox.fetch = origFetch;
+    resetMem();
+    for (const k of keys) sandbox.localStorage.removeItem(k);
+    sandbox.loadUserModels();
+  }
+  return true;
+});
+
+await drain();
+
+check('models-sync #640：出题/评分/解析/Φ 与预览页直发链路均接发送前补传（静态接线）', () => {
+  const expectGuardBeforeFetch = (src, fetchNeedle, label, expectedCount) => {
+    let from = 0;
+    let count = 0;
+    while (true) {
+      const idx = src.indexOf(fetchNeedle, from);
+      if (idx < 0) break;
+      count++;
+      const before = src.slice(Math.max(0, idx - 600), idx);
+      if (!before.includes('await syncModelsConfigBeforeSend()')) {
+        throw new Error(label + ' 第 ' + count + ' 处 ' + fetchNeedle + ' 前缺 await syncModelsConfigBeforeSend()');
+      }
+      from = idx + fetchNeedle.length;
+    }
+    if (count !== expectedCount) throw new Error(label + ' 直发请求应有 ' + expectedCount + ' 处，实际 ' + count);
+  };
+  const modelsSrc = readJs('src/static/js/models.js');
+  if (!modelsSrc.includes('async function syncModelsConfigBeforeSend()')) throw new Error('models.js 缺 syncModelsConfigBeforeSend');
+  const proxyIdx = modelsSrc.indexOf('async function proxyChatWithModel(');
+  if (proxyIdx < 0 || !modelsSrc.slice(proxyIdx, proxyIdx + 300).includes('await syncModelsConfigBeforeSend();')) {
+    throw new Error('proxyChatWithModel 未接 syncModelsConfigBeforeSend');
+  }
+  expectGuardBeforeFetch(readJs('src/static/js/quiz-ai.js'), "fetch('/api/models/chat'", 'quiz-ai.js', 2);
+  expectGuardBeforeFetch(readJs('src/static/js/quiz-ui.js'), "fetch('/api/models/chat'", 'quiz-ui.js', 2);
+  expectGuardBeforeFetch(readJs('src/static/js/harness-run.js'), 'fetch(HARNESS_API', 'harness-run.js', 1);
+  // 预览页独立打包（无 models.js）：自含最小补传，只在本地同步戳领先服务端时 POST 非密钥字段
+  const preview = readJs('src/static/js/viz-preview-phi.js');
+  if (!preview.includes('function previewEnsureModelsSynced()')) throw new Error('预览页缺 previewEnsureModelsSynced');
+  const pIdx = preview.indexOf('window.proxyChatWithModel = async function');
+  if (pIdx < 0 || !preview.slice(pIdx, pIdx + 400).includes('await previewEnsureModelsSynced();')) {
+    throw new Error('预览页 proxyChatWithModel 发送前未补传');
+  }
+  if (!preview.includes('if (serverTs >= localTs) return;')) throw new Error('预览页补传应仅在本地同步戳领先服务端时触发');
+  if (!preview.includes('delete clean.apiKey;')) throw new Error('预览页补传包应剥离 apiKey');
+  if (!preview.includes('modelGroupKeys: {},')) throw new Error('预览页补传包不应带组密钥明文');
   return true;
 });
 

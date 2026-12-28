@@ -667,6 +667,8 @@ var _harnessRunSeq = 0;
     const modelPayload = _harnessModelForRequest(model);
     let resultData = null;
     try {
+      // #640：改 base_url 后首次上传失败时，先补传配置再发，避免本条按服务端旧地址发出
+      if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
       const resp = await fetch(HARNESS_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

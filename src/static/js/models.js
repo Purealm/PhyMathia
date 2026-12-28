@@ -784,6 +784,14 @@ async function ensureModelsSynced() {
   }
 }
 
+// #640：直发 /api/models/chat 的链路（出题、评分、解析、Φ 助手等）发送前统一过这里——
+// 刚改完 base_url 而上传失败时，先等本地配置补传落库再发，避免本次请求按服务端旧地址发出。
+// 失败静默：后端 _resolve_model 已强制收敛到已保存地址并锁 origin，安全底线不破。
+async function syncModelsConfigBeforeSend() {
+  if (!_modelsBaseUrlDirty) return;
+  try { await ensureModelsSynced(); } catch (e) {}
+}
+
 // 一次性安全迁移：仅当服务端对应位置缺钥时才上送旧版 localStorage 明文，
 // 且只在 POST 成功后才清除本地明文并打迁移标记（避免覆盖服务端新钥或迁移中途丢钥）。
 async function _migrateLegacyLocalKeysIfNeeded(serverBlob) {
@@ -1600,9 +1608,7 @@ function confirmDeleteModel(id) {
 }
 
 async function proxyChatWithModel(model, body, signal) {
-  if (_modelsBaseUrlDirty && typeof ensureModelsSynced === 'function') {
-    try { await ensureModelsSynced(); } catch (e) {}
-  }
+  await syncModelsConfigBeforeSend();
   const resp = await fetch('/api/models/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

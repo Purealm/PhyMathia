@@ -683,6 +683,8 @@ ${getLevelOnlyPrompt()}
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
   try {
+    // #640：改 base_url 后首次上传失败时，先补传配置再发，避免本条按服务端旧地址发出
+    if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -880,6 +882,8 @@ async function askQuizExplain() {
   }
 
   try {
+    // #640：题目解析请求同样先补传配置（与评分/出题同口径）
+    if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

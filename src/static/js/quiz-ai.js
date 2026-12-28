@@ -424,6 +424,8 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
     _startQuizProgress(85, progressStart);
   }
   try {
+    // #640：改 base_url 后首次上传失败时，先补传配置再发，避免本条按服务端旧地址发出
+    if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -902,6 +904,8 @@ async function _aiVerifyQuizQuestions(pool, questions) {
     options: (q.options || []).map(option => option.text || ''),
   }));
   try {
+    // #640：校验请求同样先补传配置（与出题主请求同口径）
+    if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
