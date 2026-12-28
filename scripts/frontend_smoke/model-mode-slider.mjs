@@ -278,6 +278,20 @@ export function run() {
     if (!html.includes('onchange="onUnifiedModelChange(this.value)"')) throw new Error('统一下拉接线缺失');
     if (/onchange="onSlotThinkingChange\(/.test(html)) throw new Error('思考下拉 onchange 残留（已迁滑块回调）');
     if (html.includes('model-thinking-select')) throw new Error('思考下拉类名残留');
+    // #622 机制说明落位：简略态 1 行（统一滑块下）＋详细态 1 行（六槽列表末尾脚注），
+    // 悬停 title 保持 3 字只说是什么（规则 9：机制解释不进 title、就地小字只加 2 行不拉长面板）
+    if (!html.includes('<div class="model-thinking-hint">六个功能统一；切「详细」可分别配置</div>')) {
+      throw new Error('简略态思考强度说明行缺失（#622）');
+    }
+    if (!html.includes('<div class="model-thinking-hint">档位按所配模型实际支持的强度显示</div>')) {
+      throw new Error('详细态思考强度说明行缺失（#622）');
+    }
+    if ((html.match(/class="model-thinking-hint"/g) || []).length !== 2) {
+      throw new Error('思考强度说明行应恰好 2 处（简略 1＋详细 1，不得每槽复制）');
+    }
+    if ((html.match(/class="model-thinking-caption" title="思考强度"/g) || []).length !== 7) {
+      throw new Error('7 个思考强度标题的悬停提示应统一为「思考强度」（机制说明不进 title）');
+    }
     return true;
   });
 
@@ -291,6 +305,7 @@ export function run() {
       '.thinking-slider-fill::after', '.thinking-slider-thumb::before', '.thinking-slider-bubble',
       "html[data-theme='light'] .thinking-slider",
       '.model-thinking-caption .ts-value',
+      '.model-thinking-hint',
       '.model-mode-switch', '.model-mode-btn',
       '.model-panel.mode-simple .model-simple-section', '.model-panel.mode-simple .model-detail-section',
     ]) {

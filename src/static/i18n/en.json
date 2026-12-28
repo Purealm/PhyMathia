@@ -123,6 +123,8 @@
     "很有把握": "Very Confident",
     "思考强度": "Thinking Effort",
     "思考强度（应用到全部功能）": "Thinking Effort (applies to all features)",
+    "六个功能统一；切「详细」可分别配置": "All six features share this setting; switch to Detailed to configure them separately.",
+    "档位按所配模型实际支持的强度显示": "Levels reflect the thinking strengths the configured model actually supports.",
     "恢复会连带找回该画布的消息、知识点、公式与检测记录；改保留天数只对之后删除的画布生效。": "Restoring also recovers the canvas's messages, concepts, formulas, and quiz records; changing retention days only affects canvases deleted afterward.",
     "我的": "Mine",
     "我的画像": "My Profile",

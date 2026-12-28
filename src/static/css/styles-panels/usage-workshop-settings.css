@@ -1329,6 +1329,13 @@
 .model-thinking-caption { margin-top: 10px; font-size: var(--fs-xs); color: var(--text-secondary); display: flex; align-items: baseline; gap: 8px; }
 .model-thinking-caption .ts-value { color: var(--text-primary); font-weight: 600; font-size: var(--fs-sm); }
 .model-thinking-caption .ts-value:empty { display: none; }
+/* #622 思考强度机制说明落位（2026-12-28）：规则 9 不让机制解释进悬停 title（硬上限 30 字），
+   改就地小字——简略态在统一滑块下 1 行、详细态在六槽列表末尾脚注 1 行（两区互斥显示，
+   同屏只多 1 行，不是每槽一行）。文案只留仍成立的两条：六功能统一/详细可分别配置、
+   档位按所配模型实际支持的强度显示；旧「自动＝由 Φ 面板深度思考按钮/相位默认决定」
+   2026-11-13 已失效，勿加回。详细态脚注放末尾而非顶部：顶部右上角是绝对定位的模式胶囊。 */
+.model-thinking-hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-secondary); opacity: 0.75; line-height: 1.5; }
+.model-detail-section > .model-thinking-hint { margin-top: -6px; margin-bottom: 2px; }
 
 /* ===== 思考强度滑块（2026-10-25 重做；同日深夜四改：多彩极光渐变＋气泡回归＋缩放光环退役） =====
    几何仍照搬 ZCode composer-thought-slider（本机 app.asar 提取）：32px 命中区＞
