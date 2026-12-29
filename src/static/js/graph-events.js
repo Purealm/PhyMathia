@@ -219,7 +219,8 @@ function _initGraphCanvasEvents() {
   let _graphWheelGestureTimer = 0;
   let _graphWheelSymbolsPaused = false;
   graphCanvas.addEventListener('wheel', e => {
-    const scroller = e.target.closest('.graph-node-full-content, .graph-node .mermaid-container');
+    // 菜单/浮层自带滚动时放行浏览器默认滚动，别被画布缩放抢走（导出图片与快照面板挂在 graphCanvas 内且可滚）
+    const scroller = e.target.closest('.graph-node-full-content, .graph-node .mermaid-container, .graph-export-menu');
     if (scroller) return;
     e.preventDefault();
     _graphWheelFactor *= e.deltaY < 0 ? GRAPH_WHEEL_ZOOM_IN_FACTOR : GRAPH_WHEEL_ZOOM_OUT_FACTOR;
