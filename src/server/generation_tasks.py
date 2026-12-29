@@ -15,6 +15,7 @@ import os
 import re
 import time
 
+import uvicorn
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
@@ -350,6 +351,28 @@ async def flush_inflight(timeout: float = 3.0) -> dict:
         timed_out = True
         logger.warning(f"flush_inflight hit {timeout}s budget (flushed={flushed}, cancelled={cancelled})")
     return {"flushed": flushed, "cancelled": cancelled, "timedOut": timed_out}
+
+
+class PhyMathiaServer(uvicorn.Server):
+    """L5-08：覆盖 uvicorn Server.shutdown()，在等待在途 SSE/HTTP 任务之前先触发
+    3s 硬上限落盘并取消在途生成——否则 timeout_graceful_shutdown 默认 None 会让
+    lifespan.shutdown 永远被长流挡住。
+
+    放在可导入模块而非 ``__main__``：``--reload`` 的 spawn 子进程要反序列化这个类，
+    目标类必须可按模块路径导入，才能让热重载也走同一预落盘 shutdown。
+    """
+
+    async def shutdown(self, sockets=None):
+        try:
+            res = await flush_inflight(timeout=3.0)
+            if res.get("cancelled") or res.get("flushed"):
+                logger.info(
+                    "graceful shutdown flushed %s in-flight generation(s), cancelled %s (timedOut=%s)",
+                    res.get("flushed", 0), res.get("cancelled", 0), res.get("timedOut", False),
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"graceful shutdown flush failed: {e}")
+        return await super().shutdown(sockets=sockets)
 
 
 def sweep_stale_busy_graphs(account: str) -> int:

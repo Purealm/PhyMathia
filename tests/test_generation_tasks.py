@@ -497,3 +497,72 @@ def test_register_generation_task_tracks_retry_of():
         await _stop_sweeper()
 
     asyncio.run(scenario())
+
+
+def test_phymathia_server_shutdown_flushes_before_super(monkeypatch):
+    """#645：停机必须先 3s 预落盘，再交给 uvicorn 等连接收尾。"""
+    calls = []
+
+    async def fake_flush(timeout=3.0):
+        calls.append(("flush", timeout))
+        return {"flushed": 1, "cancelled": 1, "timedOut": False}
+
+    async def fake_super(self, sockets=None):
+        calls.append(("super", sockets))
+
+    monkeypatch.setattr(generation_tasks, "flush_inflight", fake_flush)
+    monkeypatch.setattr(generation_tasks.uvicorn.Server, "shutdown", fake_super)
+    server = generation_tasks.PhyMathiaServer.__new__(generation_tasks.PhyMathiaServer)
+    asyncio.run(server.shutdown("sock"))
+    assert calls == [("flush", 3.0), ("super", "sock")]
+
+
+def test_reload_path_uses_phymathia_server_and_reload_helper(monkeypatch):
+    """#645：--reload 子进程目标必须是可导入的 PhyMathiaServer，而不是裸 uvicorn.Server。"""
+    import main as main_mod
+
+    captured = {}
+
+    class FakeSocket:
+        def close(self):
+            pass
+
+    class FakeConfig:
+        def bind_socket(self):
+            return FakeSocket()
+
+    class FakeReload:
+        def __init__(self, config, target, sockets):
+            captured.update(config=config, target=target, sockets=sockets)
+
+        def run(self):
+            captured["ran"] = True
+
+    monkeypatch.setattr("uvicorn.supervisors.ChangeReload", FakeReload)
+    cfg = FakeConfig()
+    main_mod._run_reload_server(cfg)
+    assert captured["ran"] is True
+    assert captured["config"] is cfg
+    assert isinstance(captured["target"].__self__, main_mod._PhyMathiaServer)
+    assert captured["target"].__self__.config is cfg
+    assert len(captured["sockets"]) == 1
+
+    # _run_http_server 的 --reload 分支确实走上述入口，并传入 import string 与 reload=True
+    calls = []
+
+    class FakeUvicornConfig:
+        def __init__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    monkeypatch.setattr(main_mod.uvicorn, "Config", FakeUvicornConfig)
+    monkeypatch.setattr(main_mod, "_run_reload_server", lambda config: calls.append(("reload", config)))
+
+    class Args:
+        reload = True
+        port = 5050
+
+    main_mod._run_http_server(Args(), {"log_config": None})
+    assert calls[0][0][0] == "main:app"
+    assert calls[0][1]["reload"] is True
+    assert calls[0][1]["timeout_graceful_shutdown"] == 3
+    assert calls[1][0] == "reload"

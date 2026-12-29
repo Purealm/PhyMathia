@@ -45,6 +45,7 @@ from server import accounts, backup, concept, continent, context, documents, emb
 from server.config import DATA_DIR, ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS  # noqa: E402
 from server.knowledge import _dedupe_knowledge_file
 from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
+from server.generation_tasks import PhyMathiaServer as _PhyMathiaServer  # noqa: F401  L5-08 预落盘 shutdown（--reload 复用）
 from server.generation_tasks import router as generation_tasks_router  # noqa: F401  484 生成断点续跑：探活/重接流/取消
 
 # ====== 兼容再出口（T163 拆分后 tests/回归脚本仍从 main 命名空间取这些名字）======
@@ -618,23 +619,44 @@ def parse_args():
     return parser.parse_args()
 
 
-class _PhyMathiaServer(uvicorn.Server):
-    """L5-08：覆盖 uvicorn Server.shutdown()，在等待在途 SSE/HTTP 任务之前先触发
-    3s 硬上限落盘并取消在途生成——否则 timeout_graceful_shutdown 默认 None 会让
-    lifespan.shutdown 永远被长流挡住。"""
+def _run_reload_server(_config):
+    """--reload 子进程入口：照 uvicorn.run 的 ChangeReload 流程，但 target 换成
+    会预落盘的 _PhyMathiaServer.run，热重载重启/退出也走 L5-08 的 3s 落盘。"""
+    from uvicorn.supervisors import ChangeReload
 
-    async def shutdown(self, sockets=None):
-        try:
-            from server import generation_tasks as _gen_tasks
-            res = await _gen_tasks.flush_inflight(timeout=3.0)
-            if res.get("cancelled") or res.get("flushed"):
-                logger.info(
-                    "graceful shutdown flushed %s in-flight generation(s), cancelled %s (timedOut=%s)",
-                    res.get("flushed", 0), res.get("cancelled", 0), res.get("timedOut", False),
-                )
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"graceful shutdown flush failed: {e}")
-        return await super().shutdown(sockets=sockets)
+    _sock = _config.bind_socket()
+    try:
+        ChangeReload(_config, target=_PhyMathiaServer(_config).run, sockets=[_sock]).run()
+    except KeyboardInterrupt:
+        pass
+
+
+def _run_http_server(args, extra_uvicorn):
+    """启动 HTTP 服务；--reload 与普通模式共用 _PhyMathiaServer（L5-08）。"""
+    if args.reload:
+        logger.warning(
+            "--reload 仅用于开发热重载：已接入 _PhyMathiaServer.shutdown() 预落盘；日常运行请勿加 --reload"
+        )
+        _config = uvicorn.Config(
+            "main:app",
+            host="127.0.0.1",
+            port=args.port,
+            reload=True,
+            workers=1,
+            timeout_graceful_shutdown=3,
+            **extra_uvicorn,
+        )
+        _run_reload_server(_config)
+    else:
+        _config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            workers=1,
+            timeout_graceful_shutdown=3,
+            **extra_uvicorn,
+        )
+        _PhyMathiaServer(_config).run()
 
 
 if __name__ == "__main__":
@@ -655,27 +677,4 @@ if __name__ == "__main__":
     logger.info(f"访问地址: http://localhost:{args.port}")
 
     _extra_uvicorn = {"log_config": None} if _log_config is not None else {}
-    if args.reload:
-        logger.warning(
-            "--reload 仅用于开发热重载：该模式由 uvicorn.run 接管，不走 _PhyMathiaServer.shutdown() 预落盘，"
-            "仅依赖 lifespan 停机兜底；日常运行请勿加 --reload"
-        )
-        uvicorn.run(
-            "main:app",
-            host="127.0.0.1",
-            port=args.port,
-            reload=True,
-            workers=1,
-            timeout_graceful_shutdown=3,
-            **_extra_uvicorn,
-        )
-    else:
-        _config = uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=args.port,
-            workers=1,
-            timeout_graceful_shutdown=3,
-            **_extra_uvicorn,
-        )
-        _PhyMathiaServer(_config).run()
+    _run_http_server(args, _extra_uvicorn)
