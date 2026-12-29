@@ -212,6 +212,46 @@ check('只读查阅：fetch 闸门（拦 POST 本地 403 不发包、白名单�
   if (!seen.includes('/api/sessions?account_id=abcd1234efgh')) throw new Error('GET 应放行并补 account_id');
   return true;
 });
+
+check('只读查阅：画布自动保存不发服务端写请求、不弹「保存失败」（_postGraphState 只读守卫）', async () => {
+  // 只读态下账号空间只读，画布保存链路须早退——否则后端 403 触发「画布保存失败」弹窗＋重试循环骚扰。
+  const run = (accountId) => {
+    const calls = [], toasts = [];
+    const store = { 'phymathia_account': accountId };
+    if (accountId !== 'default') {
+      store['phymathia_browse_active'] = accountId;
+      store['phymathia_browse_return'] = 'default';
+    }
+    const s = {
+      console: { log() {}, warn() {}, error() {} },
+      URLSearchParams: URL, Headers, Response, AbortSignal,
+      setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      Promise, Date, Math, JSON, Set, Map, RegExp, String, Number, Object, Array, Boolean, Error,
+      fetch: (...a) => { calls.push(a); return Promise.resolve({ ok: true, json: async () => ({ ok: true }) }); },
+      showToast: (m) => toasts.push(m),
+      localStorage: { getItem: k => store[k] || null, setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } },
+      document: { documentElement: { setAttribute() {} }, getElementById: () => null, body: { appendChild() {} } },
+      innerWidth: 1200, innerHeight: 800, addEventListener() {}, removeEventListener() {},
+    };
+    s.window = s; s.globalThis = s;
+    vm.createContext(s);
+    vm.runInContext(readJs('config.js'), s, { filename: 'config.js' });
+    vm.runInContext(readJs('src/static/js/session-storage.js'), s, { filename: 'session-storage.js' });
+    return { s, calls, toasts };
+  };
+  const ro = run('abcd1234efgh');
+  if (ro.s.PHYMATHIA_READONLY !== true) throw new Error('应进只读旗标');
+  await ro.s.postGraphStateMerged('sess_abc', { customNodes: [] });
+  if (ro.calls.length || ro.toasts.length) throw new Error('只读态画布保存不得发请求或弹保存失败：' + JSON.stringify({ calls: ro.calls.length, toasts: ro.toasts }));
+  // 正向对照：正常态确实会 POST 图状态（证明守卫有牙齿，不是恒 0）
+  const rw = run('default');
+  if (rw.s.PHYMATHIA_READONLY !== false) throw new Error('正常态不应只读');
+  await rw.s.postGraphStateMerged('sess_abc', { customNodes: [] });
+  if (!rw.calls.length || String(rw.calls[0][0]).indexOf('/api/kv/graph') < 0) {
+    throw new Error('正常态画布保存应发 POST /api/kv/graph：' + JSON.stringify(rw.calls.map(c => c[0])));
+  }
+  return true;
+});
 await drain(); // 本段异步用例收口，否则断言赶不上退出判定
 
 check('只读查阅：面板行渲染（查阅钮矩阵/查阅态只展示不操作/查阅中徽标）', () => {

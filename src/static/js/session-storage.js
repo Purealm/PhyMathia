@@ -968,6 +968,8 @@
     let _graphStateRetryTimer = null;
     let _graphStateRetryCount = 0;
     function _scheduleGraphStateRetry(sid, state) {
+      // 只读查阅态不发图保存、不重试、不弹「保存失败」骚扰（账号空间只读）
+      if (phyIsReadonly()) return;
       if (_isBadGraphSid(sid) || _graphStateRetryCount >= 3) return;
       _graphStateRetryCount += 1;
       const delay = Math.min(30000, 5000 * _graphStateRetryCount);
@@ -1088,6 +1090,8 @@
     }
 
     async function _postGraphState(sid, state) {
+      // 只读查阅态：画布保存本就不允许，直接跳过，避免后端 403 触发「保存失败」弹窗＋重试循环
+      if (phyIsReadonly()) return false;
       if (_isBadGraphSid(sid)) return false;
       // L5-04：发图保存前先查本地墓碑集合，避免已删画布被迟到保存写回
       if (_tombstonedSids.has(sid)) return false;
