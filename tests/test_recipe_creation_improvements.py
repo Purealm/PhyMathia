@@ -353,6 +353,7 @@ class RecipeUndoGuardTest(unittest.TestCase):
 
     def test_mixed_recipe_undo_returns_no_ops_without_model_call(self):
         from harness import review as review_mod
+        from harness import llm_runtime as llm_runtime_mod
 
         called = {"n": 0}
 
@@ -367,7 +368,7 @@ class RecipeUndoGuardTest(unittest.TestCase):
         recipe_op = {"op": "update_recipe", "recipe_id": "recipe-1",
                      "recipe": _valid_recipe(name="错题复盘"), "reason": "改配方"}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             blocked = asyncio.run(review_mod.review_graph(
                 snapshot, "撤销刚才的修改，恢复原样",
                 model=MODEL, phase="normal", mode="tools", self_check="off",
@@ -393,7 +394,7 @@ class RecipeUndoGuardTest(unittest.TestCase):
 
         # 对照：同一批历史不含配方操作时，确定性撤销照常工作（守卫只拦配方批次）
         called["n"] = 0
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             plain = asyncio.run(review_mod.review_graph(
                 snapshot, "撤销刚才的修改，恢复原样",
                 model=MODEL, phase="normal", mode="tools", self_check="off",

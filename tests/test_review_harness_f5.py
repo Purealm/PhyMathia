@@ -69,12 +69,13 @@ def test_review_undo_without_lossless_before_rejects_instead_of_guessing():
     import asyncio
     import unittest.mock
     from harness import review as review_mod
+    from harness import llm_runtime as llm_runtime_mod
 
     async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
         return {"content": "不应被调用", "tool_calls": []}
 
     after = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "新"}], "edges": []}
-    with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+    with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
         result = asyncio.run(review_mod.review_graph(
             after,
             "撤销刚才的修改",

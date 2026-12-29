@@ -31,12 +31,12 @@ import json
 import os
 from pathlib import Path
 
-import harness.review as harness_review
+import harness.llm_runtime as harness_llm_runtime
 
 _RAW_LOG = Path(os.environ.get("HARNESS_RAW_LOG", str(Path(__file__).resolve().parents[2] / ".tools" / "harness-raw.log")))
 
 
-_ORIG_CALL_MODEL = harness_review._call_model
+_ORIG_CALL_MODEL = harness_llm_runtime._call_model
 
 
 async def _logged_call_model(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False, on_delta=None):
@@ -55,7 +55,7 @@ async def _logged_call_model(messages, model, max_tokens, tools=None, tool_choic
         pass
     return result
 
-harness_review._call_model = _logged_call_model
+harness_llm_runtime._call_model = _logged_call_model
 
 
 app = FastAPI(title="Harness Test Server")

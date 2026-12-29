@@ -1,4 +1,5 @@
 """Unit tests for harness core snapshot, conflict, search, compress, and expand logic."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -572,7 +573,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
             {"id": "A", "kind": "human_note", "label": "导数", "content": "变化率"},
             {"id": "F", "kind": "human_note", "label": "法拉第定律", "content": "磁通量变化产生感应电动势"},
         ], "edges": []}
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "semantic_node_recall", new=fake_recall):
                 result = asyncio.run(review_mod.review_graph(
                     snap, "搜一下电磁感应并补充标注", model=self.MODEL,
@@ -605,7 +606,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
         small = {"nodes": base_nodes, "edges": [], "user_recipes": [{"id": "r1", "name": "a"}]}
         big = {"nodes": base_nodes, "edges": [],
                "user_recipes": [{"id": "r%d" % i, "name": "n%d" % i} for i in range(33)]}
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "rank_recipes_for_instruction", new=fake_rank):
                 asyncio.run(review_mod.review_graph(
                     dict(small), "整理", model=self.MODEL, mode="tools", retries=0, self_check="off"))
@@ -732,7 +733,7 @@ class HarnessExpandTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {
                     "nodes": [
@@ -769,7 +770,7 @@ class HarnessExpandCompletionTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "为导数生成进阶学习链",
@@ -796,7 +797,7 @@ class HarnessExpandCompletionTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}, {"id": "B", "kind": "human_note", "label": "极限"}], "edges": []},
                 "为导数和极限都生成进阶学习链",
@@ -852,7 +853,7 @@ class HarnessNodeIdAliasTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "改一下",
@@ -905,7 +906,7 @@ class HarnessEmptyCanvasAutoConnectTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [], "edges": []},
                 "帮我建一个牛顿第二定律节点",
@@ -936,7 +937,7 @@ class HarnessEmptyCanvasAutoConnectTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "新增知识点：链式法则",

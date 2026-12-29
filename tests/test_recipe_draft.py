@@ -18,6 +18,7 @@
 """
 
 from __future__ import annotations
+from harness import llm_runtime as llm_runtime_mod
 
 import asyncio
 import json
@@ -73,8 +74,8 @@ def _fake_llm(payload, content=None, seen=None):
 
 def _run(payload=None, content=None, draft=None, mode="patch", seen=None, **kwargs):
     fake = _fake_llm(payload, content, seen)
-    with mock.patch.object(draft_mod, "_call_model", new=fake), \
-            mock.patch.object(draft_mod, "_resolve_model", new=lambda model: dict(MODEL)):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake), \
+            mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(MODEL)):
         return asyncio.run(draft_mod.draft_recipe(
             instruction=kwargs.pop("instruction", "做一个受力分析节点"),
             draft=draft,
@@ -461,7 +462,7 @@ class ClampMaxTokensSharedTest(unittest.TestCase):
 
     def test_shared_helper_contract(self):
         from harness import review as review_mod
-        f = review_mod.clamp_max_tokens
+        f = llm_runtime_mod.clamp_max_tokens
         self.assertEqual(f("abc", 4000, 8000), 4000)       # 坏值落默认
         self.assertEqual(f(0, 4000, 8000), 4000)           # 0 走默认
         self.assertEqual(f("", 4000, 8000), 4000)          # 空串走默认
@@ -478,13 +479,13 @@ class ClampMaxTokensSharedTest(unittest.TestCase):
     def test_review_kwargs_and_resolve_are_clamped(self):
         from harness import api as api_mod
         from harness import review as review_mod
-        ceiling = review_mod.MAX_TOKENS_HARD_CEILING
+        ceiling = llm_runtime_mod.MAX_TOKENS_HARD_CEILING
         self.assertEqual(api_mod._review_kwargs({"max_tokens": "abc"}, "")["max_tokens"], 4000)
         self.assertEqual(api_mod._review_kwargs({"max_tokens": 10 ** 9}, "")["max_tokens"], ceiling)
         self.assertEqual(api_mod._review_kwargs({"max_tokens": -1}, "")["max_tokens"], 256)
         self.assertEqual(api_mod._review_kwargs({"max_tokens": 1200}, "")["max_tokens"], 1200)
         # resolve 走同一清洗器：直接核它复用的常量与函数，避免起服务
-        self.assertIs(api_mod.clamp_max_tokens, review_mod.clamp_max_tokens)
+        self.assertIs(api_mod.llm_runtime.clamp_max_tokens, llm_runtime_mod.clamp_max_tokens)
 
     def test_call_model_body_is_clamped_even_if_upstream_skips(self):
         """真调 _call_model（MockTransport 接住请求体）：即便有人绕过上层清洗
@@ -505,15 +506,15 @@ class ClampMaxTokensSharedTest(unittest.TestCase):
         async def run():
             client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
             try:
-                with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-                        mock.patch.object(review_mod.usage_stats, "record_usage", lambda *a, **k: None):
-                    return await review_mod._call_model(
+                with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+                        mock.patch.object(llm_runtime_mod.usage_stats, "record_usage", lambda *a, **k: None):
+                    return await llm_runtime_mod._call_model(
                         [{"role": "user", "content": "hi"}], dict(MODEL), 10 ** 9)
             finally:
                 await client.aclose()
 
         asyncio.run(run())
-        self.assertEqual(bodies[0]["max_tokens"], review_mod.MAX_TOKENS_HARD_CEILING)
+        self.assertEqual(bodies[0]["max_tokens"], llm_runtime_mod.MAX_TOKENS_HARD_CEILING)
 
 
 if __name__ == "__main__":
@@ -525,7 +526,7 @@ class JsonModeGateTest(unittest.TestCase):
     整请求 400 → 502，起草通道全灭（主链四处调用点同款闸，此处此前漏挂）。"""
 
     def test_deepseek_gets_json_mode_opencode_does_not(self):
-        from harness.review import _supports_json_mode
+        from harness.llm_runtime import _supports_json_mode
         for provider, want in (("deepseek", True), ("openai", True),
                                ("opencode", False), ("", False), (None, False)):
             self.assertIs(_supports_json_mode(provider), want, provider)
@@ -534,8 +535,8 @@ class JsonModeGateTest(unittest.TestCase):
         seen = []
         fake = _fake_llm({"recipe": {"desc": "拆分"}}, seen=seen)
         deepseek = dict(MODEL, provider="deepseek")
-        with mock.patch.object(draft_mod, "_call_model", new=fake), \
-                mock.patch.object(draft_mod, "_resolve_model", new=lambda model: dict(deepseek)):
+        with mock.patch.object(llm_runtime_mod, "_call_model", new=fake), \
+                mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(deepseek)):
             asyncio.run(draft_mod.draft_recipe(
                 instruction="做一个受力分析节点", draft=None, model=dict(deepseek)))
         self.assertTrue(seen[0]["json_mode"], "deepseek 认 response_format，应带 json_mode")

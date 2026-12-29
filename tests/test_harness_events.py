@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from harness import api as api_mod
 from harness import events as events_mod
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness.api import router
 
 SID = "phi_test_events"
@@ -73,7 +74,7 @@ def review_payload(**overrides) -> dict:
 
 
 def install_stub(monkeypatch, content: str, deltas=None) -> list:
-    """monkeypatch harness.review._call_model，返回调用记录（进参）。"""
+    """monkeypatch harness.llm_runtime._call_model，返回调用记录（进参）。"""
     calls: list = []
 
     async def fake_call(messages, model, max_tokens, tools=None,
@@ -91,7 +92,7 @@ def install_stub(monkeypatch, content: str, deltas=None) -> list:
                 on_delta(chunk)
         return {"content": content, "tool_calls": []}
 
-    monkeypatch.setattr(review_mod, "_call_model", fake_call)
+    monkeypatch.setattr(llm_runtime_mod, "_call_model", fake_call)
     return calls
 
 
@@ -176,7 +177,7 @@ def test_review_empty_snapshot_early_exit_still_logs_event(client, events_dir, m
     async def boom(*args, **kwargs):
         raise AssertionError("空快照早退不应调用模型")
 
-    monkeypatch.setattr(review_mod, "_call_model", boom)
+    monkeypatch.setattr(llm_runtime_mod, "_call_model", boom)
 
     payload = review_payload(
         instruction="看看这张图",

@@ -1,4 +1,5 @@
 """Unit tests for harness review model loop, tool batching, metering, and session buckets."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -23,7 +24,7 @@ class HarnessReviewModelTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return {"content": '{"summary": "已修改导数内容", "operations": [{"op": "update_node", "node_id": "A", "patch": {"content": "新内容"}, "reason": "r"}]}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "把导数内容改掉",
@@ -59,7 +60,7 @@ class HarnessReviewModelTest(unittest.TestCase):
             calls["n"] += 1
             return {"content": "{}", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.resolve_focus(
                 {"nodes": [{"id": "D", "kind": "human_note", "label": "我的理解"}], "edges": []},
                 "把「我的理解」的内容改得更清楚一些",
@@ -81,7 +82,7 @@ class HarnessReviewModelTest(unittest.TestCase):
             calls["n"] += 1
             return {"content": '{"focus_node_ids": ["N1"]}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.resolve_focus(
                 {"nodes": [
                     {"id": "N1", "kind": "human_note", "label": "导数"},
@@ -102,7 +103,7 @@ class HarnessReviewModelTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return {"content": '{"summary": "已修改", "operations": [{"op": "update_node", "node_id": "A", "patch": {"content": "x"}, "reason": "r"}]}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "c"}], "edges": []},
                 "改内容",
@@ -149,7 +150,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                                 "suggestion": "s", "priority": "high", "reason": "r"}]}, ensure_ascii=False),
                 "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [
                     {"id": "C", "kind": "module", "label": "物理视角"},
@@ -180,7 +181,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "operations": [{"op": "update_node", "node_id": nid, "patch": {"content": "x"}, "reason": "r"}]},
                 ensure_ascii=False), "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [
                     {"id": "A", "kind": "human_note", "label": "导数"},
@@ -209,7 +210,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "把 H 节点删掉，它超纲了",
@@ -233,7 +234,7 @@ class HarnessReviewModelTest(unittest.TestCase):
             calls["n"] += 1
             return {"content": '{"summary": "好的。", "operations": []}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "给导数补充内容",
@@ -264,7 +265,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "动生电动势公式"}], "edges": []},
                 "在『动生电动势公式』节点里补一句：上式中的 L 指有效切割长度",
@@ -288,7 +289,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "动生电动势公式"}], "edges": []},
                 "在『动生电动势公式』节点里补一句：上式中的 L 指有效切割长度",
@@ -311,7 +312,7 @@ class HarnessReviewModelTest(unittest.TestCase):
             calls["n"] += 1
             return {"content": "{}", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [], "edges": []},
                 "评价一下这个图",
@@ -337,7 +338,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "H", "kind": "human_note", "label": "超纲内容"}], "edges": []},
                 "把 H 删掉",
@@ -366,7 +367,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "H", "kind": "human_note", "label": "超纲内容"}], "edges": []},
                 "把 H 删掉",
@@ -389,7 +390,7 @@ class HarnessReviewModelTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "整理层级",
@@ -494,7 +495,7 @@ class HarnessToolBatchFallthroughTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"},
                            {"id": "B", "kind": "human_note", "label": "极限"}], "edges": []},
@@ -540,7 +541,7 @@ class HarnessToolBatchFallthroughTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "改准确些",
@@ -659,7 +660,7 @@ class HarnessStreamMeteringTest(unittest.TestCase):
         async def run():
             client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
             try:
-                return await review_mod._stream_chat_completions(
+                return await llm_runtime_mod._stream_chat_completions(
                     client, "https://x/v1/chat/completions", {},
                     {"stream_options": {"include_usage": True}}, None)
             finally:
@@ -707,15 +708,15 @@ class HarnessSessionBucketTest(unittest.TestCase):
             client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
             try:
                 with unittest.mock.patch.object(
-                    review_mod.usage_stats, "record_usage", fake_record_usage
+                    llm_runtime_mod.usage_stats, "record_usage", fake_record_usage
                 ), unittest.mock.patch.object(
-                    review_mod, "get_http_client", lambda: client
+                    llm_runtime_mod, "get_http_client", lambda: client
                 ):
                     if raw_session is None:
-                        return await review_mod._call_model(
+                        return await llm_runtime_mod._call_model(
                             [{"role": "user", "content": "hi"}], self.MODEL, 100)
-                    with review_mod.harness_session_bucket(raw_session):
-                        return await review_mod._call_model(
+                    with llm_runtime_mod.harness_session_bucket(raw_session):
+                        return await llm_runtime_mod._call_model(
                             [{"role": "user", "content": "hi"}], self.MODEL, 100)
             finally:
                 await client.aclose()
@@ -733,29 +734,29 @@ class HarnessSessionBucketTest(unittest.TestCase):
 
         captured = self._call_model_with_bucket(None)
         self.assertEqual(captured["headers"].get("x-opencode-session"),
-                         review_mod._HARNESS_SESSION_ID)
-        self.assertEqual(captured["usage_session"], review_mod._HARNESS_SESSION_ID)
+                         llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertEqual(captured["usage_session"], llm_runtime_mod._HARNESS_SESSION_ID)
 
     def test_invalid_session_falls_back_to_process_id(self):
         from harness import review as review_mod
 
         captured = self._call_model_with_bucket("bad session!")
         self.assertEqual(captured["headers"].get("x-opencode-session"),
-                         review_mod._HARNESS_SESSION_ID)
-        self.assertEqual(captured["usage_session"], review_mod._HARNESS_SESSION_ID)
+                         llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertEqual(captured["usage_session"], llm_runtime_mod._HARNESS_SESSION_ID)
 
     def test_session_key_sanitizer(self):
         from harness import review as review_mod
 
-        self.assertEqual(review_mod._harness_session_key("phi_123"), "phi_123")
-        self.assertEqual(review_mod._harness_session_key("A-b_9"), "A-b_9")
-        self.assertEqual(review_mod._harness_session_key("x" * 64), "x" * 64)
-        self.assertEqual(review_mod._harness_session_key(""), review_mod._HARNESS_SESSION_ID)
-        self.assertEqual(review_mod._harness_session_key(None), review_mod._HARNESS_SESSION_ID)
-        self.assertEqual(review_mod._harness_session_key("bad session!"),
-                         review_mod._HARNESS_SESSION_ID)
-        self.assertEqual(review_mod._harness_session_key("x" * 65),
-                         review_mod._HARNESS_SESSION_ID)
+        self.assertEqual(llm_runtime_mod._harness_session_key("phi_123"), "phi_123")
+        self.assertEqual(llm_runtime_mod._harness_session_key("A-b_9"), "A-b_9")
+        self.assertEqual(llm_runtime_mod._harness_session_key("x" * 64), "x" * 64)
+        self.assertEqual(llm_runtime_mod._harness_session_key(""), llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertEqual(llm_runtime_mod._harness_session_key(None), llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertEqual(llm_runtime_mod._harness_session_key("bad session!"),
+                         llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertEqual(llm_runtime_mod._harness_session_key("x" * 65),
+                         llm_runtime_mod._HARNESS_SESSION_ID)
 
     def test_api_routes_thread_session_id_into_bucket(self):
         """graph_review / graph_resolve 都把 payload 的 session_id 置入分桶键；
@@ -775,8 +776,8 @@ class HarnessSessionBucketTest(unittest.TestCase):
         captured = {}
 
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
-            captured["bucket"] = review_mod._harness_session_key(
-                review_mod._HARNESS_SESSION_KEY.get())
+            captured["bucket"] = llm_runtime_mod._harness_session_key(
+                llm_runtime_mod._HARNESS_SESSION_KEY.get())
             return {"content": "{\"summary\": \"好\", \"operations\": []}", "tool_calls": []}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -789,7 +790,7 @@ class HarnessSessionBucketTest(unittest.TestCase):
                 app.include_router(router, prefix="/api/harness")
                 client = TestClient(app)
                 snapshot = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []}
-                with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+                with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
                     resp = client.post("/api/harness/graph/review", json={
                         "snapshot": snapshot, "instruction": "评价一下", "session_id": "phi_api",
                         "model": self.MODEL, "mode": "json", "self_check": "off",
@@ -802,7 +803,7 @@ class HarnessSessionBucketTest(unittest.TestCase):
                         "model": self.MODEL, "mode": "json", "self_check": "off",
                     })
                     self.assertEqual(resp.status_code, 200)
-                    self.assertEqual(captured.get("bucket"), review_mod._HARNESS_SESSION_ID)
+                    self.assertEqual(captured.get("bucket"), llm_runtime_mod._HARNESS_SESSION_ID)
                     captured.clear()
                     resp = client.post("/api/harness/graph/resolve", json={
                         "snapshot": snapshot, "instruction": "改一下A", "session_id": "phi_api2",

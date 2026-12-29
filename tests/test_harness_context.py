@@ -15,7 +15,7 @@
   budget_tokens）且不破坏 resolve 调用点的默认值；
 - 摘要正文 400 字硬截。
 
-桩形态照旧：patch.object(review_mod, "_call_model", new=fake)，固定签名；fake 按
+桩形态照旧：patch.object(llm_runtime_mod, "_call_model", new=fake)，固定签名；fake 按
 messages[0] 的 system 是否含「摘要器」区分摘要调用与正常 review 调用并记录每次
 收到的 messages/model/max_tokens。摘要缓存是模块级，setUp/tearDown 清空。
 """
@@ -35,6 +35,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness.review import _history_block
 
 MODEL = {"provider": "opencode", "model": "m", "base_url": "https://x", "api_key": ""}
@@ -94,7 +95,7 @@ def _make_fake(seen: list, summary_text: str = SUMMARY_TEXT, summary_exc=None,
 
 
 def _run(fake, *, history=None, **kwargs):
-    with mock.patch.object(review_mod, "_call_model", new=fake):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake):
         return asyncio.run(review_mod.review_graph(
             dict(SNAPSHOT),
             "把节点 A 的正文更新一下",

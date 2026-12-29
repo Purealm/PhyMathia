@@ -1,4 +1,5 @@
 """Unit tests for harness self-check, checklist, consistency, warnings, and payload guards."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -55,7 +56,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "补一个前置概念",
@@ -82,7 +83,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "补一个独立概念",
@@ -113,7 +114,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
         async def fake_selfcheck(snapshot, instruction, ops, model, counter=None, result_snapshot=None):
             return {"ok": False, "issues": ["用户要求删除 H，但操作只修改了 B"], "missing": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "_selfcheck_ops", new=fake_selfcheck):
                 result = asyncio.run(review_mod.review_graph(
                     {"nodes": [{"id": "B", "kind": "human_note", "label": "B"}, {"id": "H", "kind": "human_note", "label": "H"}], "edges": []},
@@ -145,7 +146,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
         async def fake_selfcheck(snapshot, instruction, ops, model, counter=None, result_snapshot=None):
             return {"ok": True, "issues": [], "missing": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "_selfcheck_ops", new=fake_selfcheck):
                 result = asyncio.run(review_mod.review_graph(
                     {"nodes": [{"id": "H", "kind": "human_note", "label": "超纲"}], "edges": []},
@@ -183,7 +184,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
             captured["result"] = result_snapshot
             return {"ok": True, "issues": [], "missing": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "_selfcheck_ops", new=fake_selfcheck):
                 result = asyncio.run(review_mod.review_graph(
                     {"nodes": [
@@ -231,7 +232,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod._selfcheck_ops(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "A"}], "edges": []},
                 "删除 H",
@@ -253,7 +254,7 @@ class HarnessSelfCheckTest(unittest.TestCase):
                 raise review_mod.HarnessError("模型返回 400: tools not supported")
             return {"content": '{"ok": true, "issues": [], "missing": []}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod._selfcheck_ops(
                 {"nodes": [], "edges": []},
                 "整理",
@@ -374,7 +375,7 @@ class HarnessChecklistTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.SNAPSHOT, "把导数的公式改成 F=ma", model=self.MODEL,
                 mode="tools", retries=1, self_check="auto",
@@ -409,7 +410,7 @@ class HarnessChecklistTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.SNAPSHOT, "把导数的公式改成 F=ma", model=self.MODEL,
                 mode="tools", retries=0, self_check="auto",
@@ -448,7 +449,7 @@ class HarnessChecklistTest(unittest.TestCase):
                 ],
             }, ensure_ascii=False)}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.SNAPSHOT, "把旧笔记删掉", model=self.MODEL,
                 mode="json", retries=1, self_check="auto",
@@ -470,7 +471,7 @@ class HarnessChecklistTest(unittest.TestCase):
                 self._tool_call("update_node", {"node_id": "A", "patch": {"label": "导数（概念）"}, "reason": "整理"}),
             ]}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.SNAPSHOT, "把导数改严谨", model=self.MODEL,
                 mode="tools", retries=1, self_check="auto",
@@ -503,7 +504,7 @@ class HarnessChecklistTest(unittest.TestCase):
             captured["checklist"] = checklist
             return {"ok": True, "issues": [], "missing": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             with unittest.mock.patch.object(review_mod, "_selfcheck_ops", new=fake_selfcheck):
                 result = asyncio.run(review_mod.review_graph(
                     self.SNAPSHOT, "把旧笔记删掉", model=self.MODEL,

@@ -8,6 +8,7 @@
 运行前会把 main/storage 两个模块命名空间里的数据路径指向临时目录，
 避免污染真实 data/。
 """
+from harness import llm_runtime as llm_runtime_mod
 
 import json
 import time
@@ -1193,7 +1194,7 @@ class HarnessStreamReviewTest(RouteTestBase):
         return (
             mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)),
             mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"),
-            mock.patch.object(review_mod, "_call_model", new=fake_call),
+            mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call),
         )
 
     @staticmethod
@@ -1284,7 +1285,7 @@ class HarnessStreamReviewTest(RouteTestBase):
         )
         with mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)), \
              mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"), \
-             mock.patch.object(review_mod, "_call_model", new=fake_clarify):
+             mock.patch.object(llm_runtime_mod, "_call_model", new=fake_clarify):
             resp = self.client.post("/api/harness/graph/review", json=body)
         self.assertEqual(resp.status_code, 200)
         result = resp.json()
@@ -1308,7 +1309,7 @@ class HarnessStreamReviewTest(RouteTestBase):
         )
         with mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)), \
              mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"), \
-             mock.patch.object(review_mod, "_call_model", new=fake_call):
+             mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             resp = self.client.post("/api/harness/graph/review", json=body)
         self.assertEqual(resp.status_code, 200)
         result = resp.json()
@@ -1329,7 +1330,7 @@ class HarnessStreamReviewTest(RouteTestBase):
         )
         with mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)), \
              mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"), \
-             mock.patch.object(review_mod, "_call_model", new=must_not_call):
+             mock.patch.object(llm_runtime_mod, "_call_model", new=must_not_call):
             resp = self.client.post("/api/harness/graph/review", json=body)
         self.assertEqual(resp.status_code, 200)
         result = resp.json()

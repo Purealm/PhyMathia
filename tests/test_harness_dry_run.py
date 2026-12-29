@@ -11,7 +11,7 @@
   _selfcheck_ops 判 fail 但 issues/missing 全空时不再把 None 送进 finalize，
   降 warning 放行。
 
-桩形态照 test_harness_loop：patch.object(review_mod, "_call_model")，固定签名
+桩形态照 test_harness_loop：patch.object(llm_runtime_mod, "_call_model")，固定签名
 带 on_delta=None，按调用序返回预排结果并记录 messages/tools。
 """
 
@@ -30,6 +30,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness.review import DRY_RUN_MAX_ROUNDS, _execute_dry_run
 from harness.review_ops import _readonly_batch
 from harness.tools import DRY_RUN_TOOL_NAME, build_tools
@@ -81,7 +82,7 @@ def _recording_fake(results, seen):
 
 def _run_review(fake, *, snapshot=None, instruction="把「动生电动势」改名为「动生电动势公式」",
                 phase="normal", journal=None, retries=0, self_check="off", focus=None):
-    with mock.patch.object(review_mod, "_call_model", new=fake):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake):
         return asyncio.run(review_mod.review_graph(
             snapshot or json.loads(json.dumps(SNAPSHOT, ensure_ascii=False)),
             instruction,

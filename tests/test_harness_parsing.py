@@ -1,4 +1,5 @@
 """Unit tests for harness JSON extraction/repair, reasoning strip, no-ops, and summary fallback."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -28,7 +29,7 @@ class HarnessSummaryFallbackTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "给导数加物理视角",
@@ -48,7 +49,7 @@ class HarnessSummaryFallbackTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return {"content": "导数描述的是瞬时变化率……", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "解释一下导数是什么",
@@ -73,7 +74,7 @@ class HarnessFallbackSummaryEvalTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [
                     {"id": "A", "kind": "human_note", "label": "导数"},
@@ -162,7 +163,7 @@ class HarnessArrayPayloadTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "新增两个知识点",
@@ -190,7 +191,7 @@ class HarnessArrayPayloadTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "新增一个极限知识点",
@@ -213,7 +214,7 @@ class HarnessArrayPayloadTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "把 A 删掉",
@@ -243,7 +244,7 @@ class HarnessRobustnessTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [
                     {"id": "A", "kind": "human_note", "label": "导数"},
@@ -274,7 +275,7 @@ class HarnessRobustnessTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "新增知识点：链式法则",
@@ -355,7 +356,7 @@ class HarnessNoOpsTransparencyTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return {"content": content, "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             return asyncio.run(review_mod.review_graph(
                 self.SNAPSHOT,
                 instruction,
@@ -428,7 +429,7 @@ class HarnessNoOpsSummaryTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return {"content": "", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "",
@@ -487,7 +488,7 @@ class HarnessRepairJsonTest(unittest.TestCase):
             captured["tool_choice"] = tool_choice
             return {"content": "", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "评价一下",
@@ -557,7 +558,7 @@ class ReasoningStripTest(unittest.TestCase):
         async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
             return dict(fake_payload)
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             return asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 instruction,
@@ -603,7 +604,7 @@ class ReasoningStripTest(unittest.TestCase):
 
     def test_promote_reasoning_gates_on_json(self):
         # _promote_reasoning：思考字段只在剥掉标签后能解析出 JSON 时才提升
-        from harness.review import _promote_reasoning
+        from harness.llm_runtime import _promote_reasoning
         cleaned, promoted, prose_only = _promote_reasoning("", '{"summary": "s", "operations": []}')
         self.assertTrue(promoted)
         self.assertFalse(prose_only)
@@ -683,7 +684,7 @@ class ReasoningOnlyRetryTest(unittest.TestCase):
             calls.append(dict(model))
             return dict(responses[min(len(calls) - 1, len(responses) - 1)])
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 instruction,

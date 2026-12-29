@@ -151,6 +151,7 @@ import json
 from unittest import mock
 
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 
 MODEL = {"provider": "opencode", "model": "m", "base_url": "https://x", "api_key": ""}
 SNAPSHOT = {"version": 1, "nodes": [{"id": "A", "kind": "human_note", "label": "受力分析"}], "edges": []}
@@ -185,7 +186,7 @@ def test_forge_loop_queries_previews_and_installs(monkeypatch):
         {"content": "已入册「受力图先行」，物理视角的受力题会用它。", "tool_calls": None},
     ]
     seen = []
-    monkeypatch.setattr(review_mod, "_call_model", _fake(results, seen))
+    monkeypatch.setattr(llm_runtime_mod, "_call_model", _fake(results, seen))
     result = asyncio.run(review_mod.review_graph(
         dict(SNAPSHOT), "把「先画受力图再列方程」做成技能，物理视角用",
         model=dict(MODEL), phase="forge", retries=0, self_check="off",

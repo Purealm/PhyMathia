@@ -1,4 +1,5 @@
 """Unit tests for harness preset, chat, and apply phase routing and guards."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -60,7 +61,7 @@ class HarnessPresetPhaseTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [], "edges": []},
                 "做一个受力分析节点",
@@ -281,7 +282,7 @@ class HarnessPresetGateLastAttemptTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "斜面"}],
                  "edges": [],
@@ -337,7 +338,7 @@ class HarnessChatPhaseTest(unittest.TestCase):
             # 红线失效假设：模型仍输出图操作 JSON——服务端保险丝必须清空
             return {"content": '{"summary":"已添加节点","operations":[{"op":"create_node","temp_id":"t1","kind":"human_note","label":"X"}]}', "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "帮我在图上加一个节点",
@@ -379,7 +380,7 @@ class HarnessChatPhaseTest(unittest.TestCase):
         previous = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "原"}], "edges": []}
         for locked in ("preset", "chat"):
             with self.subTest(phase=locked):
-                with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+                with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
                     result = asyncio.run(review_mod.review_graph(
                         snapshot,
                         "撤销刚才的修改，恢复原样",
@@ -413,7 +414,7 @@ class HarnessChatPhaseTest(unittest.TestCase):
             "edges": [],
         }
         previous = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "原"}], "edges": []}
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 snapshot,
                 "撤销刚才的修改，恢复原样",
@@ -442,7 +443,7 @@ class HarnessChatPhaseTest(unittest.TestCase):
             seen["tools"] = tools
             return {"content": "先问清楚：这条技能要解决什么问题？", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "帮我创建一条技能",
@@ -470,7 +471,7 @@ class HarnessChatTest(unittest.TestCase):
             calls["tool_choice"] = tool_choice
             return {"content": "导数描述的是瞬时变化率，可以理解为速度……", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "解释一下导数是什么",
@@ -500,7 +501,7 @@ class HarnessChatTest(unittest.TestCase):
                 ],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "H", "kind": "human_note", "label": "超纲"}], "edges": []},
                 "把 H 删掉",
@@ -539,7 +540,7 @@ class HarnessApplyPhaseGuardTest(unittest.TestCase):
             ],
             "edges": [{"key": "A:out-0->E1:in-0", "from": "A", "to": "E1", "relation": "评价"}],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 snapshot,
                 "应用建议",
@@ -574,7 +575,7 @@ class HarnessApplyZeroOpsEvalCleanupTest(unittest.TestCase):
             ],
             "edges": [],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 graph, "应用评价建议",
                 model={"provider": "opencode", "model": "mimo-v2.5-free", "base_url": "https://opencode.ai/zen/v1", "api_key": ""},

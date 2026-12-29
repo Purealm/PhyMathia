@@ -16,7 +16,8 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from .prompts import HARNESS_WORKSHOP_AGENT_SYSTEM_PROMPT
-from .review import HarnessError, _apply_thinking_default, _call_model, _resolve_model
+from . import llm_runtime
+from .llm_runtime import HarnessError
 from .workshop_tools import build_workshop_tools
 
 logger = logging.getLogger(__name__)
@@ -116,8 +117,8 @@ async def workshop_step_call(
     clean = sanitize_workshop_messages(messages)
     if clean is None:
         raise HarnessError("messages 不合法：需要至少一条 user/assistant/tool 消息（system 会被剔除）")
-    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
-    _apply_thinking_default(resolved, str(thinking or ""))
+    resolved = llm_runtime._resolve_model(model) if account == "default" else llm_runtime._resolve_model(model, account=account)
+    llm_runtime._apply_thinking_default(resolved, str(thinking or ""))
     try:
         tokens = int(max_tokens or WORKSHOP_STEP_MAX_TOKENS)
     except (TypeError, ValueError):
@@ -125,7 +126,7 @@ async def workshop_step_call(
     tokens = max(256, min(tokens, WORKSHOP_STEP_TOKENS_CEILING))
     tools = build_workshop_tools()
     full = [{"role": "system", "content": HARNESS_WORKSHOP_AGENT_SYSTEM_PROMPT}] + clean
-    reply = await _call_model(
+    reply = await llm_runtime._call_model(
         full,
         resolved,
         tokens,

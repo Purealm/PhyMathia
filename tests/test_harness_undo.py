@@ -1,4 +1,5 @@
 """Unit tests for harness undo, full undo, contextual undo, and short-instruction gates."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -151,7 +152,7 @@ class HarnessUndoTest(unittest.TestCase):
 
         before = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "原"}], "edges": []}
         after = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数", "content": "新"}], "edges": []}
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after,
                 "撤销刚才的修改",
@@ -177,7 +178,7 @@ class HarnessUndoTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "帮我改一下这个",
@@ -202,7 +203,7 @@ class HarnessUndoTest(unittest.TestCase):
             captured["user_content"] = messages[-1]["content"]
             return {"content": "明白了", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "再深入一点",
@@ -246,7 +247,7 @@ class HarnessFullUndoTest(unittest.TestCase):
             ],
             "edges": [],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after_all,
                 "把刚才所有修改全部撤销",
@@ -292,7 +293,7 @@ class HarnessFullUndoTest(unittest.TestCase):
         initial = {"nodes": [{"id": f"A{i}", "kind": "human_note", "label": f"节点{i}", "content": f"原{i}"} for i in range(total)], "edges": []}
         after_all = {"nodes": [{"id": f"A{i}", "kind": "human_note", "label": f"节点{i}", "content": f"新{i}"} for i in range(total)], "edges": []}
         ops = [{"op": "update_node", "id": f"A{i}", "patch": {"content": f"新{i}"}, "reason": "修改"} for i in range(total)]
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after_all,
                 "把刚才所有修改全部撤销",
@@ -333,7 +334,7 @@ class HarnessFullUndoTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []},
                 "新增知识点：链式法则",
@@ -407,7 +408,7 @@ class HarnessContextualUndoTest(unittest.TestCase):
             ],
             "edges": [],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after_all,
                 "刚才 A 那边的改动不要了，恢复原样，B 保留",
@@ -454,7 +455,7 @@ class HarnessContextualUndoTest(unittest.TestCase):
                 {"key": "A:out-0->M:in-0", "from": "A", "to": "M", "relation": "导出"},
             ],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after_all,
                 "把刚才加的固有频率撤掉",
@@ -488,7 +489,7 @@ class HarnessUndoShortInstructionGateTest(unittest.TestCase):
     且 build_next_snapshot 带回 errors 时 status 仍被无条件盖成 undo。修法：
     review.py:1018 处给撤销意图加「指令足够短/指回上一步」门槛、review.py:1060
     处 errors 非空时报 error。桩姿势与同文件其它撤销测试一致（patch
-    review_mod._call_model 计数）。
+    llm_runtime_mod._call_model 计数）。
     """
 
     MODEL = {"provider": "opencode", "model": "mimo-v2.5-free",
@@ -508,7 +509,7 @@ class HarnessUndoShortInstructionGateTest(unittest.TestCase):
             called["n"] += 1
             return {"content": "", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.AFTER if snapshot is None else snapshot,
                 instruction,
@@ -729,7 +730,7 @@ class Step04BUndoTimelineTest(unittest.TestCase):
             {"op": "update_node", "id": "A", "patch": {"content": "A1"}, "reason": "改A"},
             {"op": "update_node", "id": "B", "patch": {"content": "B1"}, "reason": "改B"},
         ]
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 after,
                 "撤销",

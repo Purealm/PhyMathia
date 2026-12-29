@@ -22,10 +22,8 @@ from .json_utils import extract_json
 from .prompts import build_recipe_draft_messages
 from .recipe_templates import pick_template
 from .recipes import RECIPE_NAME_MAX, normalize_recipe_input, validate_recipe
-from .review import (
-    HarnessError, _apply_thinking_default, _call_model, _resolve_model,
-    _supports_json_mode, clamp_max_tokens,
-)
+from . import llm_runtime
+from .llm_runtime import HarnessError
 
 logger = logging.getLogger(__name__)
 
@@ -233,8 +231,8 @@ async def draft_recipe(
     msg_mode = "patch" if template is not None else mode
     template_label = str((template or {}).get("label") or "")
     sample_materials = dict(template.get("sample_materials") or {}) if isinstance(template, dict) else {}
-    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
-    _apply_thinking_default(resolved, str(thinking or ""))
+    resolved = llm_runtime._resolve_model(model) if account == "default" else llm_runtime._resolve_model(model, account=account)
+    llm_runtime._apply_thinking_default(resolved, str(thinking or ""))
     messages = build_recipe_draft_messages(
         instruction=instruction,
         draft=base,
@@ -247,17 +245,17 @@ async def draft_recipe(
     # 498：原来是裸 int(max_tokens or ...)，"abc" 抛 ValueError 被路由兜成 500。
     # 照 T222「坏输入落默认」改成容错＋钳制：0/空串仍走默认、负数落 256 下限、
     # 超大值落 DRAFT_TOKENS_CEILING、合法值原样。
-    tokens = clamp_max_tokens(max_tokens, DRAFT_MAX_TOKENS, DRAFT_TOKENS_CEILING)
+    tokens = llm_runtime.clamp_max_tokens(max_tokens, DRAFT_MAX_TOKENS, DRAFT_TOKENS_CEILING)
     try:
         # json_mode 过供应商能力门控（2026-11-22）：不认 response_format 的上游
         # （opencode 免费模型/自建网关一类）整请求 400 → 502，工坊起草全灭。主链
         # 四处调用点都先过 _supports_json_mode（review.py 同款），这里此前漏挂；
         # 不支持时退回纯提示词约束，extract_json 照常从围栏/前后噪声里捞 JSON。
-        reply = await _call_model(
+        reply = await llm_runtime._call_model(
             messages,
             resolved,
             tokens,
-            json_mode=_supports_json_mode(resolved["provider"]),
+            json_mode=llm_runtime._supports_json_mode(resolved["provider"]),
         )
     except HarnessError:
         raise

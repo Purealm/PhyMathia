@@ -31,7 +31,7 @@ os.environ.setdefault("HARNESS_EVENT_ENV", "test")
 import uvicorn
 from fastapi import FastAPI, Request
 
-import harness.review as harness_review
+import harness.llm_runtime as harness_llm_runtime
 from harness.api import router as harness_router
 
 BRIDGE_DIR = Path(ROOT) / ".tmp" / "harness-self"
@@ -102,7 +102,7 @@ async def _self_call_model(messages, model, max_tokens, tools=None, tool_choice=
     raise RuntimeError(f"self-model bridge timeout after {TIMEOUT_S}s waiting for {resp_path.name}")
 
 
-harness_review._call_model = _self_call_model
+harness_llm_runtime._call_model = _self_call_model
 
 app = FastAPI(title="Harness Self-Model Test Server")
 app.state.harness_context = ""

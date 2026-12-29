@@ -3,6 +3,7 @@
 配套 T253 事件环境标记的落点断言也在本文件（Class HarnessEventEnvTest）。
 计划：docs/archive/Φ智能体继续建设计划-2026-10-19.md 阶段 1/阶段 0。
 """
+from harness import llm_runtime as llm_runtime_mod
 import asyncio
 import json
 import tempfile
@@ -59,9 +60,9 @@ class _StubModel:
 
 
 def _run_review(stub, snapshot, instruction="整理一下", **kw):
-    with unittest.mock.patch.object(review_mod, "_call_model", new=stub):
+    with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=stub):
         with unittest.mock.patch.object(
-                review_mod, "_resolve_model",
+                llm_runtime_mod, "_resolve_model",
                 lambda m: {"provider": "openai", "model": "stub", "api_key": "k",
                            "base_url": "http://x/v1"}):
             kw.setdefault("mode", "json")

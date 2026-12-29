@@ -22,9 +22,8 @@ from typing import Any, Dict, List
 
 from .json_utils import extract_json
 from .prompts import HARNESS_WORKSHOP_CRITIC_SYSTEM_PROMPT
-from .review import (
-    HarnessError, _apply_thinking_default, _call_model, _resolve_model, _supports_json_mode,
-)
+from . import llm_runtime
+from .llm_runtime import HarnessError
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +112,8 @@ async def workshop_critic_call(
     if not output_text:
         # 没输出可评＝没评上：降级，不白烧一次模型调用（实际链路上体检已保 ≥120 字）
         return _degrade_result()
-    resolved = _resolve_model(model) if account == "default" else _resolve_model(model, account=account)
-    _apply_thinking_default(resolved, str(thinking or ""))
+    resolved = llm_runtime._resolve_model(model) if account == "default" else llm_runtime._resolve_model(model, account=account)
+    llm_runtime._apply_thinking_default(resolved, str(thinking or ""))
     try:
         tokens = int(max_tokens or WORKSHOP_CRITIC_MAX_TOKENS)
     except (TypeError, ValueError):
@@ -129,8 +128,8 @@ async def workshop_critic_call(
     # json_mode 过供应商能力门控（2026-11-22）：不认 response_format 的上游整请求
     # 400 → 502，初筛全灭；主链调用点同款 _supports_json_mode 闸（review.py），
     # 不支持时退回纯提示词约束，extract_json 照常捞 JSON。
-    reply = await _call_model(
-        messages, resolved, tokens, json_mode=_supports_json_mode(resolved["provider"]))
+    reply = await llm_runtime._call_model(
+        messages, resolved, tokens, json_mode=llm_runtime._supports_json_mode(resolved["provider"]))
     payload = extract_json(str(reply.get("content") or ""))
     if isinstance(payload, list) and payload:
         payload = payload[0]

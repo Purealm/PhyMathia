@@ -24,6 +24,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness import api as api_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness import prompts as prompts_mod
 from harness import workshop_critic as critic_mod
 from harness.review import HarnessError
@@ -48,8 +49,8 @@ def _run(payload=None, content=None, output="第一步 研究\n取物块为研�
         text = content if content is not None else json.dumps(payload, ensure_ascii=False)
         return {"content": text, "tool_calls": []}
 
-    with mock.patch.object(critic_mod, "_call_model", new=fake), \
-            mock.patch.object(critic_mod, "_resolve_model", new=lambda model: dict(MODEL)):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake), \
+            mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(MODEL)):
         return asyncio.run(critic_mod.workshop_critic_call(output=output, model=dict(MODEL), **kwargs))
 
 
@@ -114,8 +115,8 @@ class CriticCallTest(unittest.TestCase):
         async def fail_call(*args, **kwargs):
             raise AssertionError("空输出不该发起模型调用")
 
-        with mock.patch.object(critic_mod, "_call_model", new=fail_call), \
-                mock.patch.object(critic_mod, "_resolve_model", new=lambda model: dict(MODEL)):
+        with mock.patch.object(llm_runtime_mod, "_call_model", new=fail_call), \
+                mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(MODEL)):
             result = asyncio.run(critic_mod.workshop_critic_call(output="   ", model=dict(MODEL)))
         self.assertEqual(result, critic_mod._degrade_result())
 
@@ -176,8 +177,8 @@ class CriticCleanTest(unittest.TestCase):
         async def fail_call(*args, **kwargs):
             raise HarnessError("上游挂了")
 
-        with mock.patch.object(critic_mod, "_call_model", new=fail_call), \
-                mock.patch.object(critic_mod, "_resolve_model", new=lambda model: dict(MODEL)):
+        with mock.patch.object(llm_runtime_mod, "_call_model", new=fail_call), \
+                mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(MODEL)):
             with self.assertRaises(HarnessError):
                 asyncio.run(critic_mod.workshop_critic_call(output="有输出", model=dict(MODEL)))
 
@@ -283,8 +284,8 @@ class JsonModeGateTest(unittest.TestCase):
                     "tool_calls": []}
 
         deepseek = dict(MODEL, provider="deepseek")
-        with mock.patch.object(critic_mod, "_call_model", new=fake), \
-                mock.patch.object(critic_mod, "_resolve_model", new=lambda model: dict(deepseek)):
+        with mock.patch.object(llm_runtime_mod, "_call_model", new=fake), \
+                mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(deepseek)):
             asyncio.run(critic_mod.workshop_critic_call(
                 output="第一步 研究\n取物块为研究对象。", model=dict(deepseek)))
         self.assertTrue(seen[0]["json_mode"], "deepseek 应带 json_mode")

@@ -61,6 +61,7 @@ class UndoRecipeGuardTest(unittest.TestCase):
 
     def _run(self, instruction, snapshot=None, **kw):
         from harness import review as review_mod
+        from harness import llm_runtime as llm_runtime_mod
 
         called = {"n": 0}
 
@@ -68,7 +69,7 @@ class UndoRecipeGuardTest(unittest.TestCase):
             called["n"] += 1
             return {"content": "", "tool_calls": []}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             result = asyncio.run(review_mod.review_graph(
                 self.SNAP if snapshot is None else snapshot,
                 instruction,

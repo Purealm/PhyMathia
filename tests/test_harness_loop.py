@@ -14,7 +14,7 @@
 - T82：后端关键词表逐词覆盖前端旧正则；payload phase=normal 时由 _detect_phase
   重判（评价/采纳建议/改成/重写）、显式 expand 直通不受关键词影响。
 
-桩形态照旧：patch.object(review_mod, "_call_model", new=fake)，固定签名带
+桩形态照旧：patch.object(llm_runtime_mod, "_call_model", new=fake)，固定签名带
 on_delta=None；fake 按调用序返回不同结果并记录每次收到的 messages/tools。
 """
 
@@ -33,6 +33,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness.core import normalize_snapshot
 from harness.review import (
     APPLY_HINTS,
@@ -100,7 +101,7 @@ def _recording_fake(results, seen):
 
 def _run_review(fake, *, snapshot=None, instruction="修改节点 A 的标题", phase="normal",
                 progress=None, journal=None, fallbacks=None, retries=0, focus=None):
-    with mock.patch.object(review_mod, "_call_model", new=fake):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake):
         return asyncio.run(review_mod.review_graph(
             snapshot or dict(SNAPSHOT),
             instruction,

@@ -30,6 +30,7 @@ D. harness/
   - summary JSON 外壳提取：summary 与 operations 之间夹其他键时取到干净文本
   - _selfcheck_ops 按 provider 门控 required（opencode 走 auto）
 """
+from harness import llm_runtime as llm_runtime_mod
 
 import asyncio
 import os
@@ -321,7 +322,7 @@ class HarnessDeterministicUndoTest(unittest.TestCase):
             ],
             "edges": [],
         }
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fail_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fail_call):
             result = asyncio.run(review_mod.review_graph(
                 after, "刚才 A 那边的改动不要了，恢复原样",
                 model=self.MODEL, mode="tools", self_check="off", retries=0,
@@ -420,7 +421,7 @@ class SelfcheckGateTest(unittest.TestCase):
                               "arguments": '{"ok": true, "issues": [], "missing": []}'}},
             ]}
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod._selfcheck_ops(
                 {"nodes": [{"id": "A", "kind": "human_note", "label": "A"}], "edges": []},
                 "删除 H",

@@ -26,6 +26,7 @@ import httpx
 from harness import api as api_mod
 from harness import events as events_mod
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 
 MODEL = {"provider": "opencode", "model": "primary", "base_url": "https://x", "api_key": ""}
 BACKUP = {"provider": "opencode", "model": "backup", "base_url": "https://x", "api_key": ""}
@@ -80,13 +81,13 @@ class FakePostClient:
 def _call_with_sequence(sequence, *, model=None, on_delta=None, delays=(0, 0), cap=None):
     """跑一次 _call_model（假 client + 零延迟重试），返回 (client, result)。"""
     client = FakePostClient(sequence)
-    with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-            mock.patch.object(review_mod, "_RETRY_DELAYS", delays):
+    with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+            mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", delays):
         if cap is None:
-            return client, asyncio.run(review_mod._call_model(
+            return client, asyncio.run(llm_runtime_mod._call_model(
                 [{"role": "user", "content": "hi"}], dict(model or MODEL), 100, on_delta=on_delta))
-        with mock.patch.object(review_mod, "_RETRY_AFTER_CAP", cap):
-            return client, asyncio.run(review_mod._call_model(
+        with mock.patch.object(llm_runtime_mod, "_RETRY_AFTER_CAP", cap):
+            return client, asyncio.run(llm_runtime_mod._call_model(
                 [{"role": "user", "content": "hi"}], dict(model or MODEL), 100, on_delta=on_delta))
 
 
@@ -98,20 +99,20 @@ class CallModelRetryTest(unittest.TestCase):
 
     def test_429_exhausts_two_retries(self):
         client = FakePostClient([_err(429)] * 3)
-        with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)):
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             with self.assertRaises(review_mod.HarnessError) as ctx:
-                asyncio.run(review_mod._call_model(
+                asyncio.run(llm_runtime_mod._call_model(
                     [{"role": "user", "content": "hi"}], dict(MODEL), 100))
         self.assertEqual(ctx.exception.status_code, 429)
         self.assertEqual(client.calls, 3)
 
     def test_401_not_retried(self):
         client = FakePostClient([_err(401, text="invalid api key")])
-        with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)):
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             with self.assertRaises(review_mod.HarnessError) as ctx:
-                asyncio.run(review_mod._call_model(
+                asyncio.run(llm_runtime_mod._call_model(
                     [{"role": "user", "content": "hi"}], dict(MODEL), 100))
         self.assertEqual(ctx.exception.status_code, 401)
         self.assertEqual(client.calls, 1)
@@ -123,11 +124,11 @@ class CallModelRetryTest(unittest.TestCase):
             slept.append(seconds)
 
         client = FakePostClient([_err(429, headers={"Retry-After": "17"}), _ok("恢复")])
-        with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)), \
-                mock.patch.object(review_mod, "_RETRY_AFTER_CAP", 0.5), \
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_AFTER_CAP", 0.5), \
                 mock.patch.object(review_mod.asyncio, "sleep", fake_sleep):
-            result = asyncio.run(review_mod._call_model(
+            result = asyncio.run(llm_runtime_mod._call_model(
                 [{"role": "user", "content": "hi"}], dict(MODEL), 100))
         # Retry-After=17 被读到并封顶到 0.5；若走了退避序列会是 0（patch 成 (0,0)）
         self.assertEqual(slept, [0.5])
@@ -136,11 +137,11 @@ class CallModelRetryTest(unittest.TestCase):
 
     def test_parse_retry_after_defaults(self):
         self.assertEqual(
-            review_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "999"})), 30.0)
+            llm_runtime_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "999"})), 30.0)
         self.assertEqual(
-            review_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "2.5"})), 2.5)
-        self.assertIsNone(review_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "soon"})))
-        self.assertIsNone(review_mod._parse_retry_after(FakeResponse(429)))
+            llm_runtime_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "2.5"})), 2.5)
+        self.assertIsNone(llm_runtime_mod._parse_retry_after(FakeResponse(429, headers={"Retry-After": "soon"})))
+        self.assertIsNone(llm_runtime_mod._parse_retry_after(FakeResponse(429)))
 
     def test_timeout_retried_then_success(self):
         client, result = _call_with_sequence([httpx.TimeoutException("read timeout"), _ok("恢复")])
@@ -149,10 +150,10 @@ class CallModelRetryTest(unittest.TestCase):
 
     def test_non_streaming_error_carries_status_code(self):
         client = FakePostClient([_err(503, text="overloaded")] * 3)
-        with mock.patch.object(review_mod, "get_http_client", lambda: client), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)):
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: client), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             with self.assertRaises(review_mod.HarnessError) as ctx:
-                asyncio.run(review_mod._call_model(
+                asyncio.run(llm_runtime_mod._call_model(
                     [{"role": "user", "content": "hi"}], dict(MODEL), 100))
         # 既有缺陷修复：非流式路径也要带 status_code（否则 429/503 判不出来）
         self.assertEqual(ctx.exception.status_code, 503)
@@ -169,10 +170,10 @@ class CallModelRetryTest(unittest.TestCase):
                 raise err
             return {"content": "恢复"}, None
 
-        with mock.patch.object(review_mod, "_stream_chat_completions", fake_stream), \
-                mock.patch.object(review_mod, "get_http_client", lambda: object()), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)):
-            result = asyncio.run(review_mod._call_model(
+        with mock.patch.object(llm_runtime_mod, "_stream_chat_completions", fake_stream), \
+                mock.patch.object(llm_runtime_mod, "get_http_client", lambda: object()), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
+            result = asyncio.run(llm_runtime_mod._call_model(
                 [{"role": "user", "content": "hi"}], dict(MODEL), 100, on_delta=lambda c: None))
         self.assertEqual(result["content"], "恢复")
         self.assertEqual(calls["n"], 2)
@@ -187,11 +188,11 @@ class CallModelRetryTest(unittest.TestCase):
             err.status_code = 429
             raise err
 
-        with mock.patch.object(review_mod, "_stream_chat_completions", fake_stream), \
-                mock.patch.object(review_mod, "get_http_client", lambda: object()), \
-                mock.patch.object(review_mod, "_RETRY_DELAYS", (0, 0)):
+        with mock.patch.object(llm_runtime_mod, "_stream_chat_completions", fake_stream), \
+                mock.patch.object(llm_runtime_mod, "get_http_client", lambda: object()), \
+                mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             with self.assertRaises(review_mod.HarnessError) as ctx:
-                asyncio.run(review_mod._call_model(
+                asyncio.run(llm_runtime_mod._call_model(
                     [{"role": "user", "content": "hi"}], dict(MODEL), 100, on_delta=lambda c: None))
         # 已吐增量再重试会把同一段文字重复发给前端，必须直接抛
         self.assertEqual(ctx.exception.status_code, 429)
@@ -225,7 +226,7 @@ def _switchable_fake(primary_error, seen, backup_result=None):
 
 
 def _run_review(fake, *, fallbacks, progress=None, journal=None):
-    with mock.patch.object(review_mod, "_call_model", new=fake):
+    with mock.patch.object(llm_runtime_mod, "_call_model", new=fake):
         return asyncio.run(review_mod.review_graph(
             dict(SNAPSHOT),
             "添加一个知识点",
@@ -346,13 +347,13 @@ class FallbackModelTest(unittest.TestCase):
 
 class SanitizeFallbackModelsTest(unittest.TestCase):
     def test_non_list_returns_none(self):
-        self.assertIsNone(review_mod._sanitize_fallback_models("nope"))
-        self.assertIsNone(review_mod._sanitize_fallback_models({"provider": "p"}))
-        self.assertIsNone(review_mod._sanitize_fallback_models(None))
+        self.assertIsNone(llm_runtime_mod._sanitize_fallback_models("nope"))
+        self.assertIsNone(llm_runtime_mod._sanitize_fallback_models({"provider": "p"}))
+        self.assertIsNone(llm_runtime_mod._sanitize_fallback_models(None))
 
     def test_drops_items_without_model(self):
-        self.assertIsNone(review_mod._sanitize_fallback_models([{"provider": "p"}, 1, None]))
-        cleaned = review_mod._sanitize_fallback_models([{"provider": "p", "model": "m"}])
+        self.assertIsNone(llm_runtime_mod._sanitize_fallback_models([{"provider": "p"}, 1, None]))
+        cleaned = llm_runtime_mod._sanitize_fallback_models([{"provider": "p", "model": "m"}])
         self.assertEqual(cleaned, [{"provider": "p", "api_key": "", "model": "m", "base_url": ""}])
 
     def test_truncates_to_two_and_strips_unknown_fields(self):
@@ -361,7 +362,7 @@ class SanitizeFallbackModelsTest(unittest.TestCase):
             {"provider": "p2", "model": "m2", "base_url": "https://x"},
             {"provider": "p3", "model": "m3"},
         ]
-        cleaned = review_mod._sanitize_fallback_models(raw)
+        cleaned = llm_runtime_mod._sanitize_fallback_models(raw)
         self.assertEqual([item["model"] for item in cleaned], ["m1", "m2"])
         self.assertEqual(set(cleaned[0].keys()), {"provider", "api_key", "model", "base_url"})
 

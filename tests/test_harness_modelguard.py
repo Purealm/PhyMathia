@@ -22,6 +22,7 @@ if ROOT not in sys.path:
 from server import llm_common
 from harness import api as api_mod
 from harness import review as review_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness.review import HarnessError
 
 
@@ -36,7 +37,7 @@ class ResolveModelTargetGuardTest(unittest.TestCase):
         # 该 key 是 env 密钥，绝不允许发往任意 https 域名（T98 修的真漏洞）
         with unittest.mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env-secret"}):
             with self.assertRaises(HarnessError) as ctx:
-                review_mod._resolve_model({
+                llm_runtime_mod._resolve_model({
                     "provider": "openai",
                     "model": "gpt-x",
                     "base_url": "https://evil.example.com/v1",
@@ -52,12 +53,12 @@ class ResolveModelTargetGuardTest(unittest.TestCase):
             os.environ.pop("OPENCODE_API_KEY", None)
             for base_url in ("https://evil.example.com/v1", "http://127.0.0.1:9999/v1"):
                 with self.assertRaises(HarnessError):
-                    review_mod._resolve_model({
+                    llm_runtime_mod._resolve_model({
                         "provider": "opencode-go", "model": "m", "base_url": base_url,
                     })
 
     def test_explicit_key_allows_foreign_https_domain(self):
-        resolved = review_mod._resolve_model({
+        resolved = llm_runtime_mod._resolve_model({
             "provider": "openai", "model": "gpt-x",
             "base_url": "https://my-gateway.example.com/v1", "api_key": "sk-user",
         })
@@ -65,7 +66,7 @@ class ResolveModelTargetGuardTest(unittest.TestCase):
 
     def test_local_http_address_allowed_with_explicit_key(self):
         # scripts/gates/verify_phi_sessions.mjs 的 mock 上游形态：显式 apiKey + 127.0.0.1
-        resolved = review_mod._resolve_model({
+        resolved = llm_runtime_mod._resolve_model({
             "provider": "custom", "model": "mock",
             "base_url": "http://127.0.0.1:9999/v1", "api_key": "mock",
         })
@@ -73,13 +74,13 @@ class ResolveModelTargetGuardTest(unittest.TestCase):
 
     def test_foreign_http_remote_rejected(self):
         with self.assertRaises(HarnessError):
-            review_mod._resolve_model({
+            llm_runtime_mod._resolve_model({
                 "provider": "custom", "model": "m",
                 "base_url": "http://example.com/v1", "api_key": "k",
             })
 
     def test_empty_base_url_backfills_official(self):
-        resolved = review_mod._resolve_model({"provider": "deepseek", "model": "deepseek-chat"})
+        resolved = llm_runtime_mod._resolve_model({"provider": "deepseek", "model": "deepseek-chat"})
         self.assertEqual(resolved["base_url"], llm_common.PROVIDER_BASE_URLS["deepseek"])
         self.assertEqual(resolved["thinking"], "")
 
@@ -219,8 +220,8 @@ def _openai_model(thinking=""):
 
 def test_call_model_injects_thinking_params(monkeypatch):
     fake = _FakeClient([_FakeResponse(200, _ok_payload())])
-    monkeypatch.setattr(review_mod, "get_http_client", lambda: fake)
-    raw = asyncio.run(review_mod._call_model(
+    monkeypatch.setattr(llm_runtime_mod, "get_http_client", lambda: fake)
+    raw = asyncio.run(llm_runtime_mod._call_model(
         [{"role": "user", "content": "hi"}], _openai_model("high"), 100))
     assert fake.requests[0]["body"]["reasoning_effort"] == "high"  # 档位同名直发（2026-10-25 起）
     assert raw["content"] == "ok"
@@ -228,8 +229,8 @@ def test_call_model_injects_thinking_params(monkeypatch):
 
 def test_call_model_without_thinking_sends_no_param(monkeypatch):
     fake = _FakeClient([_FakeResponse(200, _ok_payload())])
-    monkeypatch.setattr(review_mod, "get_http_client", lambda: fake)
-    asyncio.run(review_mod._call_model(
+    monkeypatch.setattr(llm_runtime_mod, "get_http_client", lambda: fake)
+    asyncio.run(llm_runtime_mod._call_model(
         [{"role": "user", "content": "hi"}], _openai_model(""), 100))
     assert "reasoning_effort" not in fake.requests[0]["body"]
     assert len(fake.requests) == 1
@@ -240,8 +241,8 @@ def test_call_model_strips_thinking_on_400(monkeypatch):
         _FakeResponse(400, text="Unrecognized request argument"),
         _FakeResponse(200, _ok_payload("recovered")),
     ])
-    monkeypatch.setattr(review_mod, "get_http_client", lambda: fake)
-    raw = asyncio.run(review_mod._call_model(
+    monkeypatch.setattr(llm_runtime_mod, "get_http_client", lambda: fake)
+    raw = asyncio.run(llm_runtime_mod._call_model(
         [{"role": "user", "content": "hi"}], _openai_model("high"), 100))
     assert len(fake.requests) == 2
     assert "reasoning_effort" in fake.requests[0]["body"]
@@ -260,9 +261,9 @@ def test_call_model_stream_strips_stream_options_then_thinking(monkeypatch):
         _FakeStreamResponse(400, body_text="bad reasoning_effort"),
         _FakeStreamResponse(200, lines=sse),
     ])
-    monkeypatch.setattr(review_mod, "get_http_client", lambda: fake)
+    monkeypatch.setattr(llm_runtime_mod, "get_http_client", lambda: fake)
     deltas = []
-    raw = asyncio.run(review_mod._call_model(
+    raw = asyncio.run(llm_runtime_mod._call_model(
         [{"role": "user", "content": "hi"}], _openai_model("high"), 100,
         on_delta=deltas.append))
     assert len(fake.requests) == 3
@@ -286,7 +287,7 @@ def _run_phase(monkeypatch, phase, instruction, thinking_kwarg=None, model_think
         captured["model"] = dict(model)
         return {"content": '{"summary": "已处理", "operations": []}', "tool_calls": []}
 
-    monkeypatch.setattr(review_mod, "_call_model", fake_call)
+    monkeypatch.setattr(llm_runtime_mod, "_call_model", fake_call)
     model = {"provider": "opencode", "model": "m", "base_url": "https://x", "api_key": ""}
     if model_thinking is not None:
         model["thinking"] = model_thinking

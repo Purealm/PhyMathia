@@ -23,13 +23,14 @@ from .events import (
     read_events,
     valid_session_id,
 )
-from .review import (
+from . import llm_runtime
+from .llm_runtime import (
     HarnessError,
     MAX_TOKENS_HARD_CEILING,
-    _sanitize_fallback_models,
-    clamp_max_tokens,
-    classify_harness_error,
     harness_session_bucket,
+)
+from .review import (
+    classify_harness_error,
     resolve_focus,
     review_graph,
 )
@@ -319,7 +320,7 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
         "model": payload.get("model"),
         # 498：原来只 _safe_int 容错不钳制，1e9 会原样发上游。同 workshop 口径
         # 补 clamp（0/空串走 4000 默认、负数落 256、超大值落全局硬顶）。
-        "max_tokens": clamp_max_tokens(payload.get("max_tokens"), 4000, MAX_TOKENS_HARD_CEILING),
+        "max_tokens": llm_runtime.clamp_max_tokens(payload.get("max_tokens"), 4000, MAX_TOKENS_HARD_CEILING),
         "phase": str(payload.get("phase") or "normal"),
         "context": context,
         "level": str(payload.get("level") or ""),
@@ -343,7 +344,7 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
         # T95 上游容错：用户开关开启时前端才随 payload 带上 fallback_models
         # （≤2 个 {provider, api_key, model, base_url}）；服务端不信形状，
         # 统一经 _sanitize_fallback_models 清洗，None＝不启用备用链
-        "fallback_models": _sanitize_fallback_models(payload.get("fallback_models")),
+        "fallback_models": llm_runtime._sanitize_fallback_models(payload.get("fallback_models")),
     }
 
 
@@ -664,7 +665,7 @@ async def graph_resolve(request: Request):
                     snapshot=payload.get("snapshot"),
                     instruction=payload.get("instruction", ""),
                     model=payload.get("model"),
-                    max_tokens=clamp_max_tokens(payload.get("max_tokens"), 900, MAX_TOKENS_HARD_CEILING),
+                    max_tokens=llm_runtime.clamp_max_tokens(payload.get("max_tokens"), 900, MAX_TOKENS_HARD_CEILING),
                     context=context,
                     level=level,
                     retries=retries,

@@ -13,6 +13,7 @@
 10. 损坏 auth.json 不被吞成无钥（chat 入口冒泡 503）。
 """
 
+from harness import llm_runtime as llm_runtime_mod
 import json
 import pathlib
 import unittest
@@ -533,18 +534,18 @@ class ModelKeyCustodyTest(RouteTestBase):
                 "activeModels": {},
             },
         )
-        primary = harness_review._resolve_model(
+        primary = llm_runtime_mod._resolve_model(
             {"provider": "deepseek", "model": "deepseek-chat", "model_config_id": "m_primary", "api_key": ""},
             account="alice",
         )
         self.assertEqual(primary["api_key"], "sk-alice-primary-1111")
 
-        sanitized = harness_review._sanitize_fallback_models([
+        sanitized = llm_runtime_mod._sanitize_fallback_models([
             {"provider": "openai", "model": "gpt-4o-mini", "model_config_id": "m_fb", "api_key": ""},
         ])
         self.assertEqual(len(sanitized), 1)
         self.assertEqual(sanitized[0]["model_config_id"], "m_fb")
-        fb_resolved = harness_review._resolve_model(sanitized[0], account="alice")
+        fb_resolved = llm_runtime_mod._resolve_model(sanitized[0], account="alice")
         self.assertEqual(fb_resolved["api_key"], "sk-alice-fallback-2222")
 
     # 10. 损坏 auth.json 不被吞成无钥，chat 冒泡 503

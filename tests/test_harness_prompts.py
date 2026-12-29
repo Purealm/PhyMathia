@@ -1,4 +1,5 @@
 """Unit tests for harness prompt builders, pedagogy suffixes, focus subgraphs, and snapshots."""
+from harness import llm_runtime as llm_runtime_mod
 
 import os
 import sys
@@ -231,7 +232,7 @@ class QuizWeakSnapshotPromptTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod.review_graph(
                 self._snapshot(),
                 "梳理一下这张图",
@@ -322,7 +323,7 @@ class ContinentSharedSnapshotPromptTest(unittest.TestCase):
                 "tool_calls": [],
             }
 
-        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+        with unittest.mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call):
             asyncio.run(review_mod.review_graph(
                 self._snapshot(),
                 "梳理一下这张图",

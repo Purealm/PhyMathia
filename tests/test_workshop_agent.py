@@ -22,6 +22,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from harness import api as api_mod
+from harness import llm_runtime as llm_runtime_mod
 from harness import prompts as prompts_mod
 from harness import recipes as recipes_mod
 from harness import workshop_agent as agent_mod
@@ -163,8 +164,8 @@ class WorkshopStepCallTest(unittest.TestCase):
                 raise raise_exc
             return reply if reply is not None else {"content": "ok", "tool_calls": []}
 
-        with mock.patch.object(agent_mod, "_call_model", new=fake_call), \
-                mock.patch.object(agent_mod, "_resolve_model", new=lambda model: dict(MODEL)):
+        with mock.patch.object(llm_runtime_mod, "_call_model", new=fake_call), \
+                mock.patch.object(llm_runtime_mod, "_resolve_model", new=lambda model: dict(MODEL)):
             return asyncio.run(agent_mod.workshop_step_call(
                 messages=messages if messages is not None else [{"role": "user", "content": "调好它"}],
                 model=dict(MODEL),
