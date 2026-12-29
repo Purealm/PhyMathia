@@ -117,7 +117,12 @@ window.hideProgress = function () {};
     'toggleKnowledgePanel', 'toggleDataPanel', 'toggleModelPanel', 'toggleLevelPanel', 'toggleSidebar',
     'toggleGraphView', 'sendGraphNewSession', 'openGraphHistoryPanel', 'toggleGraphHistoryPanel',
     'showGraphHarnessPreview', 'clearGraphHarnessPreview',
+    // C-4-4 补漏：写/编排动作桩（确保包尾强覆写，不被中间文件函数声明覆盖）
+    'convertSummaryNodeKind', 'recipeFromNode', 'openRecipeWorkshopForNode',
+    'graphCopySelectedNodes', 'graphPasteClipboardNodes', 'autoArrangeGraph',
+    'graphCreateGroupFromSelection', 'graphUndo', 'graphRedo',
   ];
+  window.__UTOPIA_FORCE_NOOPS__ = noops.slice();
   noops.forEach(function (name) {
     if (typeof window[name] !== 'function') window[name] = function () {};
   });

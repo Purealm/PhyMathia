@@ -126,7 +126,7 @@ if (typeof window !== 'undefined') window.stripAccountLsPrefix = stripAccountLsP
 // 只重写「字符串 URL 且未带 account_id」的调用；Request 对象等少见形态保守
 // 放行（服务端缺 account_id 落 default，不会错账）。
 // 查阅态放行的读语义 POST（与服务端 _READONLY_SAFE_POST 一字对应，两边同改）
-const PHY_READONLY_SAFE_POST = ['/api/models/list', '/api/models/probe'];
+const PHY_READONLY_SAFE_POST = ['/api/models/list'];
 if (typeof window !== 'undefined') window.PHY_READONLY_SAFE_POST = PHY_READONLY_SAFE_POST;
 
 // 账号悬空自愈（T185 2026-10-07）：指针指向已删/不存在的账号时，服务端对它的

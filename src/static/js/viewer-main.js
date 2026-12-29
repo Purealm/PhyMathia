@@ -153,6 +153,15 @@
   };
 
   function installReadOnlyPanels() {
+    // C-4-4 包尾强制覆写：防止中间加载的模块（如 graph-consistency / graph-history-panel /
+    // graph-interact-actions）的顶层 function 声明覆盖 viewer-shims.js 前置桩
+    var forceNoops = window.__UTOPIA_FORCE_NOOPS__ || [];
+    forceNoops.forEach(function (name) {
+      if (window[name] && window[name].__utopiaForceNoop) return;
+      var noop = function () { return false; };
+      noop.__utopiaForceNoop = true;
+      window[name] = noop;
+    });
     Object.keys(READONLY_BLOCKED).forEach(function (name) {
       var orig = window[name];
       if (typeof orig !== 'function' || orig.__utopiaBlocked) return;
@@ -542,15 +551,9 @@
   // 「折叠此节点 / 展开此节点」，而菜单里的真实文案是「折叠节点 / 展开节点」
   // （graph-contextmenu.js:109，前缀匹配对不上）——所以只读页从来就没出现过这两项，
   // 而看长内容时折叠节点恰恰是最该给的。已改成真实文案。
-  var READONLY_MENU_LABELS = [
-    '复制全文', '居中此节点', '折叠节点', '展开节点',
-    '适配画布', '缩放复位 100%', '导出',
+  var READONLY_MENU_KEYS = [
+    'copy', 'focus', 'minimize', 'fit', 'zoom-reset', 'export',
   ];
-
-  function _labelOf(itemEl) {
-    var labelEl = itemEl.querySelector ? itemEl.querySelector('.graph-context-menu-label') : null;
-    return String((labelEl || itemEl).textContent || '').trim();
-  }
 
   function installReadOnlyContextMenu() {
     var origOpen = window.openGraphContextMenu;
@@ -560,8 +563,8 @@
       var menu = document.querySelector('.graph-context-menu');
       if (!menu) return;
       Array.prototype.forEach.call(menu.querySelectorAll('.graph-context-menu-item'), function (item) {
-        var label = _labelOf(item);
-        var keep = READONLY_MENU_LABELS.some(function (l) { return label === l || label.indexOf(l) === 0; });
+        var key = (item.dataset && item.dataset.menuKey) || '';
+        var keep = READONLY_MENU_KEYS.indexOf(key) !== -1;
         if (!keep) item.remove();
       });
       // 整张菜单都被剪掉（联系线/多选菜单）→ 直接收起，别留一个空壳

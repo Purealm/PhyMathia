@@ -36,8 +36,8 @@ export async function run() {
 check('viewer: 只读菜单白名单的每一条都还能在主应用菜单里找到', () => {
   const vm = fs.readFileSync('src/static/js/viewer-main.js', 'utf8');
   const cm = fs.readFileSync('src/static/js/graph-contextmenu.js', 'utf8');
-  const m = vm.match(/var READONLY_MENU_LABELS = \[([\s\S]*?)\];/);
-  if (!m) throw new Error('viewer-main.js 里找不到 READONLY_MENU_LABELS');
+  const m = vm.match(/var READONLY_MENU_KEYS = new Set\(\[([\s\S]*?)\]\);/);
+  if (!m) throw new Error('viewer-main.js 里找不到 READONLY_MENU_KEYS');
   const labels = (m[1].match(/'([^']+)'/g) || []).map(x => x.slice(1, -1));
   if (!labels.length) throw new Error('白名单解析出 0 条，断言本身坏了');
   // 判据是「该文案有没有作为引号字面量出现在菜单文件里」，不去解析 `label:` 那一行——

@@ -276,7 +276,7 @@ document.addEventListener("selectionchange",function(){clearTimeout(selTimer);
 selTimer=setTimeout(function(){if(state&&state.expanded)return;
 if(CFG&&CFG.enabled===false){hideBar();return;}
 var pk=pickSelection();if(!pk){hideBar();return;}ensureStyle();requestCfg(pk);},180);});
-window.addEventListener("message",function(ev){var d=ev&&ev.data;if(!d||typeof d!=="object")return;
+window.addEventListener("message",function(ev){if(ev.source!==window.parent)return;var d=ev&&ev.data;if(!d||typeof d!=="object")return;
 if(d.type===TC){if(typeof d.seq==="number"){if(d.seq!==pendingSeq)return;applyCfg(d.cfg);
 var pk=pendingPicked;pendingPicked=null;if(enabledCfg()&&pk){var cur=pickSelection();if(cur&&cur.text===pk.text)showBar(cur);else hideBar();}else hideBar();return;}
 applyCfg(d.cfg);if(!enabledCfg()){hideBar();pendingPicked=null;return;}

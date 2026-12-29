@@ -231,3 +231,64 @@ class ModelKeysAuthfileTest(RouteTestBase):
         (d / "models.json").write_text(json.dumps(BLOB, ensure_ascii=False), encoding="utf-8")
         self.assertTrue(mr.migrate_split_model_keys(account="default"))
         self.assertFalse(mr.migrate_split_model_keys(account="default"))  # 第二次零改动
+
+
+class ModelAuthPermissionsTest(unittest.TestCase):
+    """D-L6-10：Windows 固定盘 icacls / 可移动盘告警 / 不支持 ACL 告警 / POSIX chmod 分支。"""
+
+    def test_windows_fixed_drive_runs_icacls(self):
+        from unittest import mock
+        from server import model_auth as ma
+
+        fake_proc = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(ma.os, "name", "nt"), \
+             mock.patch.dict(ma.os.environ, {"USERNAME": "alice", "USERDOMAIN": "PC"}, clear=False), \
+             mock.patch.object(ma, "_windows_drive_type", return_value=3), \
+             mock.patch.object(ma.subprocess, "run", return_value=fake_proc) as mock_run:
+            res = ma.tighten_authfile_permissions("C:\\data\\auth.json")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "icacls")
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[0], "icacls")
+        self.assertIn("/inheritance:r", cmd)
+        self.assertIn("PC\\alice:(R,W)", cmd)
+
+    def test_windows_removable_drive_warns_without_raising(self):
+        from unittest import mock
+        from server import model_auth as ma
+
+        with mock.patch.object(ma.os, "name", "nt"), \
+             mock.patch.object(ma, "_windows_drive_type", return_value=2), \
+             mock.patch.object(ma.subprocess, "run") as mock_run, \
+             self.assertLogs("server.model_auth", level="WARNING"):
+            res = ma.tighten_authfile_permissions("E:\\data\\auth.json")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["action"], "warn_only")
+        self.assertEqual(res["reason"], "non_fixed_drive")
+        mock_run.assert_not_called()
+
+    def test_windows_icacls_failure_warns_without_blocking(self):
+        from unittest import mock
+        from server import model_auth as ma
+
+        fail_proc = mock.Mock(returncode=1332, stdout="", stderr="ACL not supported")
+        with mock.patch.object(ma.os, "name", "nt"), \
+             mock.patch.dict(ma.os.environ, {"USERNAME": "alice", "USERDOMAIN": ""}, clear=False), \
+             mock.patch.object(ma, "_windows_drive_type", return_value=3), \
+             mock.patch.object(ma.subprocess, "run", return_value=fail_proc), \
+             self.assertLogs("server.model_auth", level="WARNING"):
+            res = ma.tighten_authfile_permissions("D:\\data\\auth.json")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["action"], "warn_only")
+        self.assertEqual(res["reason"], "icacls_failed")
+
+    def test_posix_chmod_0600(self):
+        from unittest import mock
+        from server import model_auth as ma
+
+        with mock.patch.object(ma.os, "name", "posix"), \
+             mock.patch.object(ma.os, "chmod") as mock_chmod:
+            res = ma.tighten_authfile_permissions("/tmp/auth.json")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["action"], "chmod")
+        mock_chmod.assert_called_once_with("/tmp/auth.json", 0o600)

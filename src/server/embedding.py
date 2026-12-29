@@ -25,6 +25,7 @@
 会把它顶过性能红线）。
 """
 
+import asyncio
 import hashlib
 import json
 import math
@@ -34,7 +35,8 @@ import time
 from pathlib import Path
 
 __all__ = [
-    "embed_texts", "family_centroid_vectors", "gather_vectors",
+    "embed_texts", "family_centroid_vectors",
+    "gather_vectors",
     "model_status", "model_target_dir",
     "EMBED_MODEL_TAG", "EMBED_MAX_TOKENS",
 ]

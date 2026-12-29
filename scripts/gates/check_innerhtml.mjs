@@ -13,13 +13,16 @@
  * 用法：
  *   node scripts/gates/check_innerhtml.mjs              打印分级报告（退出码 0）
  *   node scripts/gates/check_innerhtml.mjs --json       输出 JSON（供工单/triage 使用）
- *   node scripts/gates/check_innerhtml.mjs --max 120    棘轮模式：超限时退出码 1
+ *   node scripts/gates/check_innerhtml.mjs --max 31     棘轮模式：超限时退出码 1
  *   node scripts/gates/check_innerhtml.mjs --max-high 0 高风险入口独立上限（超限时退出码 1）
  *   node scripts/gates/check_innerhtml.mjs --max-var 119 纯变量赋值独立上限（防中间变量洗白计数）
+ *   node scripts/gates/check_innerhtml.mjs --max-insert 13 insertAdjacentHTML 非字面量未转义调用独立上限
+ *   node scripts/gates/check_innerhtml.mjs --max-outer 0   outerHTML 赋值独立上限
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const JS_DIR = path.join(ROOT, 'src', 'static', 'js');
@@ -129,16 +132,72 @@ function lineNumberOf(src, idx) {
   return line;
 }
 
+function _astHasTemplateExpr(node) {
+  let found = false;
+  function walk(n) {
+    if (found) return;
+    if (ts.isTemplateExpression(n)) { found = true; return; }
+    ts.forEachChild(n, walk);
+  }
+  walk(node);
+  return found;
+}
+
+function _astHasStringConcat(node) {
+  let found = false;
+  function isStr(n) {
+    return ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateExpression(n);
+  }
+  function walk(n) {
+    if (found) return;
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      if (isStr(n.left) || isStr(n.right)) { found = true; return; }
+    }
+    ts.forEachChild(n, walk);
+  }
+  walk(node);
+  return found;
+}
+
+function _astIsStaticStringExpr(node) {
+  if (!node) return false;
+  while (ts.isParenthesizedExpression(node)) node = node.expression;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return true;
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return _astIsStaticStringExpr(node.left) && _astIsStaticStringExpr(node.right);
+  }
+  return false;
+}
+
 function classifyRhs(rhs) {
   const trimmed = rhs.trim().replace(/;$/, '').trim();
-  // 纯静态字面量：'' / "..." / '...' / 无 ${} 的 `...`
+  if (!trimmed) return null;
+
+  // 语法级解析 RHS（避免正则误判转义引号、注释或嵌套表达式）
+  const sf = ts.createSourceFile('__rhs.js', `(${trimmed})`, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let expr = null;
+  if (sf.statements.length === 1 && ts.isExpressionStatement(sf.statements[0])) {
+    expr = sf.statements[0].expression;
+    while (expr && ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  }
+
+  if (expr) {
+    if (_astIsStaticStringExpr(expr)) return null;
+    if (SANITIZE_RE.test(trimmed)) return null;
+    const hasTemplateInterp = _astHasTemplateExpr(expr);
+    const hasStringConcat = _astHasStringConcat(expr);
+    if (hasTemplateInterp && hasStringConcat) return 'template+concat';
+    if (hasTemplateInterp) return 'template';
+    if (hasStringConcat) return 'concat';
+    return 'var';
+  }
+
+  // 回退：非完整单表达式片段（如多行截断）仍保持原有分类口径
   if (/^(['"])(?:\\.|(?!\1)[^\\])*\1$/.test(trimmed)) return null;
   if (/^`(?:\\.|[^`\\])*`$/.test(trimmed) && !trimmed.includes('${')) return null;
 
   const hasTemplateInterp = /`[\s\S]*?\$\{/.test(trimmed);
-  // 字符串字面量与非常量表达式的 + 拼接
   const hasStringConcat = /(['"`])[\s\S]*?\1\s*\+|\+\s*(['"`])/.test(trimmed);
-  // 纯变量赋值（如 el.innerHTML = html）
   const isBareVar = !hasTemplateInterp && !hasStringConcat;
 
   if (SANITIZE_RE.test(trimmed)) return null;
@@ -152,6 +211,8 @@ function classifyRhs(rhs) {
 
 const files = fs.readdirSync(JS_DIR).filter((f) => f.endsWith('.js')).sort();
 const findings = [];
+const insertAdjacentFindings = [];
+const outerHtmlFindings = [];
 let totalAssignments = 0;
 let sanitizedCount = 0;
 
@@ -182,6 +243,40 @@ for (const file of files) {
       snippet: rhs.replace(/\s+/g, ' ').trim().slice(0, 120),
     });
   }
+
+  // AST 扫描：insertAdjacentHTML 非字面量未转义调用 & outerHTML 赋值
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  function visitSink(node) {
+    if (ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+         node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) &&
+        ts.isPropertyAccessExpression(node.left) &&
+        node.left.name.text === 'outerHTML') {
+      outerHtmlFindings.push({
+        file,
+        line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        tier: HIGH_RISK_FILES.has(file) ? 'high' : 'medium',
+        snippet: node.right.getText(sf).replace(/\s+/g, ' ').slice(0, 120),
+      });
+    }
+    if (ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'insertAdjacentHTML') {
+      const arg = node.arguments[1];
+      const txt = arg ? arg.getText(sf) : '';
+      const isStatic = arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg));
+      if (!isStatic && !SANITIZE_RE.test(txt)) {
+        insertAdjacentFindings.push({
+          file,
+          line: sf.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+          tier: HIGH_RISK_FILES.has(file) ? 'high' : 'medium',
+          snippet: txt.replace(/\s+/g, ' ').slice(0, 120),
+        });
+      }
+    }
+    ts.forEachChild(node, visitSink);
+  }
+  visitSink(sf);
 }
 
 const dynamicFindings = findings.filter((f) => f.kind !== 'var');
@@ -197,7 +292,11 @@ if (process.argv.includes('--json')) {
     highRiskDynamic: highDynamic.length,
     mediumRiskDynamic: medDynamic.length,
     bareVarAssignments: bareVarFindings.length,
+    insertAdjacentUnescaped: insertAdjacentFindings.length,
+    outerHtmlAssignments: outerHtmlFindings.length,
     findings: dynamicFindings,
+    insertAdjacentFindings,
+    outerHtmlFindings,
   }, null, 2));
 } else {
   const byFile = new Map();
@@ -215,6 +314,8 @@ if (process.argv.includes('--json')) {
   console.log(`    ├─ 高风险入口文件     ${highDynamic.length}`);
   console.log(`    └─ 一般 UI 文件       ${medDynamic.length}`);
   console.log(`  纯变量/函数返回值赋值   ${bareVarFindings.length}（需人工追溯上游变量）`);
+  console.log(`  insertAdjacentHTML 动态未转义 ${insertAdjacentFindings.length}`);
+  console.log(`  outerHTML 赋值点       ${outerHtmlFindings.length}`);
   console.log('\n按文件分布（动态拼接 Top 15）：');
   for (const [f, n] of topFiles) {
     const tag = HIGH_RISK_FILES.has(f) ? '[HIGH]' : '[MED] ';
@@ -247,5 +348,7 @@ function checkLimit(flag, actual, label) {
 checkLimit('--max', dynamicFindings.length, '动态 innerHTML 拼接');
 checkLimit('--max-high', highDynamic.length, '高风险入口动态 innerHTML 拼接');
 checkLimit('--max-var', bareVarFindings.length, '纯变量 innerHTML 赋值');
+checkLimit('--max-insert', insertAdjacentFindings.length, 'insertAdjacentHTML 动态未转义调用');
+checkLimit('--max-outer', outerHtmlFindings.length, 'outerHTML 赋值');
 
 if (failed) process.exit(1);

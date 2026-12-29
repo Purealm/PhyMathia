@@ -1117,7 +1117,8 @@ async def api_models_list(request: Request):
     provider = payload.get("provider", "")
     model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
     try:
-        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+        api_key, base_url, env_key_used, _used_saved_key = await asyncio.to_thread(
+            model_auth.resolve_request_api_key,
             account,
             provider=provider,
             req_api_key=payload.get("api_key", ""),
@@ -1193,7 +1194,8 @@ async def api_models_probe(request: Request):
         raise HTTPException(status_code=400, detail="缺少 model")
     model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
     try:
-        api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
+        api_key, base_url, env_key_used, _used_saved_key = await asyncio.to_thread(
+            model_auth.resolve_request_api_key,
             account,
             provider=provider,
             req_api_key=payload.get("api_key", ""),
@@ -1284,6 +1286,8 @@ def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None
     raw = json.dumps({"modelKeys": model_keys, "groupKeys": group_keys}, ensure_ascii=False, indent=2).encode("utf-8")
     # 密钥落盘是用户明确动作且丢失难找回：0600 权限保留，同时开 fsync（backlog 601）
     json_io.atomic_write_bytes(path, raw, fsync=True, mode=0o600)
+    # Windows 固定盘尽力 icacls 收紧 ACL；可移动盘/不支持 ACL 只告警不阻断
+    model_auth.tighten_authfile_permissions(path)
 
 
 def _split_model_keys(clean_models: list) -> dict:

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException, Request
@@ -25,7 +26,7 @@ router = APIRouter()
 async def api_skills_list(request: Request):
     """列出当前账号可用的全部 skill（内置只读 + 自建可改）。"""
     account = _account_id(request, {})
-    return skill_registry.list_for_ui(account)
+    return await asyncio.to_thread(skill_registry.list_for_ui, account)
 
 
 @router.get("/api/skills/capabilities")
@@ -36,7 +37,7 @@ async def api_skills_capabilities(request: Request):
     设置页都读这一个口，别各抄一份枚举。
     """
     account = _account_id(request, {})
-    return skill_registry.capabilities(account)
+    return await asyncio.to_thread(skill_registry.capabilities, account)
 
 
 @router.post("/api/skills/save")
@@ -51,7 +52,7 @@ async def api_skills_save(request: Request):
     if _readonly_request(request):
         raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
     try:
-        saved = skill_registry.save_skill(account, payload)
+        saved = await asyncio.to_thread(skill_registry.save_skill, account, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # 磁盘异常等，别让 500 页面吓到用户
@@ -82,7 +83,7 @@ async def api_skills_delete(request: Request):
     if not skill_id:
         raise HTTPException(status_code=400, detail="缺少 id")
     try:
-        removed = skill_registry.delete_skill(account, skill_id)
+        removed = await asyncio.to_thread(skill_registry.delete_skill, account, skill_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": bool(removed), "id": skill_id}
@@ -98,7 +99,7 @@ async def api_skills_candidates(request: Request):
     account = _account_id(request, {})
     raw = str(request.query_params.get("modules") or "").strip()
     modules = [m for m in raw.replace("，", ",").split(",") if m.strip()] if raw else []
-    items = skill_registry.by_scope(modules, account)
+    items = await asyncio.to_thread(skill_registry.by_scope, modules, account)
     return {
         "modules": modules or list(skill_registry.MODULE_LABELS),
         "skills": [{"id": i["id"], "name": i["name"], "scope": i["scope"]} for i in items],
@@ -121,7 +122,7 @@ async def api_skills_preview(request: Request):
         raw_modules = raw_modules.replace("，", ",").split(",")
     if not isinstance(raw_modules, list):
         raw_modules = []
-    return skill_registry.preview(question, raw_modules, account)
+    return await asyncio.to_thread(skill_registry.preview, question, raw_modules, account)
 
 
 # ====== 管理面（2026-11-16 第 5 版）：开关 / 导入 ======
@@ -140,7 +141,7 @@ async def api_skills_toggle(request: Request):
     skill_id = str(payload.get("id") or "").strip()
     on = bool(payload.get("enabled"))
     try:
-        state = skill_registry.set_skill_enabled(account, skill_id, on)
+        state = await asyncio.to_thread(skill_registry.set_skill_enabled, account, skill_id, on)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -162,7 +163,7 @@ async def api_skills_router(request: Request):
         raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
     on = bool(payload.get("enabled"))
     try:
-        skill_registry.set_router(account, on)
+        await asyncio.to_thread(skill_registry.set_router, account, on)
     except Exception as exc:
         logger.warning(f"Skill router toggle failed: {exc}")
         raise HTTPException(status_code=500, detail="保存总开关失败，请稍后重试") from exc
@@ -188,7 +189,7 @@ async def api_skills_scope(request: Request):
         raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
     skill_id = str(payload.get("id") or "").strip()
     try:
-        scope = skill_registry.set_skill_scope(account, skill_id, payload.get("scope"))
+        scope = await asyncio.to_thread(skill_registry.set_skill_scope, account, skill_id, payload.get("scope"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -215,8 +216,8 @@ async def api_skills_import(request: Request):
             texts = payload.get("texts")
             if texts is None and payload.get("text") is not None:
                 texts = [payload.get("text")]
-            return skill_registry.parse_imports(texts, account)
-        return skill_registry.import_skills(account, payload.get("skills"))
+            return await asyncio.to_thread(skill_registry.parse_imports, texts, account)
+        return await asyncio.to_thread(skill_registry.import_skills, account, payload.get("skills"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

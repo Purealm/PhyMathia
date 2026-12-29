@@ -1559,3 +1559,13 @@ class VizSpecPromptRouteTest(RouteTestBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_security_headers_present():
+    """L6-11: 根页面必须带 X-Frame-Options: DENY 与 CSP frame-ancestors 'none'。"""
+    from fastapi.testclient import TestClient
+    import main as main_mod
+    client = TestClient(main_mod.app)
+    resp = client.get("/health")
+    assert resp.headers.get("x-frame-options") == "DENY"
+    assert "frame-ancestors 'none'" in (resp.headers.get("content-security-policy") or "")

@@ -180,8 +180,9 @@ curl http://localhost:5050/health        # 返回 {"status":"ok",...} 即服务�
 
 ```bash
 pip install ".[dev]"                     # 开发/测试依赖（pytest、ruff，首次跑测试前装一次）
-python3 -m pytest tests/ -q              # 后端单测
-node scripts/gates/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装依赖）
+node scripts/ops/py.mjs -m pytest tests/ -q   # 后端单测（自动选用项目 venv）
+node scripts/gates/frontend_smoke.mjs         # 前端冒烟（需先 npm ci && npm run build:js）
+npm run verify                                # 全量本地门禁（含 check:innerhtml 与重名守卫）
 ```
 
 ---
@@ -203,7 +204,7 @@ node scripts/gates/frontend_smoke.mjs          # 前端冒烟（需先 npm insta
 
 - **后端**：Python + FastAPI + Uvicorn，回答流式输出，本地 JSON 存储，零数据库依赖
 - **前端**：原生 JavaScript，esbuild 打包为单文件 `app.js`；可视化画布为 Canvas 渲染，交互页跑在沙箱 iframe 里
-- **上下文按图构建**：当前分支只继承所在路径——上游给摘要、当前给全文、兄弟分支不串线；长会话后台异步摘要滚动记忆
+- **上下文按图构建**：当前分支只继承所在路径——上游给摘要、当前给全文、兄弟分支不串线
 - **AI 接入**：可在应用内的模型设置中配置自己的模型槽位；可选本地向量模型做语义检索（模型需自备，未配置时自动降级为字面匹配，见[配置模型](#配置模型)）
 
 ### 第三方组件与许可
@@ -212,8 +213,8 @@ node scripts/gates/frontend_smoke.mjs          # 前端冒烟（需先 npm insta
 
 ## 开发者须知
 
-- **改后端代码**（`src/main.py`、`src/server/`、`harness/`）后需重启服务生效；服务默认不带热重载。（提示词是代码内常量，见 `src/server/prompts.py` 与 `harness/prompts.py`——两份互不相干，别改混。）
-- **改前端源码**（`src/static/js/*.js`、CSS、`/phi/phi-pet.*`）后必须执行 `npm install && npm run build:js` 重新打包再刷新页面；只改查看器相关（`viewer-*.js`）另跑 `npm run build:viewer`。
+- **改后端代码或提示词**（`src/main.py`、`src/server/`、`harness/`）后需重启服务生效（`node scripts/ops/py.mjs src/main.py -p 5050`，默认不带热重载；提示词位于 `src/server/prompts.py` 与 `harness/prompts.py`，两份职责不同，勿改混）。
+- **改前端源码**（`src/static/js/*.js`、CSS、`/phi/phi-pet.*`）后必须执行 `npm run build:js` 重新打包再刷新页面；碰到查看器子集（`scripts/build/build_viewer.mjs` 的 `entries`，如 `config.js`、`graph*.js`、`render*.js`、`viz-*.js`、`viewer-*.js` 等）还须跑 `npm run build:viewer`。
 
 ---
 

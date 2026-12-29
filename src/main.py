@@ -401,7 +401,7 @@ async def _host_allowlist_gate(request: Request, call_next):
 _READONLY_MUTATING = {"POST", "PUT", "DELETE", "PATCH"}
 # 读语义 POST 白名单：上游代理查询，无本地存储写动作，查阅态放行
 # （与 config.js PHY_READONLY_SAFE_POST 一字对应，两边同改）
-_READONLY_SAFE_POST = {"/api/models/list", "/api/models/probe"}
+_READONLY_SAFE_POST = {"/api/models/list"}
 
 
 @app.middleware("http")
@@ -411,6 +411,17 @@ async def _readonly_browse_gate(request: Request, call_next):
         if path.startswith("/api/") and path not in _READONLY_SAFE_POST:
             return JSONResponse({"detail": "查阅模式：只读，不能修改数据"}, status_code=403)
     return await call_next(request)
+
+
+@app.middleware("http")
+async def _security_headers_gate(request: Request, call_next):
+    """S0 防点击劫持响应头：禁止被外部页面 iframe 嵌入。
+    仅设 frame-ancestors 'none' 与 X-Frame-Options: DENY，不上 script-src 'self'
+    以免破坏现存内联事件处理器与 srcdoc iframe 可视化渲染。"""
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    return response
 
 
 # ====== 数据损坏 / 读盘失败防线（2026-12-27）======

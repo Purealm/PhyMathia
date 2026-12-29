@@ -313,9 +313,9 @@ check('utopia: .pmu 快照格式（解析校验/摘要/文件名 + 导出接线 
   // 只读化：右下角工具栏整个隐藏 + 右键菜单白名单剪枝（不提供新建/删除/端口增删/收藏知识点）
   const vmSrc = fs.readFileSync('src/static/js/viewer-main.js', 'utf8');
   if (!vmSrc.includes('.graph-canvas-toolbar')) throw new Error('查看器未隐藏画布工具栏');
-  if (!vmSrc.includes('READONLY_MENU_LABELS')) throw new Error('查看器缺右键菜单白名单');
+  if (!vmSrc.includes('READONLY_MENU_KEYS')) throw new Error('查看器缺右键菜单白名单');
   for (const banned of ['新建节点', '删除节点', '添加输出端口', '收藏为知识点']) {
-    if (new RegExp("READONLY_MENU_LABELS[\\s\\S]{0,400}" + banned).test(vmSrc)) {
+    if (new RegExp("READONLY_MENU_KEYS[\\s\\S]{0,400}" + banned).test(vmSrc)) {
       throw new Error('只读白名单里混入了写操作：' + banned);
     }
   }

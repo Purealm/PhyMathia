@@ -14,11 +14,17 @@
    ④ .env 环境变量兜底（委托 llm_common.resolve_api_key）
 """
 
+import logging
+import os
 import re
+import subprocess
+from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 from urllib.parse import urlparse
 
 from . import accounts, json_io, llm_common
+
+logger = logging.getLogger(__name__)
 
 MASK_SENTINEL_RE = re.compile(r"\*{4,}")
 MASK_ERROR_DETAIL = "密钥字段不能传掩码占位，请传完整新密钥或留空"
@@ -105,6 +111,65 @@ def models_config_path(account: str):
 
 def models_auth_path(account: str):
     return accounts.resolve_paths(account).root / "auth.json"
+
+
+_DRIVE_FIXED = 3  # Windows kernel32 GetDriveTypeW: DRIVE_FIXED
+
+
+def _windows_drive_type(path: Any) -> int:
+    """查询 Windows 驱动器类型（DRIVE_FIXED=3, DRIVE_REMOVABLE=2）；失败返回 0（未知）。"""
+    path_str = str(path)
+    drive = os.path.splitdrive(path_str)[0]
+    root = (drive + "\\") if drive else path_str
+    try:
+        import ctypes
+        return int(ctypes.windll.kernel32.GetDriveTypeW(root))  # type: ignore[attr-defined]
+    except Exception:
+        return 0
+
+
+def tighten_authfile_permissions(path: Any) -> Dict[str, Any]:
+    """D-L6-10 尽力收紧 auth.json 文件权限（绝不阻断启动或保存）。
+
+    - Windows 固定盘：调用 icacls 禁用继承并仅授予当前用户读写；
+      可移动盘/网络盘或不支持 ACL 的文件系统（FAT32/exFAT 等）仅告警不抛错。
+    - 非 Windows：调用 os.chmod(path, 0o600)，失败仅告警不抛错。
+    """
+    target = str(path)
+    if os.name == "nt":
+        drive_type = _windows_drive_type(target)
+        if drive_type != _DRIVE_FIXED:
+            logger.warning(
+                "auth.json 位于非固定盘（drive_type=%s），跳过 icacls 权限收紧：%s",
+                drive_type, target,
+            )
+            return {"platform": "windows", "action": "warn_only", "reason": "non_fixed_drive", "ok": False}
+        user = os.environ.get("USERNAME") or ""
+        if not user:
+            logger.warning("无法确定当前 Windows 用户名，跳过 icacls 权限收紧：%s", target)
+            return {"platform": "windows", "action": "warn_only", "reason": "missing_user", "ok": False}
+        domain = os.environ.get("USERDOMAIN") or ""
+        principal = f"{domain}\\{user}" if domain else user
+        cmd = ["icacls", target, "/inheritance:r", "/grant:r", f"{principal}:(R,W)"]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("icacls 执行失败（可能文件系统不支持 ACL），已忽略：%s (%s)", target, exc)
+            return {"platform": "windows", "action": "warn_only", "reason": "icacls_error", "ok": False}
+        if proc.returncode != 0:
+            logger.warning(
+                "icacls 返回非零退出码 %s（可能文件系统不支持 ACL），已忽略：%s %s",
+                proc.returncode, target, (proc.stderr or proc.stdout or "").strip(),
+            )
+            return {"platform": "windows", "action": "warn_only", "reason": "icacls_failed", "ok": False}
+        return {"platform": "windows", "action": "icacls", "ok": True}
+
+    try:
+        os.chmod(target, 0o600)
+        return {"platform": "posix", "action": "chmod", "ok": True}
+    except OSError as exc:
+        logger.warning("chmod 0600 失败，已忽略：%s (%s)", target, exc)
+        return {"platform": "posix", "action": "warn_only", "reason": "chmod_error", "ok": False}
 
 
 def read_models_auth(account: str) -> Dict[str, Dict[str, str]]:

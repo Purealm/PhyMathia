@@ -1017,8 +1017,10 @@ async function _vizPhiOnExternalWriteBack(ev) {
   if (typeof window !== 'undefined' &&
       (typeof (/** @type {any} */ (window)).vizPhiWriteBack === 'function' || typeof (/** @type {any} */ (window)).vizPhiWriteBackSpec === 'function')) return;
   try {
-    // 严格同源校验：拒绝沙箱 iframe（origin === 'null'）与跨源窗口的写回请求
+    // 严格同源 + 已知预览窗口校验：拒绝沙箱 iframe（origin === 'null'）与非本页打开的预览窗
     if (!ev.origin || ev.origin === 'null' || ev.origin !== location.origin) return;
+    if (!ev.source || ev.source === window) return;
+    if (typeof _vizPreviewWin === 'undefined' || !_vizPreviewWin || _vizPreviewWin.closed || ev.source !== _vizPreviewWin) return;
   } catch (e) { return; }
   let res = null;
   if (isSpec) {

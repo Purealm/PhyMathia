@@ -607,7 +607,7 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'if(extra&&extra.tex!=null)msg.tex=String(extra.tex);'
     + 'if(extra&&extra.display!=null)msg.display=extra.display===true;'
     + 'var notified=false;var TMO=action==="edit"?10000:2500;'
-    + 'var onAck=function(ev){var d=ev.data;'
+    + 'var onAck=function(ev){if(ev.source!==window.parent)return;var d=ev.data;'
     + 'if(!d||d.__phymathia!==1||d.kind!=="node-fs-ack")return;'
     + 'if(d.nextToken)TOKEN=d.nextToken;'
     // 别人的 ack（并发动作各有一枚）：只追平 token、不认领——否则第一枚 ack 会把

@@ -252,6 +252,35 @@ export const check = (name, fn) => {
   }
 };
 
+// 安全临时打桩助手（try/finally 必还原）：若 target === sandbox.window，还原走
+// restoreWindowStub 避免把 loose 代理写回雷区桩位。
+export function withStubs(target, overrides, fn) {
+  const prev = {};
+  const keys = Object.keys(overrides || {});
+  for (const k of keys) {
+    prev[k] = target[k];
+    target[k] = overrides[k];
+  }
+  const restore = () => {
+    for (const k of keys) {
+      if (target === sandbox.window) restoreWindowStub(k, prev[k]);
+      else target[k] = prev[k];
+    }
+  };
+  let result;
+  try {
+    result = fn();
+  } catch (err) {
+    restore();
+    throw err;
+  }
+  if (result && typeof result.then === 'function') {
+    return result.finally(restore);
+  }
+  restore();
+  return result;
+}
+
 // ===== M2 检测夹具（T66 自 quiz 段抽出：quiz.mjs 与 serial-quiz-retest.mjs 共用）=====
 export const M2_TOPIC_KEY = 'topic-HM';
 export const M2_SESSION = 'sess_test';
@@ -286,7 +315,8 @@ export function m2WrongQuestion() {
 // 收口线：等全部在途（异步）check 落地。原单文件的 6 处
 // await Promise.all(pendingChecks) 一律替换为本函数，语义不变。
 export async function drain() {
-  await Promise.all(pendingChecks).catch(() => {});
+  const batch = pendingChecks.splice(0, pendingChecks.length);
+  if (batch.length) await Promise.all(batch).catch(() => {});
 }
 
 // 失败计数器入口：部分分域文件有自己的 qcheck 助手，失败分支原样 failed++——
@@ -299,6 +329,10 @@ export function addFailed() {
 export { fs, vm, readContinentSrc };
 
 export function finish() {
+  if (pendingChecks.length > 0) {
+    console.error(`[smoke] finish() 时仍有 ${pendingChecks.length} 条未 await drain() 的异步检查（可能被静默漏跑）`);
+    failed++;
+  }
   console.log(failed ? '\n冒烟失败' : '\n前端冒烟全部通过');
   process.exit(failed ? 1 : 0);
 }

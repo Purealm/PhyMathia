@@ -231,7 +231,7 @@ const _VIZ_THEME_BRIDGE = '<script>(function(){'
   + 'try{var p=window["parent"];if(p&&p.document&&p.document.documentElement){'
   + 'var pt=p.document.documentElement.getAttribute("data-theme");'
   + 'if(pt==="light"||pt==="dark")applyT(pt);}}catch(e){}'
-  + 'window.addEventListener("message",function(e){var d=e.data;'
+  + 'window.addEventListener("message",function(e){if(e.source!==window["parent"])return;var d=e.data;'
   + 'if(d&&d.type==="phymathia-theme"){if(d.theme==="light"||d.theme==="dark")applyT(d.theme);'
   + 'if(d.skin)applyS(d.skin);}});'
   + 'var has=false;'
@@ -321,6 +321,13 @@ const _VIZ_MATH_BRIDGE = '<script>(function(){'
 window.addEventListener('message', function (ev) {
   const d = (ev && ev.data) || {};
   if (d.__pmVizAssetsRequest !== true) return;
+  if (!ev || !ev.source || ev.source === window || typeof ev.source.postMessage !== 'function') return;
+  const frames = document.querySelectorAll('.viz-iframe, #vizFullscreenIframe, #vizFrame');
+  let known = false;
+  for (let i = 0; i < frames.length; i++) {
+    if (/** @type {HTMLIFrameElement} */ (frames[i]).contentWindow === ev.source) { known = true; break; }
+  }
+  if (!known) return;
   const assets = /** @type {any} */ (window).__PM_VIZ_ASSETS__ || null;
   try {
     /** @type {any} */ (ev.source).postMessage({
@@ -913,6 +920,7 @@ function ready(){
 }
 if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",ready);}else{ready();}
 window.addEventListener("message",function(ev){
+  if(ev.source!==window.parent)return;
   var d=ev&&ev.data;
   if(!d||d.type!==CMD)return;
   var op=d.op;
@@ -1262,7 +1270,8 @@ window.addEventListener('message', function (e) {
   // 预览页转发的动作（预览页同源，但 opener 可能是主应用或查看器）：
   // 2026-12-16 起追问留在预览页问本处常驻可视化 Φ，只有「查找」还转发回主页面。
   if (d.type === 'phymathia-viz-preview-action') {
-    try { if (e.origin && e.origin !== location.origin) return; } catch (err) {}
+    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
+    if (!e.source || e.source === window || !_vizPreviewWin || _vizPreviewWin.closed || e.source !== _vizPreviewWin) return;
     const cfg = _vizSelectionHostConfig('preview');
     if (!cfg.enabled) return;
     if (d.action === 'search') _vizSelRunSearch(d.text, cfg);

@@ -946,6 +946,7 @@ function openGraphContextMenu(event) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'graph-context-menu-item' + (item.danger ? ' danger' : '');
+    btn.dataset.menuKey = String(item.key || '');
     const icon = _graphCtxIconSvg(item.key);
     if (icon) {
       const iconEl = document.createElement('span');
