@@ -1362,7 +1362,8 @@ def _try_deterministic_undo(
                 _InverseOperations(prev_ops),
                 current,
             )
-            inverse_ops = _InverseOperations(_filter_inverse_by_targets(inverse_ops, focus_node_ids, current))
+            if scope == "targeted" and focus_node_ids:
+                inverse_ops = _InverseOperations(_filter_inverse_by_targets(inverse_ops, focus_node_ids, current))
             if inverse_ops:
                 emit({"type": "status", "stage": "undo", "message": "检测到撤销意图，正在直接回滚（无需模型）"})
                 undo_result = build_next_snapshot(current, inverse_ops)
@@ -1398,7 +1399,7 @@ def _try_deterministic_undo(
                     undo_result["model_calls"] = call_counter["n"]
                     return undo_result
                 undo_result["summary"] = "已撤销上一步修改" + (
-                    "（仅撤销指定节点相关改动）" if focus_node_ids else ""
+                    "（仅撤销指定节点相关改动）" if scope == "targeted" and focus_node_ids else ""
                 ) + (
                     # scope=full 但调用方没带完整操作历史（前端主路径只带上一步）：
                     # 如实说明只回滚了最后一步，别让「全部撤销」静默缩水

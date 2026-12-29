@@ -960,6 +960,7 @@ check('配方字段差异（T242 补齐）：同数换名/换序、max、label_f
 check('撤销上一条（T247）：配方批只给指引不发模型、previous_ops 原样、普通批仍走原撤销路', () => {
   const prevApplied = _harnessStateGet('harnessLastAppliedOps');
   const prevHistory = _harnessStateGet('harnessHistory');
+  const prevUndoStack = vm.runInContext('Array.isArray(graphUndoStack) ? graphUndoStack.slice() : []', sandbox);
   const prevStatus = sandbox._setHarnessStatus;
   const prevSend = sandbox.runGraphHarnessWithText;
   const statuses = [];
@@ -967,6 +968,7 @@ check('撤销上一条（T247）：配方批只给指引不发模型、previous_
   sandbox._setHarnessStatus = (text) => { statuses.push(String(text)); };
   sandbox.runGraphHarnessWithText = (text) => { sent.push(text); };
   try {
+    vm.runInContext('graphUndoStack = [];', sandbox);
     const batchEntry = {
       id: 'h-batch', role: 'assistant', decision: 'applied',
       previous_ops: [{ op: 'create_node', node_id: 'n1' }], harnessBefore: { nodes: 1 },
@@ -998,6 +1000,8 @@ check('撤销上一条（T247）：配方批只给指引不发模型、previous_
     if (sent.length !== 1 || sent[0] !== '撤销刚才的修改，恢复原样') throw new Error('普通批未走原撤销路：' + JSON.stringify(sent));
     return true;
   } finally {
+    sandbox.__prevUndoStack = prevUndoStack;
+    vm.runInContext('graphUndoStack = __prevUndoStack; delete window.__prevUndoStack;', sandbox);
     _harnessStateSet('harnessLastAppliedOps', prevApplied || []);
     _harnessStateSet('harnessHistory', prevHistory || []);
     sandbox._setHarnessStatus = prevStatus;

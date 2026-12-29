@@ -40,7 +40,7 @@ export async function run() {
       throw new Error('两个生成入口没有都落 genTaskId（484）');
     }
     if (!gen.includes('gen_task_id: node.genTaskId')
-        || !gen.includes('const extra = { gen_task_id: node.genTaskId')) {
+        || (gen.match(/gen_task_id:\s*node\.genTaskId/g) || []).length < 2) {
       throw new Error('正文/分析请求没带 gen_task_id（484）');
     }
     // 收编：探活→重接流喂共享流式函数→共享结算；任务不在回落旧结算口径

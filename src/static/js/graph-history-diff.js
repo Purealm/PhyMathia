@@ -382,7 +382,15 @@ function _pushGraphUndo(withMessages, meta) {
   const sid = _currentSessionId();
   const now = Date.now();
   const explicitMeta = (meta && typeof meta === "object" && (meta.summary || meta.source))
-    ? { source: meta.source || "user", summary: String(meta.summary || "修改"), ts: now, pushedAt: now }
+    ? {
+      source: meta.source || "user",
+      summary: String(meta.summary || "修改"),
+      ts: now,
+      pushedAt: now,
+      ...(meta.entryId ? { entryId: String(meta.entryId) } : {}),
+      ...(meta.phiSessionId ? { phiSessionId: String(meta.phiSessionId) } : {}),
+      ...(Array.isArray(meta.appliedOps) ? { appliedOps: meta.appliedOps.slice() } : {}),
+    }
     : null;
   const carried = _graphPendingLiveMetaOf(graphHistorySession); // 上一个动作（提问/重生成/Φ）的描述
   // 本次动作的描述挂在「当前状态」行（3.1）：动作才开始，还没形成新版本；条目自己的
@@ -395,6 +403,10 @@ function _pushGraphUndo(withMessages, meta) {
     messages: null,
     meta: null,
     _proj: null,
+    ...(meta && meta.entryId ? { entryId: String(meta.entryId) } : {}),
+    ...(meta && meta.phiSessionId ? { phiSessionId: String(meta.phiSessionId) } : {}),
+    ...(meta && Array.isArray(meta.appliedOps) ? { appliedOps: JSON.parse(JSON.stringify(meta.appliedOps)) } : {}),
+    ...(meta && Array.isArray(meta.recipesSnapshot) ? { recipesSnapshot: JSON.parse(JSON.stringify(meta.recipesSnapshot)) } : {}),
   };
   const chat = typeof window.getChatHistory === "function" ? window.getChatHistory() : [];
   if (withMessages) snapshot.messages = JSON.parse(JSON.stringify(chat));
@@ -406,6 +418,31 @@ function _pushGraphUndo(withMessages, meta) {
     graphUndoStack = [];
     graphHistoryCursor = 0;
     graphHistoryLive = null;
+  }
+  // D-L5-4：同一 Φ 建议卡分段点「应用本段」归并进同一条时间线记录（一次撤销整批）。
+  if (last && meta && meta.mergeByEntryId && meta.entryId
+    && last.entryId && String(last.entryId) === String(meta.entryId)
+    && !graphHistoryPendingTruncate) {
+    const incomingOps = Array.isArray(meta.appliedOps) ? meta.appliedOps : [];
+    if (incomingOps.length) {
+      last.appliedOps = (Array.isArray(last.appliedOps) ? last.appliedOps : []).concat(
+        JSON.parse(JSON.stringify(incomingOps))
+      );
+    }
+    if (meta.phiSessionId && !last.phiSessionId) last.phiSessionId = String(meta.phiSessionId);
+    if (Array.isArray(meta.recipesSnapshot) && !Array.isArray(last.recipesSnapshot)) {
+      last.recipesSnapshot = JSON.parse(JSON.stringify(meta.recipesSnapshot));
+    }
+    if (last.meta) {
+      last.meta.pushedAt = now;
+      if (meta.summary) last.meta.summary = String(meta.summary);
+      if (meta.source === "phi") last.meta.source = "phi";
+    }
+    graphHistoryLiveDirty = true;
+    graphHistoryLiveMetaCache = null;
+    _persistGraphHistory();
+    _refreshGraphHistoryPanel();
+    return;
   }
   let discardedSteps = 0;
   // T365 游标在历史中位（时间旅行后落新编辑）：被跳过的「未来」在此截断（业界惯例，
@@ -451,8 +488,8 @@ function _pushGraphUndo(withMessages, meta) {
   // 注：第一笔编辑仍留一步（推送时还不知道这一笔会改哪颗），其后同节点的连续改动并进
   // 上一步——面板里表现为「改一次 + 余下全算一次」，而不是每个字符一行。
   const effect = _graphHistoryEffectOf(diff, now);
-  const mergeAi = !!((carried && (carried.source === "ai" || carried.source === "harness"))
-    || (meta && (meta.source === "ai" || meta.source === "harness")));
+  const mergeAi = !!((carried && (carried.source === "ai" || carried.source === "harness" || carried.source === "phi"))
+    || (meta && (meta.source === "ai" || meta.source === "harness" || meta.source === "phi")));
   if (last2 && effect.op === "update_node" && effect.touch
     && graphHistoryLastEffect.touch === effect.touch
     && now - graphHistoryLastEffect.at <= GRAPH_HISTORY_MERGE_MS
@@ -479,7 +516,7 @@ function _pushGraphUndo(withMessages, meta) {
       summary = diff.summary;
       // 形成这个状态的上一动作是谁：AI 提问/重生成、Φ 改图、还是手动
       const prevSource = (carried && carried.source) || "user";
-      if (diff.ops.length && (prevSource === "harness" || prevSource === "ai")) source = prevSource;
+      if (diff.ops.length && (prevSource === "phi" || prevSource === "harness" || prevSource === "ai")) source = prevSource;
     }
   } else {
     summary = "初始状态";
@@ -547,6 +584,9 @@ async function _restoreGraphVersion(snapshot) {
     _saveGraphState(restoredState);
     if (typeof window.flushGraphStateServerSave === "function") window.flushGraphStateServerSave();
   }
+  if (Array.isArray(snapshot.recipesSnapshot) && typeof setUserRecipes === "function") {
+    try { setUserRecipes(JSON.parse(JSON.stringify(snapshot.recipesSnapshot))); } catch (e) {}
+  }
   renderGraphCanvas();
   if (typeof window.clearGraphDiffHighlights === "function") window.clearGraphDiffHighlights();
 }
@@ -555,10 +595,12 @@ async function _restoreGraphVersion(snapshot) {
 // 作为「最新」一格留给人/面板/持久化——这是重做链不再随刷新蒸发的前提。
 function _captureGraphLive(sid) {
   const liveState = _graphState();
+  const needRecipes = graphUndoStack.some(x => x && Array.isArray(x.recipesSnapshot));
   graphHistoryLive = {
     sessionId: sid,
     state: liveState ? JSON.parse(JSON.stringify(liveState)) : null,
     messages: typeof window.getChatHistory === "function" ? JSON.parse(JSON.stringify(window.getChatHistory())) : null,
+    ...(needRecipes && typeof getUserRecipes === "function" ? { recipesSnapshot: JSON.parse(JSON.stringify(getUserRecipes())) } : {}),
     meta: { source: "now", summary: "最新状态", ts: Date.now() },
   };
 }
@@ -566,10 +608,10 @@ function _captureGraphLive(sid) {
 async function _undoGraphAction() {
   _ensureGraphHistory();
   const currentSessionId = _currentSessionId();
-  if (graphHistoryCursor <= 0) return;
+  if (graphHistoryCursor <= 0) return false;
   const target = graphUndoStack[graphHistoryCursor - 1];
-  if (!target) return;
-  if (target.sessionId && currentSessionId && target.sessionId !== currentSessionId) return;
+  if (!target) return false;
+  if (target.sessionId && currentSessionId && target.sessionId !== currentSessionId) return false;
   if (graphHistoryCursor >= graphUndoStack.length) _captureGraphLive(currentSessionId);
   graphHistoryCursor--;
   _graphPendingLiveMetaSet(graphHistorySession, null);
@@ -581,6 +623,7 @@ async function _undoGraphAction() {
   await _restoreGraphVersion(target);
   _persistGraphHistory();
   _refreshGraphHistoryPanel();
+  return true;
 }
 
 async function _redoGraphAction() {

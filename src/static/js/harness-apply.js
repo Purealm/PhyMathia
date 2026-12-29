@@ -98,19 +98,31 @@
       const patch = op.patch || {};
       const customNode = state.customNodes.find(item => item.id === op.id);
       if (customNode) {
+        const isUndo = !!(op._undo || op.restore_missing || op.reason === '撤销上一步修改');
         if (patch.label != null || patch.title != null) {
           const label = String((patch.label ?? patch.title) || customNode.label || customNode.title || '');
           customNode.label = label;
         }
         if (patch.content != null) {
           customNode.content = String(patch.content || '');
-          customNode.summary = customNode.content.slice(0, 120);
+          if (!isUndo || Object.prototype.hasOwnProperty.call(customNode, 'summary')) {
+            customNode.summary = customNode.content.slice(0, 120);
+          }
         }
         if (patch.formula != null) {
           customNode.formula = String(patch.formula || '');
-          customNode.formulas = customNode.formula ? [customNode.formula] : [];
+          if (!isUndo || Object.prototype.hasOwnProperty.call(customNode, 'formulas')) {
+            customNode.formulas = customNode.formula ? [customNode.formula] : [];
+          }
         }
         if (patch.status != null) customNode.status = String(patch.status || '');
+        if (op.restore_missing && typeof op.restore_missing === 'object') {
+          Object.keys(op.restore_missing).forEach(k => {
+            if (!Object.prototype.hasOwnProperty.call(customNode, k)) {
+              customNode[k] = JSON.parse(JSON.stringify(op.restore_missing[k]));
+            }
+          });
+        }
         return _harnessOpApplied(op);
       }
       const allNodes = typeof window.getGraphViewNodes === 'function' ? window.getGraphViewNodes() : [];
@@ -338,32 +350,36 @@
   // （对话式撤销应用的 inverse 操作，是回滚不是应用）。默认 'all' 兜住所有旧调用点。
   // eventIdOverride：从历史条目应用（keep）时传该条的 eventId——harnessResult 是
   // 「当前」结果，套在旧条目上会把归因错挂到别次请求（T96 归因链不能静默断/错）。
+  let _harnessApplyInFlight = false;
+
   async function _applyOps(ops, cleanupEval, reportMode = 'all', eventIdOverride = '', batchOpts = null) {
-    if (!ops.length) return;
+    if (!ops.length) return false;
+    if (_harnessApplyInFlight) {
+      _setHarnessStatus('正在应用修改，请稍候…', 'running');
+      return false;
+    }
     const sessionId = _sessionId();
     const state = _harnessGraphState();
-    if (!state) return;
+    if (!state) return false;
     // T88 防重入（校验之后、动图之前）：本批建议已应用过就挡住——同批 ops 再空跑一次
-    // 会把单槽 harnessCheckpoint 覆盖成已应用态，「撤销本次」从此失效。要重来先撤销
-    // 或重新生成建议。标志由应用成功/撤销/新结果渲染/Φ 会话重置/新一轮生成负责复位。
+    // 会导致重复应用。要重来先撤销或重新生成建议。
     if (harnessResultApplied) {
       _setHarnessStatus('这条建议已经应用过：需要重来请先点「撤销本次」，或重新生成建议', 'error');
-      return;
+      return false;
     }
     // 配方依赖预检（全路径，2026-10-09）：必须在动图/动配方库之前，对实时配方库按序
     // 判定（含 update/delete 目标缺失＝明确报错而不是静默空转）；失败整批拒绝。
     const recipeBlock = _harnessRecipePreflight(ops);
     if (recipeBlock) {
       _setHarnessStatus(recipeBlock, 'error');
-      return;
+      return false;
     }
+    _harnessApplyInFlight = true;
+    try {
     const before = JSON.parse(JSON.stringify(state));
     const preIssues = (typeof window.scanGraphConsistency === 'function') ? window.scanGraphConsistency() : [];
     const nodeById = new Map(_graphNodes().map(node => [node.id, node]));
     // 步骤 1（2026-12-11）：先在副本上跑一遍，拿到「实际生效的操作」再决定提交。
-    // 为什么要副本：add_edge 的输入口会被顺延、重复连线/不存在的目标会被跳过，而撤销
-    // 必须回滚真正发生的事；同时「全批都没生效」时不能覆盖上一批的撤销点，也不能
-    // 推一条空的历史。pushGraphUndo 又必须在改动前拍快照，所以只能先算后提交。
     const work = JSON.parse(JSON.stringify(state));
     work.customNodes = Array.isArray(work.customNodes) ? work.customNodes : [];
     work.connections = Array.isArray(work.connections) ? work.connections : [];
@@ -383,11 +399,27 @@
       // 一条都没生效：画布一字未动（skipped/failed 分支保证零副作用），不动撤销点、
       // 不落盘、不上报——上一条真实批次的「撤销上一条/撤销本次」必须照旧可用。
       _setHarnessStatus('这 ' + ops.length + ' 条都没有生效：目标已存在或节点/连线不存在，画布未改动', 'warning');
-      return;
+      return false;
     }
     harnessLastAppliedOps = appliedOps.slice();
     harnessLastAppliedBeforeSnapshot = _harnessUndoSnapshot(state);
-    if (typeof window.pushGraphUndo === 'function') window.pushGraphUndo(false, { source: 'harness', summary: (harnessResult && harnessResult.summary) || 'AI 修改' });
+    const targetEntry = (batchOpts && batchOpts.entry)
+      ? batchOpts.entry
+      : (typeof _harnessCurrentOpsEntry === 'function' ? _harnessCurrentOpsEntry() : null);
+    const entryId = (targetEntry && targetEntry.id) || eventIdOverride || (harnessResult && (harnessResult.eventId || harnessResult.event_id)) || '';
+    const phiSessionId = (typeof _phiId === 'function' ? _phiId() : '') || '';
+    if (typeof window.pushGraphUndo === 'function') {
+      window.pushGraphUndo(false, {
+        source: reportMode === null ? 'undo' : 'phi',
+        summary: (harnessResult && harnessResult.summary) || 'Φ 修改',
+        entryId,
+        phiSessionId,
+        appliedOps,
+        ...(Array.isArray(recipesBefore) ? { recipesSnapshot: recipesBefore } : {}),
+        // D-L5-4：同一 Φ 建议卡分段点「应用本段」合并进同一条时间线记录
+        mergeByEntryId: !!(batchOpts && batchOpts.segment && entryId),
+      });
+    }
     Object.assign(state, work);
     state.customNodes = Array.isArray(state.customNodes) ? state.customNodes : [];
     state.connections = Array.isArray(state.connections) ? state.connections : [];
@@ -411,16 +443,8 @@
         if (state.inputPortNames) delete state.inputPortNames[id];
       });
     }
-    state.harnessCheckpoint = {
-      before,
-      // 存「生效后的操作」：撤销走的是它们，顺延后的 edge_key 在这里才算数
-      operations: appliedOps,
-      summary: harnessResult?.summary || '',
-      appliedAt: Date.now(),
-      // 配方库操作的前态副本（P3）：图状态 checkpoint 不含配方库，单独存这里，
-      // 「撤销本次」时一并还原（对话式逆操作只覆盖 create_recipe，这里兜住全部三类）
-      ...(recipesBefore ? { recipesBefore } : {}),
-    };
+    // A-5：退役 harnessCheckpoint 作为撤销源（不再写入新 checkpoint，统一走 T365 时间线）。
+    // recipesBefore 仍经 _reportHarnessApplied 上报审计日志。
     if (typeof window.saveGraphState === 'function') window.saveGraphState(sessionId, state);
     if (typeof window.flushGraphStateServerSave === 'function') window.flushGraphStateServerSave();
     // T96：图已落盘且已推服务端，异步上报这条应用批次（before＝上面的应用前深拷贝，
@@ -476,6 +500,15 @@
         if (harnessResult && harnessResult._binding) harnessResult._binding.graphVersion = freshVersion;
         if (harnessResult && harnessResult._binding) entry._binding = harnessResult._binding;
         const remaining = (entry.operations || []).length - entry.appliedOps.length;
+        if (remaining <= 0) {
+          entry.decision = 'keep';
+          entry.appliedAt = Date.now();
+          harnessResultApplied = true;
+          const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
+          if (applySelectedBtn) applySelectedBtn.disabled = true;
+          const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
+          if (applyAllBtn) applyAllBtn.disabled = true;
+        }
         // 段内也可能有被跳过的条目（重复边/目标不存在）：以真生效的条数报数
         _setHarnessStatus('已应用本段 ' + appliedOps.length + ' 条'
           + (remaining > 0 ? '，剩余 ' + remaining + ' 条可继续应用其它段' : '，全部段已应用'), 'ok');
@@ -483,6 +516,11 @@
       }
     } else {
       harnessResultApplied = true;
+      if (targetEntry && reportMode && (!targetEntry.decision || targetEntry.decision === 'pending')) {
+        targetEntry.decision = 'keep';
+        targetEntry.appliedAt = Date.now();
+        if (typeof _saveHarnessHistory === 'function') _saveHarnessHistory().then(_renderHarnessChat);
+      }
       const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
       if (applySelectedBtn) applySelectedBtn.disabled = true;
       const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
@@ -507,6 +545,10 @@
     // 主动体检芯片复检（2026-10-26）：图已变化，重新体检并更新/收起对话流顶部的
     // 芯片（fire-and-forget，与开面板触发同一入口）
     if (typeof runHarnessHealthCheck === 'function') runHarnessHealthCheck();
+    return true;
+    } finally {
+      _harnessApplyInFlight = false;
+    }
   }
 
   function applyGraphHarness() {
@@ -598,42 +640,37 @@
     }
     harnessLastAppliedOps = [];
     harnessLastAppliedBeforeSnapshot = null;
-    if (typeof window.pushGraphUndo === 'function') window.pushGraphUndo(false, { source: 'undo', summary: '撤销整张画布的修改' });
-    const state = _harnessGraphState();
-    const checkpoint = state?.harnessCheckpoint;
-    if (!checkpoint?.before) {
-      _setHarnessStatus('没有可撤销的 harness 修改', 'error');
+    if (typeof window.undoGraphAction === 'function') {
+      // A-5：退役 harnessCheckpoint 撤销源，统一走 T365 时间线撤销。
+      Promise.resolve(window.undoGraphAction()).then((didUndo) => {
+        if (didUndo === false) {
+          _setHarnessStatus('当前没有可撤销的历史记录', 'error');
+          return;
+        }
+        if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
+        if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
+        _setHarnessStatus('已通过统一时间线撤销上一步修改', 'ok');
+        harnessPhiCelebrate = true;
+        _setPhiMode('celebrate');
+        window.setTimeout(() => {
+          if (!harnessBusy) _setPhiMode(harnessPhiError ? 'error' : 'idle');
+        }, 2600);
+        harnessResultApplied = false;
+        const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
+        if (applySelectedBtn) applySelectedBtn.disabled = false;
+        const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
+        if (applyAllBtn) applyAllBtn.disabled = false;
+        _harnessEffectiveAppliedBatches().then(batches => {
+          const last = batches.length ? batches[batches.length - 1] : null;
+          if (last && Number(last.seq) > 0) return _reportHarnessUndo(Number(last.seq));
+          return null;
+        }).catch(() => {});
+      }).catch(() => {
+        _setHarnessStatus('撤销失败，请从画布「修改历史」面板手动回滚', 'error');
+      });
       return;
     }
-    if (typeof window.saveGraphState === 'function') window.saveGraphState(_sessionId(), checkpoint.before);
-    if (checkpoint.recipesBefore && typeof setUserRecipes === 'function') {
-      setUserRecipes(checkpoint.recipesBefore);
-      if (typeof _recipeRefreshAddPanel === 'function') _recipeRefreshAddPanel();
-    }
-    if (typeof window.flushGraphStateServerSave === 'function') window.flushGraphStateServerSave();
-    if (typeof window.renderGraphCanvas === 'function') window.renderGraphCanvas();
-    if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
-    if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
-    _setHarnessStatus('已撤销本次修改' + (checkpoint.recipesBefore ? '（配方库已一并还原）' : ''), 'ok');
-    harnessPhiCelebrate = true;
-    _setPhiMode('celebrate');
-    window.setTimeout(() => {
-      if (!harnessBusy) _setPhiMode(harnessPhiError ? 'error' : 'idle');
-    }, 2600);
-    // T88 复位：撤销成功＝本批建议回到未应用态，重新放开两个应用按钮（同批可再应用）。
-    // T122：过去还往独立结果区改口成「已撤销本次修改…」，该容器已取消，状态行承担。
-    harnessResultApplied = false;
-    const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
-    if (applySelectedBtn) applySelectedBtn.disabled = false;
-    const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
-    if (applyAllBtn) applyAllBtn.disabled = false;
-    // T96：撤销的是「当前有效批次里最后一条」，从服务端事件列表折算它的 seq 后上报
-    //（单槽 harnessCheckpoint 对应的就是最后应用的那批）。查不到就不报，不硬造 seq。
-    _harnessEffectiveAppliedBatches().then(batches => {
-      const last = batches.length ? batches[batches.length - 1] : null;
-      if (last && Number(last.seq) > 0) return _reportHarnessUndo(Number(last.seq));
-      return null;
-    }).catch(() => {});
+    _setHarnessStatus('没有可撤销的统一时间线记录', 'error');
   }
 
   // ===== T96 会话事件日志：应用/撤销上报与撤销时间线（2026-09-30）=====
@@ -879,11 +916,12 @@
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
   }
 
-  function keepHarnessSuggestion(entryId) {
+  async function keepHarnessSuggestion(entryId) {
     const entry = harnessHistory.find(item => item.id === entryId);
-    if (!entry || entry.decision !== 'pending') return;
+    if (!entry || (entry.decision && entry.decision !== 'pending')) return;
     if (!_harnessCanApply(entry._binding)) return;
-    _applyOps(entry.operations || [], entry.phase === 'apply', 'keep', entry.eventId || '');
+    const applied = await _applyOps(entry.operations || [], entry.phase === 'apply', 'keep', entry.eventId || '');
+    if (!applied) return;
     entry.decision = 'keep';
     entry.appliedAt = Date.now();
     _saveHarnessHistory().then(_renderHarnessChat);

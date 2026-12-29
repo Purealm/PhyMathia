@@ -104,14 +104,36 @@ export function run() {
   check('步骤1 撤销一致性：_applyOps 只上报/记录生效 op，全批未生效时不动撤销点', () => {
     const src = bundleChunk('harness-apply.js');
     if (!/const appliedOps = results\.filter\(/.test(src)) throw new Error('_applyOps 未从三态结果里筛 applied');
-    if (!/operations: appliedOps/.test(src)) throw new Error('checkpoint 仍存请求操作');
+    if (!/harnessLastAppliedOps = appliedOps\.slice\(\)/.test(src) || !/\bappliedOps\s*,/.test(src)) throw new Error('统一撤销点未记录生效 op');
     if (!/ops: appliedOps/.test(src)) throw new Error('批次上报仍发请求操作（时间线回滚会按旧端口找边）');
     if (!/_generateHarnessCreatedContent\(appliedOps\)/.test(src)) throw new Error('内容回填未用生效 op');
     if (!/_syncHarnessFormulas\(appliedOps\)/.test(src)) throw new Error('公式同步未用生效 op');
     const early = src.indexOf('if (!appliedOps.length)');
-    const push = src.indexOf('window.pushGraphUndo(false, { source: \'harness\'');
+    const push = src.indexOf('window.pushGraphUndo(false, {');
     if (early < 0) throw new Error('缺「全批未生效」早退分支');
     if (push < 0 || early > push) throw new Error('早退必须在 pushGraphUndo 之前（否则会推一条空历史并覆盖撤销点）');
+    return true;
+  });
+
+  check('P1-2 选择性 Φ 回退：同字段手改冲突检测与保留/覆盖分流', () => {
+    const src = bundleChunk('harness-run.js');
+    if (!/conflictKeySet/.test(src) || !/skippedConflicts/.test(src) || !/overwriteConflicts/.test(src)) {
+      throw new Error('缺少同字段冲突检测与保留/覆盖分流逻辑');
+    }
+    if (!/window\.confirm/.test(src)) throw new Error('同字段冲突缺少用户确认提示');
+    return true;
+  });
+
+  check('P2-4 统一时间线撤销：无可撤记录返回 false，调用方不误报成功', () => {
+    const diffSrc = bundleChunk('graph-history-diff.js');
+    const applySrc = bundleChunk('harness-apply.js');
+    const runSrc = bundleChunk('harness-run.js');
+    if (!/if\s*\(\s*graphHistoryCursor\s*<=\s*0\s*\)\s*return\s+false/.test(diffSrc)) {
+      throw new Error('_undoGraphAction 在 graphHistoryCursor<=0 时未返回 false');
+    }
+    if (!/didUndo\s*===\s*false/.test(applySrc) || !/didUndo\s*===\s*false/.test(runSrc)) {
+      throw new Error('harness 撤销入口未检查 didUndo === false');
+    }
     return true;
   });
 }

@@ -122,19 +122,51 @@ UNDO_MAX_INSTRUCTION_CHARS = 8
 _PREVIOUS_STEP_MARKERS = ("刚才", "刚刚", "刚加", "上一步", "上一次")
 
 
-def _is_unambiguous_undo(text: str) -> bool:
-    """指令是否构成无歧义撤销（T226 短指令门槛）。
+_UNDO_NEGATION_OR_QUESTION_MARKERS = (
+    "别撤销", "不要撤销", "先别撤销", "不用撤销", "不必撤销", "无需撤销", "取消撤销",
+    "别撤回", "不要撤回", "别回退", "不要回退", "别恢复", "不要恢复", "别还原",
+    "别退回", "别改回", "别撤", "不要撤", "不用撤",
+    "吗", "呢", "嘛", "?", "？", "怎么", "如何", "什么", "为何", "为什么",
+    "能否", "可以不", "是不是", "是否", "要不要", "该不该",
+)
 
-    指令去空白后足够短（<= UNDO_MAX_INSTRUCTION_CHARS），或明确指回「上一步」
-    时返回 True——此时命中撤销词就是撤销本身；否则视为复合编辑指令，其中的
-    撤销词只是从句里的附带说法，不应触发确定性回滚。
+
+_UNDO_COMPOUND_ACTION_MARKERS = (
+    "删", "去掉", "移除", "改成", "改为", "修改成", "替换",
+    "新建", "新增", "添加", "加上", "连线", "断开", "重画", "重生成",
+    "顺便", "同时", "并且", "然后", "再把", "再改", "再删", "再加",
+    "delete", "remove", "create", "add ", "change ",
+)
+
+
+def _is_unambiguous_undo(text: str) -> bool:
+    """指令是否构成无歧义撤销（T226 + R-L5-2 严格门槛）。
+
+    拒绝含否定/疑问/复合编辑从句的指令（如「别撤销」「撤销吗」「撤销刚才的修改，把节点删了」
+    「刚才那个公式不要了，删掉它」），仅放行明确指回上一步且不含额外编辑意图的纯撤销指令。
     """
     s = str(text or "").strip()
     if not s:
         return False
-    if len(s) <= UNDO_MAX_INSTRUCTION_CHARS:
+    lower = s.lower()
+    if any(marker in lower for marker in _UNDO_NEGATION_OR_QUESTION_MARKERS):
+        return False
+    cleaned = lower.rstrip("。！!，,.;； ")
+    strict_exact = {
+        "撤销", "撤销吧", "撤回", "回退", "回退一下", "恢复", "恢复原样", "还原",
+        "撤掉", "撤了", "不要了", "改回去", "改回", "退回", "退回去", "重来",
+        "撤销上一步", "撤销上一条", "撤销本次", "撤销修改", "撤销全部",
+        "回退上一步", "撤回上一步", "撤销刚才的修改", "撤销刚才的修改，恢复原样",
+        "把刚才所有修改全部撤销", "undo", "rollback",
+    }
+    if cleaned in strict_exact:
         return True
-    return any(marker in s for marker in _PREVIOUS_STEP_MARKERS)
+    # 拒绝含额外编辑/删除动作或未命中白名单的逗号/分号复合句
+    if any(marker in lower for marker in _UNDO_COMPOUND_ACTION_MARKERS):
+        return False
+    if any(marker in s for marker in _PREVIOUS_STEP_MARKERS) and len(s) <= 24:
+        return True
+    return False
 
 
 def _filter_inverse_by_targets(inverse_ops: list, targets, snapshot=None) -> list:

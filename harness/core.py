@@ -682,7 +682,8 @@ def build_next_snapshot(
                 if not verdict["ok"]:
                     errors.append({"index": index, "op": op_name, "reason": "配方未通过校验：" + "；".join(verdict["errors"])})
                     continue
-                recipe_id = f"recipe-hn-{time.time_ns()}_{index + 1}"
+                requested_id = _text(op.get("recipe_id") or (op.get("recipe") or {}).get("id")) if isinstance(operations, _InverseOperations) else ""
+                recipe_id = requested_id or f"recipe-hn-{time.time_ns()}_{index + 1}"
                 normalized_recipe["id"] = recipe_id
                 recipe_entries.append({"id": recipe_id, "name": normalized_recipe["name"]})
                 if temp_recipe_id:
@@ -841,14 +842,23 @@ def build_next_snapshot(
             for field in UPDATEABLE_NODE_FIELDS:
                 if field not in patch:
                     continue
-                value = _text(patch.get(field), "")
-                if field == "content":
-                    value = value[:MAX_NODE_CONTENT_LENGTH]
-                if field == "formula":
-                    value = value[:500]
+                if isinstance(operations, _InverseOperations):
+                    # F5 + A-5：确定性撤销路径原样还原字段（不裁截、不去首尾空白），同时保留未触碰字段上的手改
+                    raw_val = patch.get(field)
+                    value = "" if raw_val is None else (raw_val if isinstance(raw_val, str) else str(raw_val))
+                else:
+                    value = _text(patch.get(field), "")
+                    if field == "content":
+                        value = value[:MAX_NODE_CONTENT_LENGTH]
+                    if field == "formula":
+                        value = value[:500]
                 if nodes[node_id].get(field) != value:
                     nodes[node_id][field] = value
                     changed = True
+            if isinstance(operations, _InverseOperations) and isinstance(op.get("restore_missing"), dict):
+                for extra_k, extra_v in op["restore_missing"].items():
+                    if extra_k not in UPDATEABLE_NODE_FIELDS and extra_k not in nodes[node_id]:
+                        nodes[node_id][extra_k] = copy.deepcopy(extra_v)
             if not changed:
                 warnings.append({"index": index, "op": op_name, "reason": "修改前后没有变化"})
             valid_ops.append({**op, "id": node_id, "label": _text(nodes[node_id].get("label"), node_id)})
@@ -992,7 +1002,9 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
                     if isinstance(node, dict) and node.get("id")}
     before_edges = {edge["key"]: edge for edge in before["edges"]}
     after = normalize_snapshot(after_snapshot) if after_snapshot is not None else None
-    after_nodes = {node["id"]: node for node in after["nodes"]} if after else {}
+    raw_after_nodes = after_snapshot.get("nodes", []) if isinstance(after_snapshot, dict) else []
+    after_nodes = {str(node["id"]): node for node in raw_after_nodes if isinstance(node, dict) and node.get("id")} if after_snapshot is not None else {}
+    after_edges = {edge["key"]: edge for edge in after["edges"]} if after is not None else {}
     inverse: _InverseOperations = _InverseOperations()
     # 撤销入参是调用方记录的操作历史（前端上一步记录/测试），不是模型批量输出：
     # 这里不做 normalize_operations 的 MAX_OPERATIONS 留头截断——那会静默丢掉
@@ -1004,69 +1016,136 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
         reason = "撤销上一步修改"
         if name == "create_node":
             node_id = _text(op.get("assigned_id") or op.get("id") or op.get("temp_id"))
-            if node_id and node_id not in before_nodes and after is not None and node_id not in after_nodes:
-                # 原始操作可能只有 temp_id：用 kind+label+content 在 after 中定位真实节点
-                created_key = (
-                    str(op.get("kind") or ""),
-                    str(op.get("label") or ""),
-                    str(op.get("content") or ""),
-                )
-                for nid, node in after_nodes.items():
-                    if (
-                        nid not in before_nodes
-                        and (str(node.get("kind") or ""), str(node.get("label") or ""), str(node.get("content") or "")) == created_key
-                    ):
-                        node_id = nid
-                        break
+            matched_in_after = False
+            if node_id and node_id not in before_nodes and after is not None:
+                if node_id in after_nodes:
+                    matched_in_after = True
+                else:
+                    # 原始操作可能只有 temp_id：用 kind+label+content 在 after 中定位真实节点
+                    created_key = (
+                        str(op.get("kind") or ""),
+                        str(op.get("label") or ""),
+                        str(op.get("content") or ""),
+                    )
+                    for nid, node in after_nodes.items():
+                        if (
+                            nid not in before_nodes
+                            and (str(node.get("kind") or ""), str(node.get("label") or ""), str(node.get("content") or "")) == created_key
+                        ):
+                            node_id = nid
+                            matched_in_after = True
+                            break
             if node_id:
+                # 幂等保护：after_snapshot 明确存在且节点已被手动删除时，跳过 delete_node，避免报错
+                if after_snapshot is not None and node_id not in after_nodes and not matched_in_after:
+                    continue
                 inverse.append({"op": "delete_node", "id": node_id, "reason": reason})
         elif name == "create_recipe":
             # 配方库操作的逆（P3）：create 的逆是 delete（id 由后端分配、闭环可得）。
-            # update/delete 的旧 payload 不在图快照里、后端无从恢复——对话式逆操作不
-            # 生成，兜底在前端 apply checkpoint（整份回滚时配方库一并还原）
             raw_recipe = op.get("recipe") if isinstance(op.get("recipe"), dict) else {}
             recipe_id = _text(op.get("recipe_id") or raw_recipe.get("id"))
             if recipe_id:
                 inverse.append({"op": "delete_recipe", "recipe_id": recipe_id, "reason": reason})
+        elif name == "update_recipe":
+            # A-5 原子配方逆操作：调用方携带 prev_recipe / before_recipe 时直接生成精确逆操作
+            prev_recipe = op.get("prev_recipe") if isinstance(op.get("prev_recipe"), dict) else (
+                op.get("before_recipe") if isinstance(op.get("before_recipe"), dict) else None
+            )
+            recipe_id = _text(op.get("recipe_id") or (prev_recipe.get("id") if prev_recipe else ""))
+            if recipe_id and prev_recipe:
+                inverse.append({
+                    "op": "update_recipe",
+                    "recipe_id": recipe_id,
+                    "recipe": copy.deepcopy(prev_recipe),
+                    "reason": reason,
+                })
+        elif name == "delete_recipe":
+            # A-5 原子配方逆操作：携带前态快照时恢复该配方，避免整库覆盖
+            prev_recipe = op.get("prev_recipe") if isinstance(op.get("prev_recipe"), dict) else (
+                op.get("before_recipe") if isinstance(op.get("before_recipe"), dict) else None
+            )
+            if prev_recipe:
+                inverse.append({
+                    "op": "create_recipe",
+                    "recipe_id": _text(prev_recipe.get("id") or op.get("recipe_id")),
+                    "recipe": copy.deepcopy(prev_recipe),
+                    "reason": reason,
+                })
         elif name == "create_eval_node":
             node_id = _text(op.get("assigned_id") or op.get("id") or op.get("temp_id"))
             if node_id:
+                if after_snapshot is not None and node_id not in after_nodes:
+                    continue
                 inverse.append({"op": "delete_node", "id": node_id, "reason": reason})
         elif name == "update_node":
             node_id = _text(op.get("id"))
             old = before_nodes.get(node_id)
-            if old:
-                inverse.append({"op": "restore_node", "id": node_id, "node": copy.deepcopy(old), "reason": reason})
-            else:
+            if not old:
                 raise UndoRestoreError(f"缺少节点 {node_id} 的撤销前态，请使用画布撤销本次")
+            # 幂等保护：目标节点在当前图中已被用户删除时，不生成必然失败的恢复/更新
+            if after_snapshot is not None and node_id not in after_nodes:
+                continue
+            raw_patch = op.get("patch") if isinstance(op.get("patch"), dict) else None
+            if raw_patch:
+                # A-5 字段级选择性回退：只回滚本次 op 实际修改过的字段，保留用户在未触碰字段上的手改
+                norm_patch = dict(raw_patch)
+                for alias, real in (("title", "label"), ("summary", "content")):
+                    if alias in norm_patch:
+                        val = norm_patch.pop(alias)
+                        if real not in norm_patch:
+                            norm_patch[real] = val
+                revert_patch: Dict[str, Any] = {}
+                for field in sorted(UPDATEABLE_NODE_FIELDS):
+                    if field in norm_patch:
+                        revert_patch[field] = old.get(field, "")
+                if revert_patch:
+                    inv_op: Dict[str, Any] = {
+                        "op": "update_node",
+                        "id": node_id,
+                        "patch": revert_patch,
+                        "reason": reason,
+                    }
+                    cur_node = after_nodes.get(node_id) if after_snapshot is not None else None
+                    restore_missing = {
+                        k: copy.deepcopy(v)
+                        for k, v in old.items()
+                        if k not in UPDATEABLE_NODE_FIELDS and (cur_node is None or k not in cur_node)
+                    }
+                    if restore_missing:
+                        inv_op["restore_missing"] = restore_missing
+                    inverse.append(inv_op)
+                continue
+            inverse.append({"op": "restore_node", "id": node_id, "node": copy.deepcopy(old), "reason": reason})
         elif name == "delete_node":
             node_id = _text(op.get("id"))
             old = before_nodes.get(node_id)
-            if old:
-                # F5：无损恢复。restore_node 携带被删节点的完整原始数据（含 ai_eval
-                # 专属字段与坐标等），由 build_next_snapshot 逐字段还原，不走会截断
-                # 的 create_node 通道。
-                inverse.append({
-                    "op": "restore_node",
-                    "id": node_id,
-                    "node": copy.deepcopy(old),
-                    "reason": reason,
-                })
-                for edge in before_edges.values():
-                    if edge["from"] == node_id or edge["to"] == node_id:
-                        inverse.append({
-                            "op": "add_edge",
-                            "from": edge["from"],
-                            "to": edge["to"],
-                            "fromPort": edge.get("fromPort", "out-0"),
-                            "toPort": edge.get("toPort", "in-0"),
-                            "relation": edge.get("relation", ""),
-                            "label": edge.get("label", ""),
-                            "custom": edge.get("custom", True),
-                            "reason": reason,
-                        })
-            else:
+            if not old:
                 raise UndoRestoreError(f"缺少节点 {node_id} 的撤销前态，请使用画布撤销本次")
+            # 幂等保护：节点已在当前图中存在时不重复恢复
+            if after_snapshot is not None and node_id in after_nodes:
+                continue
+            # F5：无损恢复。restore_node 携带被删节点的完整原始数据（含 ai_eval
+            # 专属字段与坐标等），由 build_next_snapshot 逐字段还原，不走会截断
+            # 的 create_node 通道。
+            inverse.append({
+                "op": "restore_node",
+                "id": node_id,
+                "node": copy.deepcopy(old),
+                "reason": reason,
+            })
+            for edge in before_edges.values():
+                if edge["from"] == node_id or edge["to"] == node_id:
+                    inverse.append({
+                        "op": "add_edge",
+                        "from": edge["from"],
+                        "to": edge["to"],
+                        "fromPort": edge.get("fromPort", "out-0"),
+                        "toPort": edge.get("toPort", "in-0"),
+                        "relation": edge.get("relation", ""),
+                        "label": edge.get("label", ""),
+                        "custom": edge.get("custom", True),
+                        "reason": reason,
+                    })
         elif name == "add_edge":
             key = _text(op.get("edge_key") or op.get("key"))
             if not key:
@@ -1074,11 +1153,15 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
                 # 同款规则推导候选 key，否则撤销后这条边静默漏撤（09-20 修复）
                 key = _operation_edge_key(op, before_edges)
             if key:
+                if after_snapshot is not None and key not in after_edges:
+                    continue
                 inverse.append({"op": "remove_edge", "edge_key": key, "reason": reason})
         elif name == "remove_edge":
             key = _text(op.get("edge_key") or op.get("key"))
             old = before_edges.get(key)
             if old:
+                if after_snapshot is not None and key in after_edges:
+                    continue
                 inverse.append({
                     "op": "add_edge",
                     "from": old["from"],
@@ -1091,15 +1174,32 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
                     "reason": reason,
                 })
         elif name == "update_edge":
-            key = _text(op.get("edge_key"))
+            key = _text(op.get("edge_key") or op.get("key"))
             old = before_edges.get(key)
             if old:
-                inverse.append({
-                    "op": "update_edge",
-                    "edge_key": key,
-                    "patch": {"relation": old.get("relation", ""), "label": old.get("label", "")},
-                    "reason": reason,
-                })
+                if after_snapshot is not None and key not in after_edges:
+                    continue
+                raw_patch = op.get("patch") if isinstance(op.get("patch"), dict) else None
+                if raw_patch:
+                    revert_patch = {
+                        field: old.get(field, "")
+                        for field in sorted(UPDATEABLE_EDGE_FIELDS)
+                        if field in raw_patch
+                    }
+                    if revert_patch:
+                        inverse.append({
+                            "op": "update_edge",
+                            "edge_key": key,
+                            "patch": revert_patch,
+                            "reason": reason,
+                        })
+                else:
+                    inverse.append({
+                        "op": "update_edge",
+                        "edge_key": key,
+                        "patch": {"relation": old.get("relation", ""), "label": old.get("label", "")},
+                        "reason": reason,
+                    })
     # 多节点同批删除时确保所有 restore_node 先于 add_edge 执行，并对恢复边去重
     restore_ops = [op for op in inverse if op.get("op") == "restore_node"]
     other_ops = []

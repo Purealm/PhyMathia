@@ -212,12 +212,349 @@ var _harnessRunSeq = 0;
     runGraphHarness();
   }
 
-  // T101（第五步）：composer「↩ 撤销上一条」语义对齐。本页应用过 → 原有确定性
-  // 逆操作（后端 _detect_undo_intent 命中撤销词且带 previous_ops 时不调模型，只
-  // 一次轻往返）；本页没应用过但事件日志里有更早批次（如刷新页面后）→ 指去
-  // 「🕘 撤销历史」逐批回滚，绝不硬造 previous_*——拿整图前态冒充逆操作素材，
-  // 会把批次之后的手工编辑一并卷走。
+  const _LOCAL_UNDO_NEGATION_OR_QUESTION = [
+    '别撤销', '不要撤销', '先别撤销', '不用撤销', '不必撤销', '无需撤销', '取消撤销',
+    '别撤回', '不要撤回', '别回退', '不要回退', '别恢复', '不要恢复', '别还原',
+    '别退回', '别改回', '别撤', '不要撤', '不用撤',
+    '吗', '呢', '嘛', '?', '？', '怎么', '如何', '什么', '为何', '为什么',
+    '能否', '可以不', '是不是', '是否', '要不要', '该不该',
+  ];
+  const _LOCAL_UNDO_HINTS = [
+    '撤销', '回退', '恢复', '还原', '撤回', '不要刚才', '不要了', '重来',
+    '改回去', '改回', '退回', '退回去', '撤掉', '撤了', 'undo', 'rollback',
+  ];
+  const _LOCAL_UNDO_PREV_MARKERS = ['刚才', '刚刚', '刚加', '上一步', '上一次'];
+  const _LOCAL_UNDO_STRICT_EXACT = new Set([
+    '撤销', '撤销吧', '撤回', '回退', '回退一下', '恢复', '恢复原样', '还原',
+    '撤掉', '撤了', '不要了', '改回去', '改回', '退回', '退回去', '重来',
+    '撤销上一步', '撤销上一条', '撤销本次', '撤销修改', '撤销全部',
+    '回退上一步', '撤回上一步', '撤销刚才的修改', '撤销刚才的修改，恢复原样',
+    '把刚才所有修改全部撤销', 'undo', 'rollback',
+  ]);
+
+  const _LOCAL_UNDO_COMPOUND_ACTIONS = [
+    '删', '去掉', '移除', '改成', '改为', '修改成', '替换',
+    '新建', '新增', '添加', '加上', '连线', '断开', '重画', '重生成',
+    '顺便', '同时', '并且', '然后', '再把', '再改', '再删', '再加',
+    'delete', 'remove', 'create', 'add ', 'change ',
+  ];
+
+  function _isLocalUnambiguousUndo(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    const lower = s.toLowerCase();
+    if (_LOCAL_UNDO_NEGATION_OR_QUESTION.some(m => lower.includes(m))) return false;
+    const cleaned = lower.replace(/[。！!，,.;；\s]+$/g, '');
+    if (_LOCAL_UNDO_STRICT_EXACT.has(cleaned)) return true;
+    if (_LOCAL_UNDO_COMPOUND_ACTIONS.some(m => lower.includes(m))) return false;
+    const hasUndoHint = _LOCAL_UNDO_HINTS.some(h => lower.includes(h));
+    const hasPrev = _LOCAL_UNDO_PREV_MARKERS.some(m => s.includes(m));
+    return hasUndoHint && hasPrev && s.length <= 24;
+  }
+
+  function _entryAppliedOps(snap) {
+    if (!snap) return [];
+    if (Array.isArray(snap.appliedOps) && snap.appliedOps.length) return snap.appliedOps;
+    if (snap.meta && Array.isArray(snap.meta.appliedOps) && snap.meta.appliedOps.length) return snap.meta.appliedOps;
+    return [];
+  }
+
+  function _findLatestPhiUndoEntry() {
+    if (typeof graphUndoStack === 'undefined' || !Array.isArray(graphUndoStack) || !graphUndoStack.length) {
+      return null;
+    }
+    const limit = (typeof graphHistoryCursor === 'number' && graphHistoryCursor > 0)
+      ? Math.min(graphHistoryCursor, graphUndoStack.length)
+      : graphUndoStack.length;
+    for (let i = limit - 1; i >= 0; i--) {
+      const snap = graphUndoStack[i];
+      const meta = snap && snap.meta ? snap.meta : null;
+      const src = meta && meta.source ? String(meta.source) : '';
+      const appliedOps = _entryAppliedOps(snap);
+      if (appliedOps.length || src === 'phi' || src === 'harness' || src === 'ai' || (snap && snap.phiSessionId)) {
+        return { index: i, snap, meta, appliedOps };
+      }
+    }
+    return null;
+  }
+
+  function _selectiveValEq(a, b) {
+    if (a === b) return true;
+    try { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null); } catch (e) { return false; }
+  }
+
+  function _applySelectivePhiRollback(phiEntry, opts) {
+    const appliedOps = phiEntry ? (Array.isArray(phiEntry.appliedOps) ? phiEntry.appliedOps : _entryAppliedOps(phiEntry.snap)) : [];
+    if (!phiEntry || !appliedOps.length) {
+      if (typeof window.undoGraphAction === 'function') {
+        Promise.resolve(window.undoGraphAction()).then((didUndo) => {
+          if (didUndo === false) _setHarnessStatus('当前没有可撤销的历史记录', 'error');
+          else _setHarnessStatus('已通过统一撤销栈回退', 'ok');
+        }).catch(() => _setHarnessStatus('撤销失败', 'error'));
+      }
+      return;
+    }
+    const state = _harnessGraphState();
+    if (!state) return;
+    const hasRecipeOps = appliedOps.some(op => op && ['create_recipe', 'update_recipe', 'delete_recipe'].includes(String(op.op || op.type || '')));
+    const curRecipesBefore = hasRecipeOps && typeof getUserRecipes === 'function' ? getUserRecipes().slice() : null;
+    if (typeof window.pushGraphUndo === 'function') {
+      window.pushGraphUndo(false, {
+        source: 'phi',
+        summary: '局部回退 Φ 改图（保留手工编辑）',
+        ...(Array.isArray(curRecipesBefore) ? { recipesSnapshot: curRecipesBefore } : {}),
+      });
+    }
+    state.customNodes = Array.isArray(state.customNodes) ? state.customNodes : [];
+    state.connections = Array.isArray(state.connections) ? state.connections : [];
+    state.harnessDeleted = state.harnessDeleted || {};
+    const prevState = (phiEntry.snap && phiEntry.snap.state && typeof phiEntry.snap.state === 'object') ? phiEntry.snap.state : {};
+    const prevNodeMap = new Map();
+    if (Array.isArray(prevState.customNodes)) {
+      prevState.customNodes.forEach(n => { if (n && n.id) prevNodeMap.set(String(n.id), n); });
+    }
+    const prevEdges = Array.isArray(prevState.connections) ? prevState.connections : [];
+    const edgeKeyOf = e => (typeof _edgeKey === 'function'
+      ? _edgeKey(e)
+      : `${e.from}:${e.fromPort || 'out-0'}->${e.to}:${e.toPort || 'in-0'}`);
+    const ops = appliedOps.slice().reverse();
+    let changed = 0;
+    let skippedConflicts = 0;
+    let recipesMutated = false;
+    let recipesWork = hasRecipeOps && typeof getUserRecipes === 'function' ? JSON.parse(JSON.stringify(getUserRecipes())) : null;
+    const prevRecipesList = (phiEntry.snap && Array.isArray(phiEntry.snap.recipesSnapshot)) ? phiEntry.snap.recipesSnapshot : [];
+    const prevRecipeById = new Map(prevRecipesList.filter(r => r && r.id).map(r => [String(r.id), r]));
+
+    // P1-2：先扫描同字段/同配方冲突（Φ 改完后用户又手动改了同一字段），避免静默覆盖用户手改
+    const conflicts = [];
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') continue;
+      const kind = String(op.op || op.type || '');
+      const id = String(op.assigned_id || op.id || op.temp_id || '');
+      if (kind === 'update_node' && id) {
+        const cur = state.customNodes.find(n => String(n.id) === id);
+        const prev = prevNodeMap.get(id);
+        const patch = op.patch && typeof op.patch === 'object' ? op.patch : {};
+        if (!cur || !prev) continue;
+        Object.keys(patch).forEach(rawField => {
+          const field = rawField === 'title' ? 'label' : (rawField === 'summary' ? 'content' : rawField);
+          if (!Object.prototype.hasOwnProperty.call(prev, field)) return;
+          const phiVal = patch[rawField];
+          if (!_selectiveValEq(cur[field], phiVal) && !_selectiveValEq(cur[field], prev[field])) {
+            conflicts.push({ kind: 'node', id, field, label: String(cur.label || cur.title || id) });
+          }
+        });
+      } else if (kind === 'update_recipe' && recipesWork) {
+        const rid = String(op.recipe_id || (op.recipe && op.recipe.id) || '');
+        const prevR = op.prev_recipe || prevRecipeById.get(rid);
+        const curR = rid ? recipesWork.find(r => String(r.id) === rid) : null;
+        if (rid && prevR && curR && op.recipe && !_selectiveValEq(curR, op.recipe) && !_selectiveValEq(curR, prevR)) {
+          conflicts.push({ kind: 'recipe', id: rid, field: 'recipe', label: String(curR.name || rid) });
+        }
+      }
+    }
+    let overwriteConflicts = false;
+    if (conflicts.length) {
+      const policy = opts && typeof opts === 'object' ? String(opts.conflictPolicy || '') : '';
+      if (policy === 'overwrite') {
+        overwriteConflicts = true;
+      } else if (policy === 'keep_user') {
+        overwriteConflicts = false;
+      } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const desc = conflicts.slice(0, 4).map(c => `${c.label}(${c.field})`).join('、')
+          + (conflicts.length > 4 ? ` 等 ${conflicts.length} 处` : '');
+        overwriteConflicts = window.confirm(
+          `以下内容在 Φ 修改后又被你手动编辑过：${desc}。\n点击「确定」用 Φ 修改前的内容覆盖；点击「取消」保留你的手改并仅回退其余未冲突字段。`
+        );
+      }
+    }
+    const conflictKeySet = new Set(conflicts.map(c => `${c.kind}:${c.id}:${c.field}`));
+
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') continue;
+      const kind = String(op.op || op.type || '');
+      const id = String(op.assigned_id || op.id || op.temp_id || '');
+      if ((kind === 'create_node' || kind === 'create_eval_node') && id) {
+        const beforeLen = state.customNodes.length;
+        state.customNodes = state.customNodes.filter(n => String(n.id) !== id);
+        state.connections = state.connections.filter(e => String(e.from) !== id && String(e.to) !== id);
+        if (state.customNodes.length !== beforeLen) {
+          state.harnessDeleted[id] = true;
+          changed += 1;
+        }
+      } else if (kind === 'update_node' && id) {
+        const cur = state.customNodes.find(n => String(n.id) === id);
+        const prev = prevNodeMap.get(id);
+        if (!cur || !prev) continue; // 幂等：节点已被删或无前态
+        const patch = op.patch && typeof op.patch === 'object' ? op.patch : {};
+        Object.keys(patch).forEach(rawField => {
+          const field = rawField === 'title' ? 'label' : (rawField === 'summary' ? 'content' : rawField);
+          if (Object.prototype.hasOwnProperty.call(prev, field)) {
+            if (!overwriteConflicts && conflictKeySet.has(`node:${id}:${field}`)) {
+              skippedConflicts += 1;
+              return;
+            }
+            cur[field] = prev[field];
+            changed += 1;
+          }
+        });
+      } else if (kind === 'delete_node' && id) {
+        const prev = prevNodeMap.get(id);
+        if (!prev || state.customNodes.some(n => String(n.id) === id)) continue;
+        state.customNodes.push(JSON.parse(JSON.stringify(prev)));
+        delete state.harnessDeleted[id];
+        for (const pe of prevEdges) {
+          if (String(pe.from) === id || String(pe.to) === id) {
+            const pk = edgeKeyOf(pe);
+            if (!state.connections.some(e => edgeKeyOf(e) === pk)) {
+              state.connections.push(JSON.parse(JSON.stringify(pe)));
+            }
+          }
+        }
+        changed += 1;
+      } else if (kind === 'add_edge') {
+        const ek = String(op.edge_key || op.key || (op.from && op.to ? edgeKeyOf(op) : ''));
+        if (!ek) continue;
+        const beforeLen = state.connections.length;
+        state.connections = state.connections.filter(e => edgeKeyOf(e) !== ek);
+        if (state.connections.length !== beforeLen) changed += 1;
+      } else if (kind === 'remove_edge') {
+        const ek = String(op.edge_key || op.key || (op.from && op.to ? edgeKeyOf(op) : ''));
+        const pe = prevEdges.find(e => edgeKeyOf(e) === ek);
+        if (pe && !state.connections.some(e => edgeKeyOf(e) === ek)) {
+          state.connections.push(JSON.parse(JSON.stringify(pe)));
+          changed += 1;
+        }
+      } else if (kind === 'update_edge') {
+        const ek = String(op.edge_key || op.key || (op.from && op.to ? edgeKeyOf(op) : ''));
+        const pe = prevEdges.find(e => edgeKeyOf(e) === ek);
+        const ce = state.connections.find(e => edgeKeyOf(e) === ek);
+        if (pe && ce) {
+          ce.relation = pe.relation || '';
+          ce.label = pe.label || '';
+          changed += 1;
+        }
+      } else if (kind === 'create_recipe' && recipesWork) {
+        const rid = String(op.recipe_id || (op.recipe && op.recipe.id) || '');
+        if (rid) {
+          const beforeLen = recipesWork.length;
+          recipesWork = recipesWork.filter(r => String(r.id) !== rid);
+          if (recipesWork.length !== beforeLen) { recipesMutated = true; changed += 1; }
+        }
+      } else if (kind === 'update_recipe' && recipesWork) {
+        const rid = String(op.recipe_id || (op.recipe && op.recipe.id) || '');
+        const prevR = op.prev_recipe || prevRecipeById.get(rid);
+        if (rid && prevR) {
+          if (!overwriteConflicts && conflictKeySet.has(`recipe:${rid}:recipe`)) {
+            skippedConflicts += 1;
+          } else {
+            const idx = recipesWork.findIndex(r => String(r.id) === rid);
+            if (idx >= 0) { recipesWork[idx] = JSON.parse(JSON.stringify(prevR)); recipesMutated = true; changed += 1; }
+          }
+        }
+      } else if (kind === 'delete_recipe' && recipesWork) {
+        const rid = String(op.recipe_id || (op.prev_recipe && op.prev_recipe.id) || '');
+        const prevR = op.prev_recipe || prevRecipeById.get(rid);
+        if (prevR && !recipesWork.some(r => String(r.id) === String(prevR.id))) {
+          recipesWork.push(JSON.parse(JSON.stringify(prevR)));
+          recipesMutated = true;
+          changed += 1;
+        }
+      }
+    }
+    if (recipesMutated && typeof setUserRecipes === 'function') {
+      try { setUserRecipes(recipesWork); } catch (e) {}
+    }
+    const sid = typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '';
+    if (typeof window.saveGraphState === 'function') window.saveGraphState(sid, state);
+    if (typeof window.flushGraphStateServerSave === 'function') window.flushGraphStateServerSave();
+    if (typeof saveSessions === 'function') saveSessions();
+    if (typeof renderGraphCanvas === 'function') renderGraphCanvas();
+    else if (typeof renderGraph === 'function') renderGraph();
+    if (changed && skippedConflicts) {
+      _setHarnessStatus(`已回退 ${changed} 处未冲突的 Φ 改图，并保留 ${skippedConflicts} 处你手动改过的同字段`, 'ok');
+    } else if (skippedConflicts && !changed) {
+      _setHarnessStatus(`已保留 ${skippedConflicts} 处你手动改过的同字段，未覆盖你的手改`, 'ok');
+    } else {
+      _setHarnessStatus(changed ? '已局部回退 Φ 的改图字段，并保留你的手工修改' : '目标已变更或已删除，无需回退', 'ok');
+    }
+    return { changed, skippedConflicts, overwriteConflicts };
+  }
+
+  function _appendLocalUndoActionCard(text, buttons) {
+    const chat = document.getElementById('graphHarnessChat');
+    if (!chat) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'graph-harness-message graph-harness-message-assistant graph-harness-local-undo';
+    const avatar = document.createElement('span');
+    avatar.className = 'graph-harness-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = 'Φ';
+    const main = document.createElement('div');
+    main.className = 'graph-harness-message-main';
+    const body = document.createElement('div');
+    body.className = 'graph-harness-message-content';
+    body.textContent = text;
+    main.appendChild(body);
+    if (Array.isArray(buttons) && buttons.length) {
+      const actions = document.createElement('div');
+      actions.className = 'graph-harness-apply-actions';
+      buttons.forEach(cfg => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = cfg.label;
+        btn.addEventListener('click', () => {
+          if (typeof cfg.onClick === 'function') cfg.onClick();
+          actions.querySelectorAll('button').forEach(b => { b.disabled = true; });
+        });
+        actions.appendChild(btn);
+      });
+      main.appendChild(actions);
+    }
+    wrap.appendChild(avatar);
+    wrap.appendChild(main);
+    chat.appendChild(wrap);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  // T101（第五步）+ A-5/R-L5-2：本地确定性零模型撤销。
+  // 优先走统一撤销时间线（T365），不再发消息给后端模型。
   function undoLastHarnessEdit() {
+    if (typeof graphUndoStack !== 'undefined' && Array.isArray(graphUndoStack) && graphUndoStack.length) {
+      const top = graphUndoStack[graphUndoStack.length - 1];
+      const topSrc = top && top.meta && top.meta.source ? String(top.meta.source) : '';
+      const phiEntry = _findLatestPhiUndoEntry();
+      if (topSrc === 'user' && phiEntry && Array.isArray(phiEntry.appliedOps) && phiEntry.appliedOps.length) {
+        _appendLocalUndoActionCard(
+          '最新一步是你的手工修改。请选择要连手改一起撤，还是只回退 Φ 的改图字段：',
+          [
+            {
+              label: '连手改一起撤',
+              onClick: () => {
+                if (typeof window.undoGraphAction === 'function') {
+                  Promise.resolve(window.undoGraphAction()).then((didUndo) => {
+                    if (didUndo === false) _setHarnessStatus('当前没有可撤销的历史记录', 'error');
+                    else _setHarnessStatus('已从统一撤销栈回退最新一步', 'ok');
+                  }).catch(() => _setHarnessStatus('撤销失败', 'error'));
+                }
+              },
+            },
+            {
+              label: '只回退 Φ 改图',
+              onClick: () => _applySelectivePhiRollback(phiEntry),
+            },
+          ]
+        );
+        return;
+      }
+      if (typeof window.undoGraphAction === 'function') {
+        Promise.resolve(window.undoGraphAction()).then((didUndo) => {
+          if (didUndo === false) _setHarnessStatus('当前没有可撤销的历史记录', 'error');
+          else _setHarnessStatus('已从统一撤销栈撤销上一步', 'ok');
+        }).catch(() => _setHarnessStatus('撤销失败', 'error'));
+        return;
+      }
+    }
     if (Array.isArray(harnessLastAppliedOps) && harnessLastAppliedOps.length) {
       if (harnessLastAppliedOps.some(op => ['update_recipe', 'delete_recipe'].includes(op.op || op.type))) {
         _setHarnessStatus('这次涉及配方修改或删除，请用操作卡中的「撤销本次」恢复；它会还原整批修改前的画布和配方库，也会覆盖之后的手工修改。', 'ok');
@@ -357,6 +694,45 @@ var _harnessRunSeq = 0;
     // 撤销不需要例外：后端确定性撤销（_detect_undo_intent）在相位分派之前、不看相位。
     // 模式取值在发送起点已锁进 requestMode（见上，队列回放带入队时刻的值）。
     if (requestMode !== 'edit' && phase !== 'apply') phase = requestMode;
+    // A-5 / R-L5-2：本地确定性零模型撤销拦截。
+    // 严格整句匹配无歧义撤销词（拒绝「别撤销」「撤销吗」等否定/疑问）。
+    // chat 只读模式下绝不改图，仅给出提示与切换编辑模式按钮；
+    // edit 模式下直接走统一撤销时间线，若最新一步为用户手改则提供「连手改一起撤 / 只回退 Φ 改图」二选一。
+    if (phase !== 'apply' && _isLocalUnambiguousUndo(instruction)) {
+      if (requestMode === 'chat') {
+        _appendHarnessHistory({
+          id: _historyId(),
+          role: 'user',
+          content: instruction,
+          phase: 'chat',
+          timestamp: Date.now(),
+        });
+        _appendLocalUndoActionCard(
+          '当前是只读答疑模式，不会直接修改或撤销画布内容。如需撤销，请切换到编辑模式后再操作。',
+          [{
+            label: '切换到编辑模式',
+            onClick: () => {
+              if (typeof window.setHarnessMode === 'function') {
+                window.setHarnessMode('edit');
+              } else {
+                const modeSel = document.getElementById('graphHarnessMode');
+                if (modeSel) {
+                  modeSel.value = 'edit';
+                  modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+              }
+              _setHarnessStatus('已切换到编辑模式，可继续执行撤销', 'ok');
+            },
+          }]
+        );
+        _setHarnessStatus('答疑模式只读，未修改画布', 'ok');
+        return;
+      }
+      if (requestMode === 'edit') {
+        undoLastHarnessEdit();
+        return;
+      }
+    }
     // T103：换模型重试＝一次性覆盖（重试按钮设置 harnessModelOverride，取用即清，
     // 不改用户的模型槽位；缺省回落原有 graph→agent 槽位链）
     const model = harnessModelOverride

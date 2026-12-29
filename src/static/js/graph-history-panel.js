@@ -317,6 +317,7 @@ function exitGraphVersionPreview() {
 }
 
 function _graphHistorySourceLabel(source) {
+  if (source === "phi") return "Φ";
   if (source === "harness" || source === "ai") return "AI";
   if (source === "undo") return "撤销";
   if (source === "init") return "初始";

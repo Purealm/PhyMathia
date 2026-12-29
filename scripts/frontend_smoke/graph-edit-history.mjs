@@ -185,7 +185,7 @@ export async function run() {
       return normRows(hydrated) === normRows(stack);
     };
 
-    check('T353: 持久化带消息增量——链头全量＋后续增量，读回重建与内存栈逐字一致', () => {
+    check('T353: 持久化消息全量落盘（停止新写 msgDelta），读回重建与内存栈逐字一致', () => {
       const backup = _histBackup(); const rawKey = storageData[histKey];
       try {
         _histStart();
@@ -193,21 +193,17 @@ export async function run() {
         sandbox.__fx.field({ moduleNodeContent: FULL_HTML.replace('hello viz', 'hello viz v2') });
         sandbox.saveModuleNode('viz1');                  // 消息型第一条（推送在改写前，存改前内容）
         sandbox.__fx.field({ moduleNodeContent: FULL_HTML.replace('hello viz', 'hello viz v3') });
-        sandbox.saveModuleNode('viz1');                  // 消息型第二条（应走增量）
+        sandbox.saveModuleNode('viz1');                  // 消息型第二条（全量落盘）
         runCtx('_persistGraphHistory();');
         const raw = JSON.parse(storageData[histKey]).e;
         if (!raw[1].messages) throw new Error('链头消息型条目未存全量');
-        if (!raw[2].msgDelta) throw new Error('后续消息型条目未走增量');
-        if (raw[2].messages) throw new Error('增量条目不应同时带全量');
-        if (!raw[2].msgDelta.sets.length || raw[2].msgDelta.adds.length || raw[2].msgDelta.dels.length) {
-          throw new Error('纯改写形态的增量不对：' + JSON.stringify(raw[2].msgDelta));
-        }
+        if (!raw[2].messages || raw[2].msgDelta) throw new Error('新持久化应全量落盘且不再写入 msgDelta');
         if (!_hydratedEqualsStack()) throw new Error('读回重建结果与内存栈不一致');
         return true;
       } finally { _histRestore(backup, rawKey); }
     });
 
-    check('T353: 删＋追混合形态（删消息节点）也走增量且重建一致', () => {
+    check('T353: 删＋追混合形态（删消息节点）全量落盘且重建一致', () => {
       const backup = _histBackup(); const rawKey = storageData[histKey];
       try {
         _histStart();
@@ -219,29 +215,24 @@ export async function run() {
         runCtx('_pushGraphUndo(true);');
         runCtx('_persistGraphHistory();');
         const raw = JSON.parse(storageData[histKey]).e;
-        if (!raw[0].messages) throw new Error('链头未存全量');
-        if (!raw[1].msgDelta) throw new Error('删＋追形态未走增量');
-        if (!raw[1].msgDelta.dels.includes('2')) throw new Error('被删消息未进增量');
-        if (raw[1].msgDelta.adds.length !== 1 || raw[1].msgDelta.adds[0].at !== 1) throw new Error('追加未进增量');
+        if (!raw[0].messages || !raw[1].messages) throw new Error('消息型条目未存全量');
+        if (raw[1].msgDelta) throw new Error('新持久化不应写入 msgDelta');
         if (!_hydratedEqualsStack()) throw new Error('混合形态重建与内存栈不一致');
         return true;
       } finally { _histRestore(backup, rawKey); }
     });
 
-    check('T353: 链头被砍（本地截断/镜像 pruned 同形态）时增量条目退化为只退图、不炸', () => {
+    check('T353: 旧数据断链 msgDelta（只读兼容）退化为只退图、不炸', () => {
       const backup = _histBackup(); const rawKey = storageData[histKey];
       try {
         _histStart();
-        runCtx('_pushGraphUndo(true);');                 // 全量链头
-        const msgs = _baseMsgs();
-        msgs[1].content = msgs[1].content.replace('hello viz', 'hello viz v2');
-        sandbox.window.replaceChatHistory(msgs);
-        runCtx('_pushGraphUndo(true);');                 // 消息已变：增量条目
-        runCtx('_persistGraphHistory();');
-        const raw = JSON.parse(storageData[histKey]).e;
-        if (!raw[1] || !raw[1].msgDelta) throw new Error('前置：第二条应走增量');
-        const cut = JSON.stringify(raw.slice(1));        // 砍掉链头（全量条目），只留增量
-        const hydrated = JSON.parse(runCtx('JSON.stringify(_graphHistoryHydrate(JSON.parse(' + JSON.stringify(cut) + ')))'));
+        const legacyCut = JSON.stringify([{
+          sessionId: 'sess_edit_history',
+          state: JSON.parse(runCtx('JSON.stringify(_graphState())')),
+          msgDelta: { sets: [['2', { role: 'assistant', content: 'v2', timestamp: 2 }]], adds: [], dels: [] },
+          meta: { source: 'user', summary: '旧增量', ts: 2 },
+        }]);
+        const hydrated = JSON.parse(runCtx('JSON.stringify(_graphHistoryHydrate(JSON.parse(' + JSON.stringify(legacyCut) + ')))'));
         const row = hydrated[0];
         if (!row || !row.state) throw new Error('断链降级不应丢条目');
         if (row.messages) throw new Error('断链后不应重建出消息');
@@ -250,27 +241,25 @@ export async function run() {
       } finally { _histRestore(backup, rawKey); }
     });
 
-    check('T353: checkpoint 去重不剪断消息增量链（两标记共存读回双还原）', () => {
+    check('T353: 旧数据 checkpointRef 与 msgDelta 共存时只读水合仍能双还原', () => {
       const backup = _histBackup(); const rawKey = storageData[histKey];
       try {
         _histStart();
-        const cp = JSON.stringify({ step: 1 });
-        const msgsA = JSON.stringify([{ role: 'user', content: 'q1', timestamp: 1 }]);
-        const msgsB = JSON.stringify([{ role: 'user', content: 'q2', timestamp: 1 }]);
-        vm.runInContext('(function () {' +
-          'graphHistorySession = "sess_edit_history"; graphHistoryCursor = 2; graphHistoryLive = null;' +
-          'const mk = () => Object.assign(_graphState(), { harnessCheckpoint: ' + cp + ' });' +
-          'graphUndoStack = [' +
-          '{ sessionId: "sess_edit_history", state: mk(), messages: ' + msgsA + ', meta: { source: "user", summary: "一", ts: 1 } },' +
-          '{ sessionId: "sess_edit_history", state: mk(), messages: ' + msgsB + ', meta: { source: "user", summary: "二", ts: 2 } }' +
-          '];})();', sandbox);
-        runCtx('_persistGraphHistory();');
-        const raw = JSON.parse(storageData[histKey]).e;
-        if (raw[0].checkpointRef) throw new Error('首条应作为 checkpoint 实体原样落盘');
-        if (!raw[1].checkpointRef || !raw[1].msgDelta) throw new Error('去重条目未同时携带 checkpointRef 与 msgDelta');
-        const hydrated = JSON.parse(runCtx('JSON.stringify(_graphHistoryHydrate(JSON.parse(localStorage.getItem("' + histKey + '"))))'));
+        const cp = { step: 1 };
+        const st0 = Object.assign(JSON.parse(runCtx('JSON.stringify(_graphState())')), { harnessCheckpoint: cp });
+        const st1 = JSON.parse(runCtx('JSON.stringify(_graphState())'));
+        delete st1.harnessCheckpoint;
+        const legacyPayload = JSON.stringify({
+          e: [
+            { sessionId: 'sess_edit_history', state: st0, messages: [{ role: 'user', content: 'q1', timestamp: 1 }], meta: { source: 'user', summary: '一', ts: 1 } },
+            { sessionId: 'sess_edit_history', state: st1, checkpointRef: 1, msgDelta: { sets: [{ ts: '1', msg: { role: 'user', content: 'q2', timestamp: 1 } }], adds: [], dels: [] }, meta: { source: 'user', summary: '二', ts: 2 } },
+          ],
+          c: 2,
+          l: null,
+        });
+        const hydrated = JSON.parse(runCtx('JSON.stringify(_graphHistoryHydrate(JSON.parse(' + JSON.stringify(legacyPayload) + ')))'));
         if (hydrated[1].state.harnessCheckpoint == null) throw new Error('checkpoint 没补回');
-        if (!hydrated[1].messages || hydrated[1].messages[0].content !== 'q2') throw new Error('消息增量没重建');
+        if (!hydrated[1].messages || hydrated[1].messages[0].content !== 'q2') throw new Error('旧 msgDelta 消息增量没重建');
         if ('msgDelta' in hydrated[1] || 'checkpointRef' in hydrated[1]) throw new Error('读回残留序列化标记');
         return true;
       } finally { _histRestore(backup, rawKey); }

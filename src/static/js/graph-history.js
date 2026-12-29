@@ -42,10 +42,16 @@ function _adoptGraphHistoryPayload(parsed) {
   // 单槽可选字段 s 已随简化批次退役：读回静默忽略、不再写出（见文件头注释）。
   graphHistoryDropped = (isEnv && Number(parsed.d)) ? Math.max(0, Math.floor(Number(parsed.d))) : 0;
   if (capCut > 0) graphHistoryDropped += capCut; // 步数钳掉的条数并入「更早的 N 步已移出」
+  // A-5：单调递增修订号，用于服务端镜像同步胜出判定（替代「条数多就覆盖」）。
+  graphHistoryRev = (isEnv && Number.isFinite(Number(parsed.historyRev)))
+    ? Math.max(0, Math.floor(Number(parsed.historyRev)))
+    : ((isEnv && Number.isFinite(Number(parsed.r))) ? Math.max(0, Math.floor(Number(parsed.r))) : 0);
   graphHistoryLastEffect = { op: "", touch: "", at: 0 };
   graphHistoryLiveDirty = true;
   return true;
 }
+
+let graphHistoryRev = 0;
 
 function _ensureGraphHistory() {
   const sid = _currentSessionId();
@@ -65,6 +71,7 @@ function _ensureGraphHistory() {
   graphHistoryPendingTruncate = false;
   graphHistoryLiveDirty = true;
   graphHistoryDropped = 0;
+  graphHistoryRev = 0;
   graphHistoryLastEffect = { op: "", touch: "", at: 0 };
   try {
     const raw = localStorage.getItem(_graphHistoryKey(sid));
@@ -95,8 +102,12 @@ function _graphHistoryDedupe(arr) {
       const state = {};
       Object.keys(x.state).forEach(function (k) { state[k] = x.state[k]; });
       state.harnessCheckpoint = null;
-      // T353：messages/msgDelta 跟行带走——checkpoint 去重不得顺手把消息增量链剪断
+      // T353：messages/msgDelta（只读兼容）与 A-5 元数据字段（entryId/appliedOps/phiSessionId）一并带走
       const row = { sessionId: x.sessionId, state: state, meta: x.meta || null, checkpointRef: true };
+      if (x.entryId) row.entryId = x.entryId;
+      if (Array.isArray(x.appliedOps)) row.appliedOps = x.appliedOps;
+      if (Array.isArray(x.recipesSnapshot)) row.recipesSnapshot = x.recipesSnapshot;
+      if (x.phiSessionId) row.phiSessionId = x.phiSessionId;
       if (x.messages) row.messages = x.messages;
       if (x.msgDelta) row.msgDelta = x.msgDelta;
       out.push(row);
@@ -180,38 +191,37 @@ function _applyMsgDelta(base, delta) {
 
 function _persistGraphHistory() {
   const sid = graphHistorySession;
-  // T353：message 型条目按增量落盘，链基准沿栈向上传递；内存栈保持全量不动
+  // A-5：停新写 msgDelta（读回兼容仍留在 _graphHistoryHydrate）。
+  // 序列化白名单同步放行 entryId / appliedOps / phiSessionId / historyRev，防止刷新即丢。
   const arr = [];
-  let chainMsgs = null;
   graphUndoStack.forEach(function (x) {
+    /** @type {{ sessionId: any, state: any, meta: any, entryId?: string, appliedOps?: any[], recipesSnapshot?: any[], phiSessionId?: string, messages?: any }} */
     const row = { sessionId: x.sessionId, state: x.state, meta: x.meta || null };
-    if (x.messages) {
-      let stored = false;
-      if (chainMsgs) {
-        const delta = _msgDeltaFrom(chainMsgs, x.messages);
-        const rebuilt = _applyMsgDelta(chainMsgs, delta);
-        if (rebuilt && JSON.stringify(rebuilt) === JSON.stringify(x.messages)) {
-          row.msgDelta = delta;
-          stored = true;
-        }
-      }
-      if (!stored) row.messages = x.messages;
-      chainMsgs = x.messages;
-    }
+    if (x.entryId) row.entryId = x.entryId;
+    if (Array.isArray(x.appliedOps)) row.appliedOps = x.appliedOps;
+    if (Array.isArray(x.recipesSnapshot)) row.recipesSnapshot = x.recipesSnapshot;
+    if (x.phiSessionId) row.phiSessionId = x.phiSessionId;
+    if (x.messages) row.messages = x.messages;
     arr.push(row);
   });
   const slim = _graphHistoryDedupe(arr);
   // T365：游标与「最新」锚点随盘——刷新后时间旅行位与重做能力都不丢。锚点单独
   // 序列化成全量实体（不进条目数组，checkpoint 不置引用标记，体量最多多一份快照）。
-  /** @type {{ sessionId: any, state: any, meta: any, messages?: any } | null} */
+  /** @type {{ sessionId: any, state: any, meta: any, entryId?: string, appliedOps?: any[], recipesSnapshot?: any[], phiSessionId?: string, messages?: any } | null} */
   let liveRow = null;
   if (graphHistoryLive) {
     liveRow = { sessionId: graphHistoryLive.sessionId, state: graphHistoryLive.state, meta: graphHistoryLive.meta || null };
+    if (graphHistoryLive.entryId) liveRow.entryId = graphHistoryLive.entryId;
+    if (Array.isArray(graphHistoryLive.appliedOps)) liveRow.appliedOps = graphHistoryLive.appliedOps;
+    if (Array.isArray(graphHistoryLive.recipesSnapshot)) liveRow.recipesSnapshot = graphHistoryLive.recipesSnapshot;
+    if (graphHistoryLive.phiSessionId) liveRow.phiSessionId = graphHistoryLive.phiSessionId;
     if (graphHistoryLive.messages) liveRow.messages = graphHistoryLive.messages;
   }
+  graphHistoryRev = (Number(graphHistoryRev) || 0) + 1;
   const envelope = {
     v: 2, e: slim, c: Math.min(graphHistoryCursor, slim.length), l: liveRow, t: Date.now(),
     d: graphHistoryDropped || 0, // T389 容量提示：被上限挤掉的条数（A 方案后含体积截断与步数钳制）
+    historyRev: graphHistoryRev,
   };
   let s = JSON.stringify(envelope);
   if (s.length > GRAPH_HISTORY_STORAGE_MAX) {
@@ -272,6 +282,7 @@ function _graphHistoryMirrorEnvelopeSlim(envelope) {
   return {
     v: 2, e: e, c: Math.max(0, (Number(envelope.c) || 0) - cut), l: envelope.l || null,
     t: envelope.t || 0, d: Number(envelope.d) || 0,
+    historyRev: Number(envelope.historyRev || envelope.r) || 0,
   };
 }
 
@@ -327,11 +338,19 @@ function _upgradeGraphHistoryFromServer(sid) {
       if (wipeEpoch !== _graphHistoryWipeEpoch) return;
       if (wipeInFlightAtLaunch || _graphHistoryWipeInFlight[sid]) return; // 清空在途：旧存档不许复活
       const value = data && data.value;
-      const count = (value && !Array.isArray(value) && Array.isArray(value.e)) ? value.e.length
-        : (Array.isArray(value) ? value.length : 0);
+      const isEnv = !!(value && !Array.isArray(value) && Array.isArray(value.e));
+      const count = isEnv ? value.e.length : (Array.isArray(value) ? value.length : 0);
       if (!count) return;
       if (graphHistorySession !== sid) return;
-      if (count <= graphUndoStack.length) return;
+      const remoteRevRaw = isEnv ? (value.historyRev !== undefined ? value.historyRev : value.r) : NaN;
+      const remoteRev = Number.isFinite(Number(remoteRevRaw)) ? Number(remoteRevRaw) : 0;
+      const localRev = Number(graphHistoryRev) || 0;
+      // A-5：用单调递增 historyRev 判断新旧，替代「条数多就覆盖」——避免撤销/截断后被旧镜像反噬。
+      if (remoteRev > 0 || localRev > 0) {
+        if (remoteRev <= localRev) return;
+      } else if (count <= graphUndoStack.length) {
+        return;
+      }
       _adoptGraphHistoryPayload(value);
       if (typeof _refreshGraphHistoryPanel === 'function') _refreshGraphHistoryPanel();
     })
@@ -363,6 +382,7 @@ function discardGraphHistoryForSession(sid) {
     _graphPendingLiveMetaSet(sid, null);
     graphHistoryPendingTruncate = false;
     graphHistoryDropped = 0;
+    graphHistoryRev = 0;
     graphHistoryLastEffect = { op: "", touch: "", at: 0 };
     graphHistoryLiveDirty = true;
     if (typeof _refreshGraphHistoryPanel === "function") _refreshGraphHistoryPanel();

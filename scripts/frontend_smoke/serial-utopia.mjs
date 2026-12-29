@@ -36,7 +36,7 @@ export async function run() {
 check('viewer: 只读菜单白名单的每一条都还能在主应用菜单里找到', () => {
   const vm = fs.readFileSync('src/static/js/viewer-main.js', 'utf8');
   const cm = fs.readFileSync('src/static/js/graph-contextmenu.js', 'utf8');
-  const m = vm.match(/var READONLY_MENU_KEYS = new Set\(\[([\s\S]*?)\]\);/);
+  const m = vm.match(/var READONLY_MENU_KEYS = \[([\s\S]*?)\];/);
   if (!m) throw new Error('viewer-main.js 里找不到 READONLY_MENU_KEYS');
   const labels = (m[1].match(/'([^']+)'/g) || []).map(x => x.slice(1, -1));
   if (!labels.length) throw new Error('白名单解析出 0 条，断言本身坏了');

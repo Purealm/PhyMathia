@@ -619,5 +619,164 @@ class HarnessUndoShortInstructionGateTest(unittest.TestCase):
         self.assertIn("B", restored)
 
 
+class Step04BUndoTimelineTest(unittest.TestCase):
+    """Step 04B (A-5 + R-L5-2): field-level selective rollback, idempotency, strict matcher, focus non-truncation."""
+
+    def test_field_level_selective_rollback_preserves_manual_edits(self):
+        from harness.core import build_inverse_ops, build_next_snapshot
+
+        before = {
+            "nodes": [{"id": "A", "kind": "human_note", "label": "原标题", "content": "原内容", "formula": "a=1"}],
+            "edges": [],
+        }
+        # Φ 只改了 content；之后用户手工改了 label 和 formula
+        applied_ops = [
+            {"op": "update_node", "id": "A", "patch": {"content": "Φ新内容"}, "reason": "改内容"},
+        ]
+        after_with_manual = {
+            "nodes": [{"id": "A", "kind": "human_note", "label": "用户手改标题", "content": "Φ新内容", "formula": "a=2"}],
+            "edges": [],
+        }
+        inv = build_inverse_ops(before, applied_ops, after_with_manual)
+        self.assertEqual(len(inv), 1)
+        self.assertEqual(inv[0]["op"], "update_node")
+        self.assertEqual(inv[0]["patch"], {"content": "原内容"})
+
+        rolled = build_next_snapshot(after_with_manual, inv)["next_snapshot"]
+        node = rolled["nodes"][0]
+        self.assertEqual(node["content"], "原内容")
+        self.assertEqual(node["label"], "用户手改标题")
+        self.assertEqual(node["formula"], "a=2")
+
+    def test_idempotent_rollback_for_already_deleted_nodes(self):
+        from harness.core import build_inverse_ops
+
+        before = {
+            "nodes": [{"id": "A", "kind": "human_note", "label": "旧", "content": "old"}],
+            "edges": [],
+        }
+        # 用户后续已手动删掉 A 和新建节点 B
+        after_deleted = {"nodes": [], "edges": []}
+        applied_ops = [
+            {"op": "create_node", "assigned_id": "B", "kind": "human_note", "label": "新", "content": "new"},
+            {"op": "update_node", "id": "A", "patch": {"content": "updated"}},
+        ]
+        inv = build_inverse_ops(before, applied_ops, after_deleted)
+        self.assertEqual(inv, [])
+
+    def test_atomic_recipe_inverse_op(self):
+        from harness.core import build_inverse_ops
+
+        before = {"nodes": [], "edges": []}
+        after = {"nodes": [], "edges": []}
+        applied_ops = [
+            {
+                "op": "update_recipe",
+                "id": "r1",
+                "patch": {"title": "新标题"},
+                "prev_recipe": {"id": "r1", "title": "旧标题"},
+            },
+            {
+                "op": "delete_recipe",
+                "id": "r2",
+                "prev_recipe": {"id": "r2", "title": "被删配方"},
+            },
+        ]
+        inv = build_inverse_ops(before, applied_ops, after)
+        self.assertEqual(len(inv), 2)
+        self.assertEqual(inv[0]["op"], "create_recipe")
+        self.assertEqual(inv[0]["recipe_id"], "r2")
+        self.assertEqual(inv[0]["recipe"]["title"], "被删配方")
+        self.assertEqual(inv[1]["op"], "update_recipe")
+        self.assertEqual(inv[1]["recipe_id"], "r1")
+        self.assertEqual(inv[1]["recipe"]["title"], "旧标题")
+
+    def test_strict_undo_phrase_rejects_negation_and_questions(self):
+        from harness.review import _is_unambiguous_undo
+
+        for phrase in ("别撤销", "不要撤销", "先别撤销", "撤销吗", "撤销吗？", "能撤销吗", "怎么撤销", "要不要撤销"):
+            self.assertFalse(_is_unambiguous_undo(phrase), f"should reject: {phrase}")
+
+        for phrase in ("撤销", "撤销吧", "撤回", "回退一下", "撤销上一步", "undo", "rollback"):
+            self.assertTrue(_is_unambiguous_undo(phrase), f"should accept: {phrase}")
+
+    def test_focus_does_not_silently_truncate_last_undo(self):
+        import asyncio
+        import unittest.mock
+        from harness import review as review_mod
+
+        called = {"n": 0}
+
+        async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
+            called["n"] += 1
+            return {"content": "", "tool_calls": []}
+
+        before = {
+            "nodes": [
+                {"id": "A", "kind": "human_note", "label": "A", "content": "A0"},
+                {"id": "B", "kind": "human_note", "label": "B", "content": "B0"},
+            ],
+            "edges": [],
+        }
+        after = {
+            "nodes": [
+                {"id": "A", "kind": "human_note", "label": "A", "content": "A1"},
+                {"id": "B", "kind": "human_note", "label": "B", "content": "B1"},
+            ],
+            "edges": [],
+        }
+        prev_ops = [
+            {"op": "update_node", "id": "A", "patch": {"content": "A1"}, "reason": "改A"},
+            {"op": "update_node", "id": "B", "patch": {"content": "B1"}, "reason": "改B"},
+        ]
+        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+            result = asyncio.run(review_mod.review_graph(
+                after,
+                "撤销",
+                model={"provider": "opencode", "model": "mimo-v2.5-free", "base_url": "https://opencode.ai/zen/v1", "api_key": ""},
+                mode="tools",
+                self_check="off",
+                retries=0,
+                focus_node_ids=["A"],
+                previous_snapshot=before,
+                previous_ops=prev_ops,
+            ))
+        self.assertEqual(called["n"], 0)
+        self.assertEqual(result["status"], "undo")
+        by_id = {n["id"]: n["content"] for n in result["next_snapshot"]["nodes"]}
+        self.assertEqual(by_id["A"], "A0")
+        self.assertEqual(by_id["B"], "B0")
+
+
+    def test_compound_undo_with_edit_action_is_rejected(self):
+        # P0-4：含额外编辑/删除意图的复合句不得误触发纯撤销
+        from harness import review_phase
+        self.assertFalse(review_phase._is_unambiguous_undo("撤销刚才的修改，把节点删了"))
+        self.assertFalse(review_phase._is_unambiguous_undo("刚才那个公式不要了，删掉它"))
+        self.assertTrue(review_phase._is_unambiguous_undo("撤销刚才的修改"))
+        self.assertTrue(review_phase._is_unambiguous_undo("撤销刚才的修改，恢复原样"))
+
+    def test_delete_recipe_inverse_restores_exact_recipe_id(self):
+        # P0-3：delete_recipe 逆操作经 build_next_snapshot 应用必须保留原 recipe_id
+        from harness import core
+        prev_r = {
+            "id": "recipe-orig-42",
+            "name": "原始配方",
+            "base": "note",
+            "color": "cyan",
+            "generate": {"prompt": "根据输入整理要点"},
+        }
+        inv = core.build_inverse_ops(
+            {"nodes": [], "edges": []},
+            [{"op": "delete_recipe", "recipe_id": "recipe-orig-42", "prev_recipe": prev_r}],
+            {"nodes": [], "edges": []},
+        )
+        res = core.build_next_snapshot({"nodes": [], "edges": []}, inv)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["operations"][0]["op"], "create_recipe")
+        self.assertEqual(res["operations"][0]["recipe_id"], "recipe-orig-42")
+        self.assertEqual(res["operations"][0]["recipe"]["id"], "recipe-orig-42")
+
+
 if __name__ == '__main__':
     unittest.main()
