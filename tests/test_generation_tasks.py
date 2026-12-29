@@ -362,3 +362,138 @@ def test_status_unknown_task_returns_404():
         assert ei.value.status_code == 404
 
     asyncio.run(scenario())
+
+
+# ===== L5-08: 归属字段、停机 3s flush、启动假忙碌清扫 =====
+
+def test_flush_inflight_persists_partial_and_is_idempotent(tmp_path, monkeypatch):
+    from server import accounts, storage, trash
+    from server import config as config_mod
+
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
+    accounts._ENSURED.clear()
+    accounts._REGISTRY_CACHE["key"] = None
+    accounts._REGISTRY_CACHE["entries"] = {}
+    accounts.ensure_account("default")
+
+    sid_live = "sess_flush_ok"
+    sid_dead = "sess_flush_dead"
+    storage.kv_write(f"graph:{sid_live}", {
+        "updatedAt": 1000,
+        "customNodes": [
+            {"id": "n_content", "kind": "answer", "content": "old", "busy": True, "status": "running", "versions": [{"content": "old", "at": 900}]},
+            {"id": "n_analysis", "kind": "answer", "analysis": "", "busy": True, "status": "running"},
+        ],
+    }, account="default")
+    storage.kv_write(f"graph:{sid_dead}", {
+        "updatedAt": 1000,
+        "customNodes": [
+            {"id": "n_dead", "kind": "answer", "content": "old", "busy": True, "status": "running", "versions": []},
+        ],
+    }, account="default")
+    trash.tombstone_register(accounts.resolve_paths("default"), [sid_dead])
+
+    tid_c = "dddd1111-2222-3333-4444-555555555555"
+    tid_a = "eeee1111-2222-3333-4444-555555555555"
+    tid_dead = "ffff1111-2222-3333-4444-555555555555"
+
+    async def scenario():
+        tc = generation_tasks.register_generation_task(
+            tid_c, "default", canvas_id=sid_live, node_id="n_content", task_kind="content",
+        )
+        ta = generation_tasks.register_generation_task(
+            tid_a, "default", canvas_id=sid_live, node_id="n_analysis", task_kind="analysis",
+        )
+        td = generation_tasks.register_generation_task(
+            tid_dead, "default", canvas_id=sid_dead, node_id="n_dead", task_kind="content",
+        )
+        assert tc.status()["canvasId"] == sid_live
+        assert tc.status()["nodeId"] == "n_content"
+        assert tc.status()["kind"] == "content"
+        assert ta.status()["kind"] == "analysis"
+
+        # reasoning_content must NOT leak into partial content draft
+        await tc.append_frame("data: " + json.dumps({"choices": [{"delta": {"reasoning_content": "secret-thought"}}]}) + "\n\n")
+        await tc.append_frame("data: " + json.dumps({"choices": [{"delta": {"content": "正文"}}]}) + "\n\n")
+        await tc.append_frame("data: " + json.dumps({"choices": [{"delta": {"content": "半成品"}}]}) + "\n\n")
+        await ta.append_frame("data: " + json.dumps({"choices": [{"delta": {"content": "分析草稿"}}]}) + "\n\n")
+        await td.append_frame("data: " + json.dumps({"choices": [{"delta": {"content": "不该写回"}}]}) + "\n\n")
+
+        res = await generation_tasks.flush_inflight(timeout=3.0)
+        assert res["timedOut"] is False
+        assert res["cancelled"] == 3
+        assert res["flushed"] == 2
+        assert tc.state == "interrupted" and ta.state == "interrupted" and td.state == "interrupted"
+
+        g_live = storage.kv_read(f"graph:{sid_live}", {}, account="default")
+        by_id = {n["id"]: n for n in g_live["customNodes"]}
+        assert by_id["n_content"]["content"] == "正文半成品"
+        assert "secret-thought" not in by_id["n_content"]["content"]
+        assert by_id["n_content"]["busy"] is False
+        assert by_id["n_content"]["status"] == "interrupted"
+        assert by_id["n_content"]["versions"][-1]["content"] == "正文半成品"
+        assert by_id["n_content"]["versions"][-1]["interrupted"] is True
+        assert by_id["n_content"]["activeVersion"] == len(by_id["n_content"]["versions"]) - 1
+
+        assert by_id["n_analysis"]["analysis"] == "分析草稿"
+        assert by_id["n_analysis"]["busy"] is False
+        assert by_id["n_analysis"]["status"] == "interrupted"
+
+        # Tombstoned canvas must NOT be overwritten
+        g_dead = storage.kv_read(f"graph:{sid_dead}", {}, account="default")
+        assert g_dead["customNodes"][0]["content"] == "old"
+
+        # Idempotent second call
+        res2 = await generation_tasks.flush_inflight(timeout=3.0)
+        assert res2 == {"flushed": 0, "cancelled": 0, "timedOut": False}
+        await _stop_sweeper()
+
+    asyncio.run(scenario())
+
+
+def test_sweep_stale_busy_graphs_heals_nodes(tmp_path, monkeypatch):
+    from server import accounts, storage
+    from server import config as config_mod
+
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
+    accounts._ENSURED.clear()
+    accounts._REGISTRY_CACHE["key"] = None
+    accounts._REGISTRY_CACHE["entries"] = {}
+    accounts.ensure_account("default")
+
+    sid = "sess_stale_busy"
+    storage.kv_write(f"graph:{sid}", {
+        "updatedAt": 1000,
+        "customNodes": [
+            {"id": "n1", "busy": True, "status": "running", "content": "abc"},
+            {"id": "n2", "busy": False, "status": "done", "content": "xyz"},
+        ],
+    }, account="default")
+
+    swept = generation_tasks.sweep_stale_busy_graphs("default")
+    assert swept == 1
+    g = storage.kv_read(f"graph:{sid}", {}, account="default")
+    by_id = {n["id"]: n for n in g["customNodes"]}
+    assert by_id["n1"]["busy"] is False
+    assert by_id["n1"]["status"] == "interrupted"
+    assert by_id["n2"]["busy"] is False
+    assert by_id["n2"]["status"] == "done"
+
+
+
+def test_register_generation_task_tracks_retry_of():
+    """P1-1：retry_of 必须保存在 GenerationTask 上并在 status_payload 中暴露。"""
+    old_tid = "11111111-2222-3333-4444-555555555555"
+    new_tid = "22222222-3333-4444-5555-666666666666"
+
+    async def scenario():
+        task = generation_tasks.register_generation_task(
+            new_tid, "default", canvas_id="c1", node_id="n1", task_kind="analysis", retry_of=old_tid
+        )
+        assert task is not None
+        assert task.retry_of == old_tid
+        status = await generation_tasks.api_generation_status(new_tid, _FakeRequest(None))
+        assert status["retryOf"] == old_tid
+        await _stop_sweeper()
+
+    asyncio.run(scenario())

@@ -319,6 +319,7 @@ function _extractSkillPlan(text) {
 async function _streamAnalysisResponse(resp, node, question) {
   let analysis = '';
   let renderPending = false;
+  let saveTimer = null;
 
   function scheduleRender() {
     if (renderPending) return;
@@ -341,10 +342,36 @@ async function _streamAnalysisResponse(resp, node, question) {
     }, GRAPH_STREAM_RENDER_MS);
   }
 
-  for await (const piece of _sseContentFrames(resp)) {
-    analysis += piece;
-    _scheduleWorkflowStreamProgress(analysis.length);
-    scheduleRender();
+  // L5-08：analysis 卡对齐 content 流的 400ms 周期草稿落盘，避免中途停机/刷新丢半截
+  function scheduleSave() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      const live = _findGraphNode(node.id);
+      if (!live || !live.busy) return;
+      live.analysis = _stripSkillPlanPartial(analysis);
+      _saveCustomNodes();
+    }, 400);
+  }
+
+  try {
+    for await (const piece of _sseContentFrames(resp)) {
+      analysis += piece;
+      _scheduleWorkflowStreamProgress(analysis.length);
+      scheduleRender();
+      scheduleSave();
+    }
+  } catch (err) {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (err && typeof err === 'object') {
+      err.streamPartial = analysis;
+    }
+    throw err;
+  }
+
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
   }
 
   let cleaned = _stripSkillPlanBlock(analysis).trim();

@@ -1043,7 +1043,12 @@
       // 会一直留在侧栏，关页时还会被卸载信标回写（复活通道之一）。storage 事件
       // 只在其他标签页触发、本页自身写入不响，不会成环。
       window.addEventListener('storage', (e) => {
-        if (e.key !== null && e.key !== STORAGE_KEY_SESSIONS) return;
+        if (e.key !== null) {
+          const logicalKey = (typeof stripAccountLsPrefix === 'function')
+            ? stripAccountLsPrefix(e.key)
+            : e.key;
+          if (logicalKey !== STORAGE_KEY_SESSIONS) return;
+        }
         loadSessions();
         renderSessionList();
         if (currentSessionId && !sessions[currentSessionId] && !isStreaming) {

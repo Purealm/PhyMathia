@@ -643,10 +643,28 @@ function _beginWorkflowNodeVersionCycle(node) {
   node.humanDone = false;
 }
 
-// 失败/中止结算：content 兜回 activeVersion 那一版（草稿不算数）；账上没版本就清空回未生成态
-function _restoreWorkflowNodeVersion(node) {
+// 失败/中止结算：默认 content 兜回 activeVersion 那一版；
+// L5-08：传 preservePartial=true 时若已有新收到的非空半成品，则落为 interrupted 草稿不抹掉。
+function _restoreWorkflowNodeVersion(node, preservePartial) {
   if (!node || node.messageIndex >= 0) return;
   const versions = _nodeVersionsOf(node);
+  const currentContent = String(node.content || '');
+  if (preservePartial && currentContent.trim()) {
+    const avCur = _nodeActiveVersionIndex(node, versions);
+    const activeContent = versions[avCur] ? String(versions[avCur].content || '') : '';
+    if (currentContent !== activeContent) {
+      versions.push({
+        content: currentContent,
+        at: Date.now(),
+        interrupted: true,
+        humanDone: !!node.humanDone,
+      });
+      if (versions.length > GRAPH_NODE_VERSION_MAX) versions.splice(0, versions.length - GRAPH_NODE_VERSION_MAX);
+      node.activeVersion = versions.length - 1;
+      node.summary = typeof _graphSummary === 'function' ? _graphSummary(currentContent) : currentContent.slice(0, 120);
+      return;
+    }
+  }
   if (!versions.length) {
     node.activeVersion = undefined;
     node.humanDone = false;

@@ -898,3 +898,93 @@ def test_tombstone_register_validates_ids(acc_env):
     paths.root.mkdir(parents=True, exist_ok=True)
     trash.tombstone_register(paths, ["../evil", "ok_id", "", None])
     assert list(trash.tombstone_read(paths)) == ["ok_id"]
+
+
+# ===== L5-04: graph:<sid> 墓碑拦写 + protocol: 2 回执 =====
+
+class _FakeKvRequest:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+        self.query_params = {}
+        self.headers = {}
+
+    async def body(self):
+        return self._body
+
+
+def test_graph_kv_write_rejected_when_tombstoned(acc_env):
+    """L5-04：已入墓碑的画布，无论带 graph_merge 还是裸写，锁内拦截不落盘。"""
+    import asyncio
+
+    _make("default")
+    sid = "sess_dead_graph"
+    trash.tombstone_register(_paths(), [sid])
+
+    async def scenario():
+        # 1) graph_merge + protocol: 2
+        res_merge = await session_routes.api_set_kv(f"graph:{sid}", _FakeKvRequest({
+            "value": {"updatedAt": 1234, "customNodes": [{"id": "n1", "content": "zombie"}]},
+            "graph_merge": {"base_node_sigs": {}, "protocol": 2},
+        }))
+        assert res_merge["ok"] is True
+        assert res_merge["tombstoned"] is True
+        assert res_merge["written"] is False
+        assert res_merge["graph_receipt"]["protocol"] == 2
+        assert res_merge["graph_receipt"]["sid"] == sid
+        assert res_merge["graph_receipt"]["written"] is False
+        assert res_merge["graph_receipt"]["tombstoned"] is True
+        assert storage.kv_read(f"graph:{sid}", None, account="default") is None
+
+        # 2) raw write without graph_merge + top-level protocol: 2
+        res_raw = await session_routes.api_set_kv(f"graph:{sid}", _FakeKvRequest({
+            "value": {"updatedAt": 5678, "customNodes": [{"id": "n2", "content": "zombie2"}]},
+            "protocol": 2,
+        }))
+        assert res_raw["ok"] is True
+        assert res_raw["tombstoned"] is True
+        assert res_raw["written"] is False
+        assert res_raw["graph_receipt"]["tombstoned"] is True
+        assert storage.kv_read(f"graph:{sid}", None, account="default") is None
+
+    asyncio.run(scenario())
+
+
+def test_graph_kv_write_protocol_v2_receipt_and_legacy_compat(acc_env):
+    """L5-04：protocol: 2 返回 graph_receipt；缺省 protocol 保持旧返回形状。"""
+    import asyncio
+
+    _make("default")
+    sid = "sess_live_graph"
+
+    async def scenario():
+        # protocol: 2 with graph_merge
+        res_v2 = await session_routes.api_set_kv(f"graph:{sid}", _FakeKvRequest({
+            "protocol": 2,
+            "value": {
+                "updatedAt": 2000,
+                "customNodes": [{"id": "n1", "content": "hello"}],
+                "nodeSigs": {"n1": "sig1"},
+            },
+            "graph_merge": {"base_node_sigs": {}},
+        }))
+        assert res_v2["ok"] is True
+        receipt = res_v2["graph_receipt"]
+        assert receipt["protocol"] == 2
+        assert receipt["sid"] == sid
+        assert receipt["written"] is True
+        assert receipt["tombstoned"] is False
+        assert receipt["nodeCount"] == 1
+        assert receipt["nodeSigCount"] == 1
+
+        # legacy payload without protocol omits graph_receipt
+        res_legacy = await session_routes.api_set_kv(f"graph:{sid}", _FakeKvRequest({
+            "value": {
+                "updatedAt": 3000,
+                "customNodes": [{"id": "n1", "content": "hello2"}],
+            },
+        }))
+        assert res_legacy == {"ok": True}
+        assert "graph_receipt" not in res_legacy
+
+    asyncio.run(scenario())
+

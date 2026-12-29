@@ -67,12 +67,20 @@ class GenerationTask:
     实时走同一份缓冲，原客户端与重接客户端消费同一把尺子，游标制不可能丢帧。
     """
 
-    def __init__(self, task_id: str, account: str):
+    def __init__(self, task_id: str, account: str,
+                 canvas_id: str = "", node_id: str = "", task_kind: str = "content",
+                 retry_of: str = ""):
         self.id = task_id
         self.account = account
+        self.canvas_id = str(canvas_id or "")
+        self.node_id = str(node_id or "")
+        self.task_kind = "analysis" if task_kind == "analysis" else "content"
+        self.retry_of = str(retry_of or "").strip()
         self.state = "running"  # running | done | error | interrupted
         self.frames = []
         self.chars = 0
+        self._partial_parts = []
+        self._partial_len = 0
         self.created_at = time.time()
         self.ended_at = None
         self.error_detail = None
@@ -91,6 +99,33 @@ class GenerationTask:
         task = self.upstream_task
         if task is not None and not task.done():
             task.cancel()
+
+    def _record_partial_from_line(self, line: str) -> None:
+        """只从 delta.content 攒正文半成品（不碰 reasoning_content）。"""
+        if self._partial_len >= 500_000 or not line.startswith("data: "):
+            return
+        data_str = line[6:].strip()
+        if not data_str or data_str == "[DONE]":
+            return
+        try:
+            data = json.loads(data_str)
+            if not isinstance(data, dict):
+                return
+            choices = data.get("choices")
+            first = choices[0] if isinstance(choices, list) and choices else None
+            delta = first.get("delta") if isinstance(first, dict) else None
+            text = delta.get("content") if isinstance(delta, dict) else None
+            if isinstance(text, str) and text:
+                remaining = 500_000 - self._partial_len
+                chunk = text[:remaining]
+                self._partial_parts.append(chunk)
+                self._partial_len += len(chunk)
+        except Exception:
+            return
+
+    def extract_partial_text(self) -> str:
+        """返回目前为止收到的 delta.content 正文半成品。"""
+        return "".join(self._partial_parts)
 
     async def append_frame(self, line: str) -> bool:
         async with self._cond:
@@ -113,6 +148,7 @@ class GenerationTask:
                 return False
             self.frames.append(line)
             self.chars += len(line)
+            self._record_partial_from_line(line)
             self._cond.notify_all()
             return True
 
@@ -142,6 +178,10 @@ class GenerationTask:
             "createdAt": self.created_at,
             "endedAt": self.ended_at,
             "error": self.error_detail,
+            "canvasId": self.canvas_id,
+            "nodeId": self.node_id,
+            "kind": self.task_kind,
+            "retryOf": self.retry_of,
         }
 
     # ---- 订阅 ----
@@ -173,7 +213,10 @@ class GenerationTask:
                 self._unwatched_since = time.monotonic()
 
 
-def register_generation_task(task_id: str, account: str):
+def register_generation_task(task_id: str, account: str,
+                             canvas_id: str = "", node_id: str = "",
+                             task_kind: str = "content",
+                             retry_of: str = ""):
     """登记新任务；返回 None 表示「别转任务路」——id 非法或同 id 活任务已存在，
     调用方（models_routes）自动退回旧透传路径。已结束的同 id 请求顶掉旧壳。"""
     global _sweeper_task
@@ -185,7 +228,11 @@ def register_generation_task(task_id: str, account: str):
         if existing.state == "running":
             return None
         del _tasks[key]
-    task = GenerationTask(task_id, account)
+    task = GenerationTask(
+        task_id, account,
+        canvas_id=canvas_id, node_id=node_id, task_kind=task_kind,
+        retry_of=retry_of,
+    )
     _tasks[key] = task
     if _sweeper_task is None or _sweeper_task.done():
         async def _sweep_loop():
@@ -204,6 +251,170 @@ def get_generation_task(account: str, task_id: str):
     if not task_id:
         return None
     return _tasks.get(f"{account}:{task_id}")
+
+
+def _persist_task_partial_sync(task: GenerationTask, partial: str) -> bool:
+    """把在途任务已收到的半成品落进对应 (account, canvas_id, node_id) 的草稿版本。"""
+    if not (task.account and task.canvas_id and task.node_id and partial.strip()):
+        return False
+    from server import accounts, storage, trash
+
+    paths = accounts.resolve_paths(task.account)
+    if task.canvas_id in trash.tombstone_read(paths):
+        return False
+
+    wrote = False
+    now_ms = int(time.time() * 1000)
+
+    def _updater(current):
+        nonlocal wrote
+        if not isinstance(current, dict):
+            return None
+        nodes = current.get("customNodes")
+        if not isinstance(nodes, list):
+            return None
+        target = None
+        for node in nodes:
+            if isinstance(node, dict) and str(node.get("id") or "") == task.node_id:
+                target = node
+                break
+        if target is None:
+            return None
+        updated = dict(current)
+        next_nodes = list(nodes)
+        idx = next_nodes.index(target)
+        node_copy = dict(target)
+        if task.task_kind == "analysis":
+            existing_analysis = str(node_copy.get("analysis") or "")
+            if len(partial) >= len(existing_analysis):
+                node_copy["analysis"] = partial
+            node_copy["busy"] = False
+            node_copy["status"] = "interrupted"
+        else:
+            existing_content = str(node_copy.get("content") or "")
+            if len(partial) >= len(existing_content):
+                node_copy["content"] = partial
+            versions = list(node_copy.get("versions")) if isinstance(node_copy.get("versions"), list) else []
+            if not versions or str((versions[-1] or {}).get("content") or "") != partial:
+                versions.append({
+                    "content": partial,
+                    "at": now_ms,
+                    "interrupted": True,
+                    "humanDone": bool(node_copy.get("humanDone")),
+                })
+            node_copy["versions"] = versions
+            node_copy["activeVersion"] = len(versions) - 1
+            node_copy["busy"] = False
+            node_copy["status"] = "interrupted"
+        next_nodes[idx] = node_copy
+        updated["customNodes"] = next_nodes
+        updated["updatedAt"] = max(int(current.get("updatedAt") or 0), now_ms)
+        wrote = True
+        return updated
+
+    storage.kv_mutate(f"graph:{task.canvas_id}", _updater, account=task.account)
+    return wrote
+
+
+async def flush_inflight(timeout: float = 3.0) -> dict:
+    """优雅停机（L5-08）：硬上限 timeout 秒内取消在途任务并落盘半成品草稿。
+
+    可幂等重复调用：已终态的任务不会再落盘。
+    """
+    running = [t for t in list(_tasks.values()) if t.state == "running"]
+    if not running:
+        return {"flushed": 0, "cancelled": 0, "timedOut": False}
+
+    flushed = 0
+    cancelled = 0
+    timed_out = False
+
+    async def _do_flush():
+        nonlocal flushed, cancelled
+        for task in running:
+            task.cancel_upstream()
+            cancelled += 1
+            partial = task.extract_partial_text()
+            await task.finish("interrupted", "服务正在退出，已保留已生成内容")
+            if partial.strip() and task.canvas_id and task.node_id:
+                try:
+                    ok = await asyncio.to_thread(_persist_task_partial_sync, task, partial)
+                    if ok:
+                        flushed += 1
+                except Exception as e:
+                    logger.warning(f"flush_inflight persist failed for {task.id}: {e}")
+
+    try:
+        await asyncio.wait_for(_do_flush(), timeout=max(0.05, float(timeout)))
+    except asyncio.TimeoutError:
+        timed_out = True
+        logger.warning(f"flush_inflight hit {timeout}s budget (flushed={flushed}, cancelled={cancelled})")
+    return {"flushed": flushed, "cancelled": cancelled, "timedOut": timed_out}
+
+
+def sweep_stale_busy_graphs(account: str) -> int:
+    """启动时清扫遗留的假忙碌节点（进程刚起，内存中没有任何运行中任务）。"""
+    from server import accounts, json_io, storage
+
+    swept = 0
+    now_ms = int(time.time() * 1000)
+    paths = accounts.resolve_paths(account)
+    try:
+        layer_paths = storage._kv_layer_paths(account)
+    except Exception:
+        return 0
+
+    seen_keys = set()
+    for path in layer_paths:
+        if paths.kv_meta_dir and path.parent == paths.kv_meta_dir:
+            continue
+        if not path.exists():
+            continue
+        try:
+            data = json_io.read_json_file(path, {})
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        for key in list(data.keys()):
+            if not key.startswith("graph:") or key in seen_keys:
+                continue
+            sid = key[len("graph:"):]
+            if not sid:
+                continue
+            seen_keys.add(key)
+
+            def _heal(current):
+                nonlocal swept
+                if not isinstance(current, dict):
+                    return None
+                nodes = current.get("customNodes")
+                if not isinstance(nodes, list):
+                    return None
+                changed = False
+                next_nodes = []
+                for node in nodes:
+                    if isinstance(node, dict) and (node.get("busy") or node.get("status") == "running"):
+                        nc = dict(node)
+                        nc["busy"] = False
+                        nc["status"] = "interrupted"
+                        next_nodes.append(nc)
+                        changed = True
+                        swept += 1
+                    else:
+                        next_nodes.append(node)
+                if not changed:
+                    return None
+                updated = dict(current)
+                updated["customNodes"] = next_nodes
+                updated["updatedAt"] = max(int(current.get("updatedAt") or 0), now_ms)
+                return updated
+
+            try:
+                storage.kv_mutate(key, _heal, account=account)
+            except Exception as e:
+                logger.warning(f"stale busy sweep failed for {key} ({account}): {e}")
+    return swept
 
 
 def _sweep_once() -> None:

@@ -912,8 +912,13 @@ async def api_models_chat(request: Request):
     # 订阅，任务继续跑完；重接凭 GET /api/generations/{id}/stream（重放＋实时）。
     # id 非法 / 同 id 活任务撞车 → gen_task 为 None，走下方旧透传路径（484 前行为逐字节一致）。
     gen_task = (generation_tasks.register_generation_task(
-        generation_tasks.normalize_gen_task_id(payload.get("gen_task_id") or ""), account)
-        if stream else None)
+        generation_tasks.normalize_gen_task_id(payload.get("gen_task_id") or ""),
+        account,
+        canvas_id=str(payload.get("canvas_id") or payload.get("session_id") or ""),
+        node_id=str(payload.get("node_id") or ""),
+        task_kind=str(payload.get("gen_task_kind") or "content"),
+        retry_of=generation_tasks.normalize_gen_task_id(payload.get("retry_of") or ""),
+    ) if stream else None)
 
     if gen_task is not None:
         async def _generation_reader():

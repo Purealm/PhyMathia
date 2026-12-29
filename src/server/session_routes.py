@@ -1167,36 +1167,94 @@ async def api_set_kv(key: str, request: Request):
     # 读—合并—写整段收进 kv_mutate 同一临界区（T525）：原先 kv_read 在锁外读现值、
     # 合并后再 kv_write 整键覆盖，两段之间线程写者（to_thread 落盘）插队保存同键时，
     # 其更新会被这份基于旧现值算出的合并结果抹掉（「中间无 await」挡不住线程写者）。
-    if key.startswith("graph:") and isinstance(payload.get("graph_merge"), dict) and isinstance(payload.get("value"), dict):
-        merge_info = payload["graph_merge"]
-        value = payload["value"]
+    if key.startswith("graph:"):
+        sid = key[len("graph:"):]
+        protocol = payload.get("protocol")
+        merge_info = payload.get("graph_merge") if isinstance(payload.get("graph_merge"), dict) else None
+        if protocol is None and merge_info is not None:
+            protocol = merge_info.get("protocol")
+        want_receipt = (protocol == 2 or protocol == "2")
 
-        def _run_graph_merge():
-            did_merge = False
+        def _graph_receipt(written: bool, tombstoned: bool, merged: bool, state):
+            node_sigs = state.get("nodeSigs") if isinstance(state, dict) and isinstance(state.get("nodeSigs"), dict) else {}
+            nodes = state.get("customNodes") if isinstance(state, dict) and isinstance(state.get("customNodes"), list) else []
+            return {
+                "protocol": 2,
+                "sid": sid,
+                "written": written,
+                "tombstoned": tombstoned,
+                "merged": merged,
+                "updatedAt": state.get("updatedAt") if isinstance(state, dict) else None,
+                "nodeCount": len(nodes),
+                "nodeSigCount": len(node_sigs),
+            }
 
-            def _merge_updater(current):
-                nonlocal did_merge
-                merged, did_merge = graph_merge.merge_graph_states(
-                    current,
-                    value,
-                    merge_info.get("base_node_sigs"),
-                )
-                return merged
+        if merge_info is not None and isinstance(payload.get("value"), dict):
+            value = payload["value"]
 
-            merged = storage.kv_mutate(key, _merge_updater, account=account)
-            return did_merge, merged
+            def _run_graph_merge():
+                did_merge = False
+                is_tombstoned = False
 
-        try:
-            did_merge, merged = await asyncio.to_thread(_run_graph_merge)
-        except Exception as e:
-            logger.exception(f"Graph state merge failed for {key}, refusing blind overwrite: {e}")
-            raise HTTPException(status_code=500, detail="图状态合并失败，已拒绝覆盖落盘") from e
-        return {
-            "ok": True,
-            "merged": did_merge,
-            "updatedAt": merged.get("updatedAt") if isinstance(merged, dict) else None,
-            "nodeSigs": merged.get("nodeSigs") if isinstance(merged, dict) else None,
-        }
+                def _merge_updater(current):
+                    nonlocal did_merge, is_tombstoned
+                    # L5-04：在锁内查 T271 画布墓碑，防止已删画布被迟到保存写回脏图
+                    if sid and sid in trash.tombstone_read(accounts.resolve_paths(account)):
+                        is_tombstoned = True
+                        return None
+                    merged, did_merge = graph_merge.merge_graph_states(
+                        current,
+                        value,
+                        merge_info.get("base_node_sigs"),
+                    )
+                    return merged
+
+                merged = storage.kv_mutate(key, _merge_updater, account=account)
+                return is_tombstoned, did_merge, merged
+
+            try:
+                is_tombstoned, did_merge, merged = await asyncio.to_thread(_run_graph_merge)
+            except Exception as e:
+                logger.exception(f"Graph state merge failed for {key}, refusing blind overwrite: {e}")
+                raise HTTPException(status_code=500, detail="图状态合并失败，已拒绝覆盖落盘") from e
+            if is_tombstoned:
+                resp = {"ok": True, "tombstoned": True, "written": False}
+                if want_receipt:
+                    resp["graph_receipt"] = _graph_receipt(False, True, False, None)
+                return resp
+            resp = {
+                "ok": True,
+                "merged": did_merge,
+                "updatedAt": merged.get("updatedAt") if isinstance(merged, dict) else None,
+                "nodeSigs": merged.get("nodeSigs") if isinstance(merged, dict) else None,
+            }
+            if want_receipt:
+                resp["graph_receipt"] = _graph_receipt(True, False, did_merge, merged)
+            return resp
+
+        def _run_graph_raw():
+            is_tombstoned = False
+
+            def _raw_updater(_current):
+                nonlocal is_tombstoned
+                if sid and sid in trash.tombstone_read(accounts.resolve_paths(account)):
+                    is_tombstoned = True
+                    return None
+                return value
+
+            stored = storage.kv_mutate(key, _raw_updater, account=account)
+            return is_tombstoned, stored
+
+        is_tombstoned, stored = await asyncio.to_thread(_run_graph_raw)
+        if is_tombstoned:
+            resp = {"ok": True, "tombstoned": True, "written": False}
+            if want_receipt:
+                resp["graph_receipt"] = _graph_receipt(False, True, False, None)
+            return resp
+        resp = {"ok": True}
+        if want_receipt:
+            resp["graph_receipt"] = _graph_receipt(True, False, False, stored)
+        return resp
     await asyncio.to_thread(storage.kv_write, key, value, account)
     return {"ok": True}
 

@@ -84,9 +84,16 @@ function _nodeCanAddOutputPorts(node) {
 // 活页面里正在跑的那颗不动（流没断，busy 是它自己写的；服务端水合也会走这道清洗，
 // 误伤在途生成会把它的落点节点对象换掉）。
 function _settleInterruptedCustomNode(node) {
+  const wasInterrupted = node.status === 'interrupted';
   const next = { ...node, busy: false, status: node.status === 'running' ? '' : node.status };
   const content = typeof next.content === 'string' ? next.content : '';
   const versions = Array.isArray(next.versions) ? next.versions : null;
+  // L5-08：analysis 卡（正文在 analysis 不在 content）兜底标 interrupted，避免重启后变空白无提示
+  if (next.kind === 'answer' && !next.manual && !next.socraticMeta
+      && typeof next.analysis === 'string' && next.analysis.trim() && next.status === '') {
+    next.status = 'interrupted';
+    return next;
+  }
   // 空卡不该顶着「已完成」（2026-11-19）：流尾过去无条件写 done，盘上会留下
   // content 空 + status='done' 的组合——水合见 status 非 running 就原样放行，空卡
   // 永久显示「完成」、生成守卫又不许重点。这里统一纠偏：走过生成链（带 genTaskId）
@@ -120,7 +127,7 @@ function _settleInterruptedCustomNode(node) {
     } else {
       next.activeVersion = av;
     }
-    next.status = 'error';
+    next.status = wasInterrupted ? 'interrupted' : 'error';
     return next;
   }
   // 账本都没有＝首次生成被打断：草稿留着（屏幕上见过的字不删），只是它还不算一版——

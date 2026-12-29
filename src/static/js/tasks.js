@@ -253,7 +253,24 @@ function _taskNodeFinish(taskId, nodeId, state, note) {
 
 function _taskCancelNode(taskId, nodeId) {
   const ctx = _taskActiveCtx;
-  if (!ctx || ctx.taskId !== taskId || !ctx.runtime) return false;
+  if (!ctx || ctx.taskId !== taskId || !ctx.runtime) {
+    // L5-09：刷新重接后的任务不在 _taskActiveCtx 里，先触发已绑定 canceller 再发真取消
+    const t = _taskFind(taskId);
+    let handled = false;
+    if (t && typeof t.canceller === 'function') {
+      try { t.canceller(); handled = true; } catch (e) {}
+    }
+    const node = (typeof _findGraphNode === 'function') ? _findGraphNode(nodeId) : null;
+    if (node && node.genTaskId && typeof _cancelServerGeneration === 'function') {
+      _cancelServerGeneration(node.genTaskId);
+      handled = true;
+    }
+    if (handled) {
+      _taskNodeFinish(taskId, nodeId, 'stopped', '已取消');
+      return true;
+    }
+    return false;
+  }
   const controller = ctx.runtime.nodeControllers.get(nodeId);
   if (controller) {
     controller.abort();
@@ -294,21 +311,38 @@ function _flipTaskNodeState(task, nodeId, state) {
   });
 }
 
-function _taskResumeGenerationForNode(nodeId) {
-  if (_taskResumingByNode.has(nodeId)) return _taskActive.find(t => t && t.id === _taskResumingByNode.get(nodeId)) || null;
-  let task = _taskActive.find(t => t && t.state === 'interrupted' && _taskHasNodeId(t, nodeId));
-  if (!task) {
-    const idx = _taskHistory.findIndex(t => t && t.state === 'interrupted' && _taskHasNodeId(t, nodeId));
-    if (idx < 0) return null;
-    task = _taskHistory.splice(idx, 1)[0];
-    _taskActive.unshift(task);
+function _taskResumeGenerationForNode(nodeId, opts) {
+  let task = null;
+  if (_taskResumingByNode.has(nodeId)) {
+    task = _taskActive.find(t => t && t.id === _taskResumingByNode.get(nodeId)) || null;
+  } else {
+    task = _taskActive.find(t => t && t.state === 'interrupted' && _taskHasNodeId(t, nodeId)) || null;
+    if (!task) {
+      const idx = _taskHistory.findIndex(t => t && t.state === 'interrupted' && _taskHasNodeId(t, nodeId));
+      if (idx < 0) return null;
+      task = _taskHistory.splice(idx, 1)[0];
+      _taskActive.unshift(task);
+    }
+    task.state = 'running';
+    task.endedAt = 0;
+    task.note = '后台续跑中';
+    _flipTaskNodeState(task, nodeId, 'running');
+    _taskResumingByNode.set(nodeId, task.id);
+    _taskChanged();
   }
-  task.state = 'running';
-  task.endedAt = 0;
-  task.note = '后台续跑中';
-  _flipTaskNodeState(task, nodeId, 'running');
-  _taskResumingByNode.set(nodeId, task.id);
-  _taskChanged();
+  if (task) {
+    // L5-09：对重接的非 viz 任务也绑定真实取消句柄（调用 DELETE /api/generations/{id}）
+    if (opts && typeof opts.canceller === 'function') {
+      task.canceller = opts.canceller;
+    } else if (!task.canceller) {
+      const gId = (opts && opts.genTaskId)
+        || (typeof _findGraphNode === 'function' && (_findGraphNode(nodeId) || {}).genTaskId)
+        || '';
+      if (gId && typeof _cancelServerGeneration === 'function') {
+        task.canceller = () => _cancelServerGeneration(gId);
+      }
+    }
+  }
   return task;
 }
 

@@ -641,9 +641,36 @@
       }
       return false;
     }
+    const _graphBroadcast = (typeof BroadcastChannel === 'function')
+      ? (() => {
+          try {
+            const acct = (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+            return new BroadcastChannel('phymathia_graph_sync_' + acct);
+          } catch (e) { return null; }
+        })()
+      : null;
+    function _notifyGraphUpdated(sid) {
+      if (!_graphBroadcast || !sid) return;
+      try { _graphBroadcast.postMessage({ type: 'graph_updated', sid: String(sid), at: Date.now() }); } catch (e) {}
+    }
+    if (_graphBroadcast) {
+      _graphBroadcast.addEventListener('message', (ev) => {
+        const msg = ev && ev.data;
+        if (!msg || msg.type !== 'graph_updated' || !msg.sid) return;
+        _graphStateMemCache.delete(String(msg.sid));
+        _lastSyncDigest = '';
+      });
+    }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('storage', (ev) => {
-        if (!ev || !ev.key || ev.key.startsWith('phymathia_')) {
+        if (!ev || !ev.key) {
+          _lastSyncDigest = '';
+          return;
+        }
+        const logicalKey = (typeof stripAccountLsPrefix === 'function')
+          ? stripAccountLsPrefix(ev.key)
+          : ev.key;
+        if (logicalKey && logicalKey.startsWith('phymathia_')) {
           _lastSyncDigest = '';
         }
       });
@@ -952,15 +979,126 @@
       }, delay);
     }
 
+    const _GRAPH_SYNC_LABELS = {
+      saved: '已保存',
+      syncing: '同步中',
+      offline: '离线草稿',
+      error: '保存失败',
+    };
+    let _graphSyncStatus = 'saved';
+    function _setGraphSyncStatus(status, detail) {
+      const next = Object.prototype.hasOwnProperty.call(_GRAPH_SYNC_LABELS, status) ? status : 'saved';
+      _graphSyncStatus = next;
+      const label = _GRAPH_SYNC_LABELS[next];
+      try {
+        if (typeof document === 'undefined' || !document.getElementById) return;
+        let el = document.getElementById('graphSyncStatusBadge');
+        if (!el && document.body && document.createElement) {
+          el = document.createElement('div');
+          el.id = 'graphSyncStatusBadge';
+          el.className = 'graph-sync-status-badge';
+          el.setAttribute('aria-live', 'polite');
+          el.style.cssText = 'position:fixed;right:12px;bottom:10px;z-index:900;font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(15,23,42,0.72);color:#e2e8f0;pointer-events:none;opacity:0.85;backdrop-filter:blur(6px);transition:opacity .2s;';
+          document.body.appendChild(el);
+        }
+        if (el) {
+          el.textContent = label;
+          el.dataset.syncState = next;
+          el.title = detail ? (label + '：' + String(detail)) : label;
+        }
+      } catch (e) {}
+    }
+    if (typeof window !== 'undefined') /** @type {any} */ (window).getGraphSyncStatus = () => _graphSyncStatus;
+
+    function _mergeGraphStatesForHydration(local, server) {
+      const loc = _normalizeGraphState(local);
+      const srv = _normalizeGraphState(server);
+      const locNodes = Array.isArray(loc.customNodes) ? loc.customNodes : [];
+      const srvNodes = Array.isArray(srv.customNodes) ? srv.customNodes : [];
+      if (!loc.updatedAt && !locNodes.length) {
+        return { state: srv, changedFromServer: false };
+      }
+      const srvNewer = !loc.updatedAt || (srv.updatedAt || 0) >= (loc.updatedAt || 0);
+      const base = srvNewer ? { ...loc, ...srv } : { ...srv, ...loc };
+      const locSigs = (loc.nodeSigs && typeof loc.nodeSigs === 'object') ? loc.nodeSigs : {};
+      const srvSigs = (srv.nodeSigs && typeof srv.nodeSigs === 'object') ? srv.nodeSigs : {};
+      const locById = new Map();
+      const srvById = new Map();
+      for (const n of locNodes) if (n && n.id != null) locById.set(String(n.id), n);
+      for (const n of srvNodes) if (n && n.id != null) srvById.set(String(n.id), n);
+      const allIds = new Set([...srvById.keys(), ...locById.keys()]);
+      const outNodes = [];
+      const outSigs = {};
+      let changedFromServer = !srvNewer && (loc.updatedAt || 0) > (srv.updatedAt || 0);
+      for (const id of allIds) {
+        const lNode = locById.get(id);
+        const sNode = srvById.get(id);
+        const lSig = locSigs[id];
+        const sSig = srvSigs[id];
+        if (lNode && !sNode) {
+          if (_isGraphNodeTombstone(sSig)) continue;
+          outNodes.push(lNode);
+          if (lSig !== undefined) outSigs[id] = lSig;
+          changedFromServer = true;
+          continue;
+        }
+        if (sNode && !lNode) {
+          if (_isGraphNodeTombstone(lSig)) { changedFromServer = true; continue; }
+          outNodes.push(sNode);
+          if (sSig !== undefined) outSigs[id] = sSig;
+          continue;
+        }
+        if (!lNode || !sNode) continue;
+        const lText = String(lNode.content || '').trim();
+        const sText = String(sNode.content || '').trim();
+        let pickLocal = false;
+        if (lText && !sText) pickLocal = true;
+        else if (!lText && sText) pickLocal = false;
+        else if (Boolean(lNode.humanDone) && !Boolean(sNode.humanDone)) pickLocal = true;
+        else if (!Boolean(lNode.humanDone) && Boolean(sNode.humanDone)) pickLocal = false;
+        else {
+          const lAt = Number(lNode.generatedAt) || 0;
+          const sAt = Number(sNode.generatedAt) || 0;
+          if (lAt !== sAt) pickLocal = lAt > sAt;
+          else pickLocal = !srvNewer;
+        }
+        if (pickLocal) {
+          outNodes.push(lNode);
+          if (lSig !== undefined) outSigs[id] = lSig;
+          if (_graphNodeSig(lNode) !== _graphNodeSig(sNode)) changedFromServer = true;
+        } else {
+          outNodes.push(sNode);
+          if (sSig !== undefined) outSigs[id] = sSig;
+        }
+      }
+      for (const sigs of [srvSigs, locSigs]) {
+        for (const id of Object.keys(sigs)) {
+          if (Object.prototype.hasOwnProperty.call(outSigs, id)) continue;
+          if (_isGraphNodeTombstone(sigs[id])) outSigs[id] = sigs[id];
+        }
+      }
+      const merged = _normalizeGraphState({
+        ...base,
+        customNodes: outNodes,
+        nodeSigs: outSigs,
+        updatedAt: Math.max(Number(loc.updatedAt) || 0, Number(srv.updatedAt) || 0),
+      });
+      return { state: merged, changedFromServer };
+
+    }
+
     async function _postGraphState(sid, state) {
       if (_isBadGraphSid(sid)) return false;
+      // L5-04：发图保存前先查本地墓碑集合，避免已删画布被迟到保存写回
+      if (_tombstonedSids.has(sid)) return false;
       let merge = null;
       try { merge = _graphSyncMergePayload(sid, state); } catch (e) { merge = null; }
       const payloadValue = merge ? { ...state, nodeSigs: merge.next_node_sigs } : state;
       const bodyPayload = merge
-        ? { value: payloadValue, graph_merge: { base_node_sigs: merge.base_node_sigs } }
-        : { value: payloadValue };
+        ? { value: payloadValue, protocol: 2, graph_merge: { base_node_sigs: merge.base_node_sigs, protocol: 2 } }
+        : { value: payloadValue, protocol: 2 };
       if (typeof __pm570Log === 'function') __pm570Log('post', { sid: String(sid).slice(0, 12), merged: !!merge, baseN: merge && merge.base_node_sigs ? Object.keys(merge.base_node_sigs).length : -1, n: __pm570Fp(state.customNodes) });
+      _setGraphSyncStatus('syncing');
       try {
         const resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
           method: 'POST',
@@ -971,6 +1109,7 @@
         });
         if (!resp.ok) {
           console.warn('[GraphState] Failed to save server state: HTTP', resp.status);
+          _setGraphSyncStatus('error', 'HTTP ' + resp.status);
           if (typeof showToast === 'function') showToast('画布保存失败（HTTP ' + resp.status + '），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
           _scheduleGraphStateRetry(sid, state);
           return false;
@@ -979,9 +1118,15 @@
         try { ack = await resp.json(); } catch (e) { ack = null; }
         if (!ack || ack.ok === false) {
           console.warn('[GraphState] Server rejected graph save ack:', ack);
+          _setGraphSyncStatus('error', '未获确认');
           if (typeof showToast === 'function') showToast('画布保存未获服务端确认，改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
           _scheduleGraphStateRetry(sid, state);
           return false;
+        }
+        if (ack.tombstoned || (ack.graph_receipt && ack.graph_receipt.tombstoned)) {
+          _tombstonedSids.add(sid);
+          _setGraphSyncStatus('saved', '画布已删除');
+          return true;
         }
         if (merge) {
           // L5-01 + T360 修复：只推进到本端实际持有的 next_node_sigs，绝不把服务端合并后的
@@ -1006,9 +1151,12 @@
         _graphStateRetryCount = 0;
         clearTimeout(_graphStateRetryTimer);
         _graphStateRetryTimer = null;
+        _setGraphSyncStatus('saved');
+        _notifyGraphUpdated(sid);
         return true;
       } catch (err) {
         console.warn('[GraphState] Failed to save server state:', err);
+        _setGraphSyncStatus('offline', err && err.message ? err.message : '');
         if (typeof showToast === 'function') showToast('画布保存失败（网络异常），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
         _scheduleGraphStateRetry(sid, state);
         return false;
@@ -1030,34 +1178,40 @@
       const sid = sessionId || currentSessionId || '';
       if (_isBadGraphSid(sid)) return;
       if (!sid) return;
+      _setGraphSyncStatus('syncing');
       try {
         // 超时兜底（T237）：切画布时的服务端图状态拉取，与 _postGraphState 同款
         const resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
           signal: AbortSignal.timeout(10000),
         });
-        if (!resp.ok) return;
+        if (!resp.ok) {
+          _setGraphSyncStatus('error', 'HTTP ' + resp.status);
+          return;
+        }
         const data = await resp.json();
         const serverState = data.value;
-        if (!serverState || typeof serverState !== 'object') return;
+        if (!serverState || typeof serverState !== 'object') {
+          _setGraphSyncStatus('saved');
+          return;
+        }
         const local = getGraphState(sid);
-        const useServer = !local.updatedAt || !serverState.updatedAt || serverState.updatedAt >= local.updatedAt;
-        if (typeof __pm570Log === 'function') __pm570Log('pull', { sid: String(sid).slice(0, 12), useServer: useServer, locUpd: local.updatedAt || 0, srvUpd: serverState.updatedAt || 0, n: __pm570Fp(serverState.customNodes) });
-        const effective = useServer ? _normalizeGraphState({ ...local, ...serverState }) : local;
+        // L5-03：水合走节点级合并，不再按 updatedAt 整图覆盖离线本地改动
+        const mergedRes = _mergeGraphStatesForHydration(local, serverState);
+        const effective = mergedRes.state;
         const healed = _healHydratedGraphState(effective, sid);
-        if (useServer) {
-          _graphStateMemCache.set(sid, healed);
-          safeLocalStorageSet('phymathia_graph_' + sid, JSON.stringify(healed));
-          _emptyBadgeCache.delete(sid);
-        } else if (healed !== effective) {
-          // 本地赢但盘上有中断残留：就地结清并回写（不回写服务端的话，下次「服务端较新」
-          // 分支又把脏数据盖回来——与 T275 启动清扫同款口径）
-          _graphStateMemCache.set(sid, healed);
-          safeLocalStorageSet('phymathia_graph_' + sid, JSON.stringify(healed));
-          _emptyBadgeCache.delete(sid);
+        const needPush = mergedRes.changedFromServer || healed !== effective;
+        if (typeof __pm570Log === 'function') __pm570Log('pull', { sid: String(sid).slice(0, 12), useServer: !mergedRes.changedFromServer, locUpd: local.updatedAt || 0, srvUpd: serverState.updatedAt || 0, n: __pm570Fp(serverState.customNodes) });
+        _graphStateMemCache.set(sid, healed);
+        safeLocalStorageSet('phymathia_graph_' + sid, JSON.stringify(healed));
+        _emptyBadgeCache.delete(sid);
+        if (needPush) {
           _scheduleGraphStateServerSave(sid, healed);
+        } else {
+          _setGraphSyncStatus('saved');
         }
       } catch (err) {
         console.warn('[GraphState] Failed to load server state:', err);
+        _setGraphSyncStatus('offline', err && err.message ? err.message : '');
       } finally {
         // 484（2026-11-19）：水合收口后收编本会话的暂缓中断生成——探活服务端任务，
         // 活着就重接流，不在了才按旧口径结算。无登记时零开销直通。

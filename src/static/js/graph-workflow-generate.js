@@ -51,6 +51,10 @@ async function _generateAnalysis(node, nodeSignal) {
   node.status = 'running';
   // 484：开跑先落任务 id（随 _saveCustomNodes 进盘）——刷新后清扫凭它探活续跑，
   // kind 告诉收编器这条流该喂给分析结算还是正文结算
+  const prevGenTaskId = (typeof node._retryOfGenTaskId === 'string' && node._retryOfGenTaskId)
+    ? node._retryOfGenTaskId
+    : ((typeof node.genTaskId === 'string' && node.genTaskId) ? node.genTaskId : '');
+  if (node._retryOfGenTaskId) delete node._retryOfGenTaskId;
   node.genTaskId = _newGenTaskId();
   node.genTaskKind = 'analysis';
   _saveCustomNodes();
@@ -93,7 +97,13 @@ async function _generateAnalysis(node, nodeSignal) {
         const images = await _workflowImageDataUrls(node);
         // 484：gen_task_id 随请求入册（proxyChat 经 ...extra 透传进 body）
         resp = await _sendWithImagesFallback(images, imgs => {
-          const extra = { gen_task_id: node.genTaskId };
+          const extra = {
+            gen_task_id: node.genTaskId,
+            gen_task_kind: 'analysis',
+            canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId(),
+            node_id: String(node.id || ''),
+          };
+          if (prevGenTaskId) extra.retry_of = prevGenTaskId;
           if (imgs) extra.images = imgs;
           return proxyChat(
             prompt,
@@ -287,6 +297,10 @@ async function _generateCustomNode(node, nodeSignal, opts) {
   node.busy = true;
   node.status = 'running';
   // 484：开跑先落任务 id（随 _saveCustomNodes 进盘）——刷新后清扫凭它探活续跑
+  const prevGenTaskId = (typeof node._retryOfGenTaskId === 'string' && node._retryOfGenTaskId)
+    ? node._retryOfGenTaskId
+    : ((typeof node.genTaskId === 'string' && node.genTaskId) ? node.genTaskId : '');
+  if (node._retryOfGenTaskId) delete node._retryOfGenTaskId;
   node.genTaskId = _newGenTaskId();
   node.genTaskKind = 'content';
   // viz 后台：把 viz-bg 任务 id / genTaskId 记在节点上，刷新后 484 收编器据此翻回任务行。
@@ -373,6 +387,10 @@ async function _generateCustomNode(node, nodeSignal, opts) {
         stream: true,
         thinking: slotThinking,
         gen_task_id: node.genTaskId,
+        gen_task_kind: 'content',
+        canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId(),
+        node_id: String(node.id || ''),
+        ...(prevGenTaskId ? { retry_of: prevGenTaskId } : {}),
         parent_id: branchMeta.parentId,
         source_module: branchMeta.sourceModule,
         branch_type: branchMeta.branchType,
@@ -691,43 +709,58 @@ function _newGenTaskId() {
 }
 
 async function _reattachOneNode(node, entry) {
-  // 探活：服务端任务还在吗
+  // 探活：服务端任务还在吗（L5-09：区分 404 任务不存在 vs 断网/临时故障）
   let status = null;
+  let probeStatus = 0;
+  let probeNetworkError = false;
   try {
     const probe = await fetch('/api/generations/' + encodeURIComponent(entry.genTaskId), { cache: 'no-cache' });
+    probeStatus = probe.status;
     if (probe.ok) status = await probe.json();
-  } catch (e) { /* 服务端不在/断网：按 missing 处理 */ }
+  } catch (e) {
+    probeNetworkError = true;
+  }
   const live = (typeof _findGraphNodeTail === 'function' ? _findGraphNodeTail(node.id) : null) || node;
   if (!live || !live.busy || live.genTaskId !== entry.genTaskId) return; // 期间已被别的路结算
   if (!status) {
-    // 任务不在（服务重启/过期回收）：盘上草稿按旧中断结算口径落地（T275/T359）
+    if (probeNetworkError || (probeStatus !== 404 && probeStatus >= 500)) {
+      // 断网/服务暂时不可达：不提前清掉任务登记与草稿，保留待重试状态提示
+      if (typeof showToast === 'function') showToast('网络暂时不可达，保留生成状态待恢复');
+      return;
+    }
+    // 404 任务不在（服务重启/过期回收）：盘上草稿按旧中断结算口径落地（T275/T359）
     const settled = _settleInterruptedCustomNode(live);
     Object.assign(live, settled);
     _saveGraphNodeTail(live);
     _refreshWorkflowNodeStatusUi(live);
-    // 同页断网暂缓的后台 viz：任务已经不在服务端，结算它的任务行并让出名额；
-    // 刷新场景没有 job，这里是空转（行保持 interrupted）。
     if (typeof _taskResumeSettleForNode === 'function') _taskResumeSettleForNode(node.id, false);
-    // 撤假成果联动（2026-11-25）：续跑认领没发生时上一发是空转，等这颗节点的
-    // 工作流行在这里直接翻条目＋聚合收口——不然服务重启后那行永远「进行中」。
     if (typeof _taskFlipRunningEntriesForNode === 'function') _taskFlipRunningEntriesForNode(node.id, 'error');
     if (typeof _vizBgSettle === 'function') _vizBgSettle(node.id, 'error', '后台生成中断，可重试');
     return;
   }
-  // running/done 照常重接收尾；interrupted/error 也重接——重放缓冲把「屏幕上见过
-  // 的字」补到最新（盘上 400ms 拍总落后于服务端缓冲），流尾的 499 终帧让流抛错，
-  // 落到下方 catch 的旧口径结算：内容已是最新，草稿一字不丢。
-  // 只有还活着/刚跑完的任务才把面板行翻回「进行中」；重放已终态的不翻（假续跑）
+  const controller = new AbortController();
+  const realCancel = () => {
+    // 取消前先落已收 partial（避免 250ms 节流未落盘被回滚）
+    const curCancel = (typeof _findGraphNodeTail === 'function' ? _findGraphNodeTail(node.id) : null) || live;
+    if (curCancel) {
+      _saveGraphNodeTail(curCancel);
+    }
+    if (typeof _cancelServerGeneration === 'function') _cancelServerGeneration(entry.genTaskId);
+    controller.abort();
+  };
   let resumedTask = null;
   if ((status.state === 'running' || status.state === 'done')
       && typeof _taskResumeGenerationForNode === 'function') {
-    resumedTask = _taskResumeGenerationForNode(node.id);
+    resumedTask = _taskResumeGenerationForNode(node.id, {
+      genTaskId: entry.genTaskId,
+      canceller: realCancel,
+    });
+    if (resumedTask && typeof _taskBindCancel === 'function') {
+      _taskBindCancel(resumedTask.id, realCancel);
+    }
   }
-  const controller = new AbortController();
   // viz 后台续跑收编（2026-11-22）：续跑也要进 _vizBgJobs——占住上限名额，
-  // 并把 viz-bg 行的「停止」重绑到 vizBgCancel（E2E case 6b）。只认 viz-bg
-  // 行，别把工作流/普通节点行的 canceller 抢过来；同页断网暂缓的发射任务
-  // （vizBgHas 为真）也一并接管，避免它的 Promise 永远悬着、占住名额。
+  // 并把 viz-bg 行的「停止」重绑到 vizBgCancel（E2E case 6b）。
   if (typeof vizBgAdopt === 'function' && typeof _vizBgIsVizNode === 'function' && _vizBgIsVizNode(live)) {
     if (typeof vizBgHas === 'function' && vizBgHas(node.id)) {
       vizBgAdopt(live, { genTaskId: entry.genTaskId, controller });
@@ -774,14 +807,21 @@ async function _reattachOneNode(node, entry) {
     // live.content 由 250ms 节流渲染器写——抛错时定时器还没跑，盘上/内存里还是
     // 旧草稿。streamPartial 是本次重放收到的全文，比它长就采用（终态缓冲 ≥ 盘上）。
     const partial = (err && typeof err === 'object') ? String(err.streamPartial || '') : '';
-    if (cur && partial.length > String(cur.content || '').length) cur.content = partial;
+    if (cur) {
+      if (entry.kind === 'analysis') {
+        if (partial.length > String(cur.analysis || '').length) cur.analysis = partial;
+      } else if (partial.length > String(cur.content || '').length) {
+        cur.content = partial;
+      }
+    }
     if (cur && cur.busy) {
       if (err && err.name === 'AbortError') {
-        // 用户主动停（重接中点「停止生成」）：与调度路的 abort 口径一致——
-        // 回等待态、兜回上一版，不标失败
+        // L5-08：取消时不抹掉新收到的半成品，传 preservePartial=true 留作草稿
         cur.busy = false;
+        const hasNewPartial = entry.kind !== 'analysis' && partial.trim().length > 0;
+        // 484 + L5-08：显式点击停止统一回 waiting（abort 口径），同时 preservePartial 留住半成品草稿
         cur.status = 'waiting';
-        if (typeof _restoreWorkflowNodeVersion === 'function') _restoreWorkflowNodeVersion(cur);
+        if (typeof _restoreWorkflowNodeVersion === 'function') _restoreWorkflowNodeVersion(cur, hasNewPartial);
         _saveGraphNodeTail(cur);
         _refreshWorkflowNodeStatusUi(cur);
       } else {

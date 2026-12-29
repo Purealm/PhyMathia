@@ -252,6 +252,17 @@ async def _daily_backup_loop():
         await asyncio.sleep(3600)
 
 
+def _sweep_stale_busy_all_accounts() -> int:
+    from server import generation_tasks as _gen_tasks
+    total = 0
+    for account in _registered_accounts_safe():
+        try:
+            total += _gen_tasks.sweep_stale_busy_graphs(account)
+        except Exception as e:
+            logger.warning(f"stale busy sweep failed for account {account}: {e}")
+    return total
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     _app.state.http_client = http_client.get_http_client()
@@ -264,10 +275,22 @@ async def lifespan(_app: FastAPI):
         logger.error(f"startup interrupted-restore recovery failed: {e}")
     _migrate_kv_split_all_accounts()
     _migrate_model_keys_all_accounts()
+    try:
+        swept = await asyncio.to_thread(_sweep_stale_busy_all_accounts)
+        if swept:
+            logger.info(f"startup swept {swept} stale busy node(s) to interrupted")
+    except Exception as e:
+        logger.warning(f"startup stale busy sweep failed: {e}")
     daily_task = asyncio.create_task(_daily_backup_loop())
     try:
         yield
     finally:
+        # 幂等兜底：主入口由 _PhyMathiaServer.shutdown() 在等待在途请求之前先跑
+        try:
+            from server import generation_tasks as _gen_tasks
+            await _gen_tasks.flush_inflight(timeout=3.0)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"lifespan shutdown flush_inflight failed: {e}")
         daily_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await daily_task
@@ -584,6 +607,25 @@ def parse_args():
     return parser.parse_args()
 
 
+class _PhyMathiaServer(uvicorn.Server):
+    """L5-08：覆盖 uvicorn Server.shutdown()，在等待在途 SSE/HTTP 任务之前先触发
+    3s 硬上限落盘并取消在途生成——否则 timeout_graceful_shutdown 默认 None 会让
+    lifespan.shutdown 永远被长流挡住。"""
+
+    async def shutdown(self, sockets=None):
+        try:
+            from server import generation_tasks as _gen_tasks
+            res = await _gen_tasks.flush_inflight(timeout=3.0)
+            if res.get("cancelled") or res.get("flushed"):
+                logger.info(
+                    "graceful shutdown flushed %s in-flight generation(s), cancelled %s (timedOut=%s)",
+                    res.get("flushed", 0), res.get("cancelled", 0), res.get("timedOut", False),
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"graceful shutdown flush failed: {e}")
+        return await super().shutdown(sockets=sockets)
+
+
 if __name__ == "__main__":
     args = parse_args()
     # T211：文件日志在 banner 之前装配，启动横幅与后续 uvicorn 访问日志都进文件；
@@ -601,11 +643,28 @@ if __name__ == "__main__":
     logger.info("=" * 50)
     logger.info(f"访问地址: http://localhost:{args.port}")
 
-    uvicorn.run(
-        "main:app" if args.reload else app,
-        host="127.0.0.1",
-        port=args.port,
-        reload=args.reload,
-        workers=1,
-        **({"log_config": None} if _log_config is not None else {}),
-    )
+    _extra_uvicorn = {"log_config": None} if _log_config is not None else {}
+    if args.reload:
+        logger.warning(
+            "--reload 仅用于开发热重载：该模式由 uvicorn.run 接管，不走 _PhyMathiaServer.shutdown() 预落盘，"
+            "仅依赖 lifespan 停机兜底；日常运行请勿加 --reload"
+        )
+        uvicorn.run(
+            "main:app",
+            host="127.0.0.1",
+            port=args.port,
+            reload=True,
+            workers=1,
+            timeout_graceful_shutdown=3,
+            **_extra_uvicorn,
+        )
+    else:
+        _config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=args.port,
+            workers=1,
+            timeout_graceful_shutdown=3,
+            **_extra_uvicorn,
+        )
+        _PhyMathiaServer(_config).run()

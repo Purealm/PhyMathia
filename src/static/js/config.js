@@ -113,6 +113,14 @@ function lsKeys() {
   } catch (e) {}
   return out;
 }
+// 跨标签 storage 事件监听专用（L5-03）：非 default 账号物理键带 `u<8>_` 前缀，
+// 剥离后才可与逻辑键（'phymathia_*'）比对；属于其他账号命名空间的键返回 ''。
+function stripAccountLsPrefix(key) {
+  if (!key || typeof key !== 'string') return '';
+  if (!ACCOUNT_LS_PREFIX) return key;
+  return key.indexOf(ACCOUNT_LS_PREFIX) === 0 ? key.slice(ACCOUNT_LS_PREFIX.length) : '';
+}
+if (typeof window !== 'undefined') window.stripAccountLsPrefix = stripAccountLsPrefix;
 
 // 所有 /api/ 请求恒带 account_id（含 default——P1 拍板服务端只认它）。
 // 只重写「字符串 URL 且未带 account_id」的调用；Request 对象等少见形态保守

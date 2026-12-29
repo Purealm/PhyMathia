@@ -666,6 +666,13 @@ async function _regenWorkflowNodeContent(node, text, signal, oldContent) {
     stream: true,
     session_bucket: 'phymathia-module',
     thinking: getSlotThinkingForRole(role),
+    ...(node && node.genTaskId ? {
+      gen_task_id: node.genTaskId,
+      gen_task_kind: 'content',
+      canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || '',
+      node_id: String(node.id || ''),
+    } : {}),
+    ...(node && node._retryOfGenTaskId ? { retry_of: node._retryOfGenTaskId } : {}),
     ...(imgs ? { images: imgs } : {}),
   });
   const resp = typeof _sendWithImagesFallback === 'function'
@@ -709,6 +716,9 @@ async function _applyWorkflowNodeRegenerate(nodeId, text) {
   // 误报「节点还没有内容」）。
   if (node.kind === 'answer' && !node.manual && !node.socraticMeta && node.messageIndex < 0) {
     node.requirements = text.trim();
+    // L5-09：带字修订前清旧 genTaskId 并保留 retry_of，防刷新命中 1h TTL 内旧缓冲
+    if (typeof node.genTaskId === 'string' && node.genTaskId) node._retryOfGenTaskId = node.genTaskId;
+    delete node.genTaskId;
     if (typeof _saveCustomNodes === 'function') _saveCustomNodes();
     return runWorkflowNode(nodeId, true, false, null, true);
   }
@@ -720,7 +730,13 @@ async function _applyWorkflowNodeRegenerate(nodeId, text) {
   // 版本账（T339）：旧内容先抓出来当修订底稿（清空后 _regenWorkflowNodeContent 读不到
   // node.content 了），再收进账本、清空——修订期间节点从空白等待新版落地
   const revisionBase = String(node.content || '');
+  // L5-09：带字修订必须清旧 genTaskId 并换新 id，避免刷新重放旧 done 缓冲覆盖新内容
+  const prevGenTaskId = (typeof node.genTaskId === 'string' && node.genTaskId) ? node.genTaskId : '';
+  delete node.genTaskId;
   if (typeof _beginWorkflowNodeVersionCycle === 'function') _beginWorkflowNodeVersionCycle(node);
+  node.genTaskId = (typeof _newGenTaskId === 'function') ? _newGenTaskId() : '';
+  node.genTaskKind = 'content';
+  node._retryOfGenTaskId = prevGenTaskId || '';
   node.busy = true;
   node.status = 'running';
   if (typeof _saveCustomNodes === 'function') _saveCustomNodes();
@@ -731,7 +747,13 @@ async function _applyWorkflowNodeRegenerate(nodeId, text) {
   const taskId = (typeof _taskBeginNodeJob === 'function')
     ? _taskBeginNodeJob({ title: _regenNodeActionLabel(node), nodeId: nodeId, nodeKind: node.kind })
     : null;
-  if (taskId && typeof _taskBindCancel === 'function') _taskBindCancel(taskId, () => jobAbort.abort());
+  if (taskId && typeof _taskBindCancel === 'function') {
+    const activeGenId = node.genTaskId || '';
+    _taskBindCancel(taskId, () => {
+      if (activeGenId && typeof _cancelServerGeneration === 'function') _cancelServerGeneration(activeGenId);
+      jobAbort.abort();
+    });
+  }
   let done = false;
   try {
     const reply = await _regenWorkflowNodeContent(node, text, jobAbort.signal, revisionBase);
@@ -768,6 +790,7 @@ async function _applyWorkflowNodeRegenerate(nodeId, text) {
     }
     throw err;
   } finally {
+    delete node._retryOfGenTaskId;
     _regeneratingNodes.delete(nodeId);
     // T341：修订自己也是一条生成链——排在同颗节点后面的修订/生成要等它整条收尾。
     if (typeof _nodeGenEnd === 'function') _nodeGenEnd(nodeId);
