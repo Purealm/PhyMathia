@@ -27,6 +27,8 @@
 | `check_context_budget.mjs` | 检查 `AGENTS.md` / `backlog.md` / 日志摘要上下文字符预算 | `npm run check:ctx` |
 | `check_daily_summary.mjs` | 校验当日日志与日志摘要块 | 收尾自检内部调用 |
 | `check_ts_ratchet.mjs` | `@ts-check` 类型棘轮；基线 `ts_ratchet_baseline.json` 同目录 | `npm run check:ts-ratchet` |
+| `check_source_assertions.mjs` | T221 丙：冻结 C 类脆弱源码字面断言新增（存量只减不增，`--self-test` 自测，`--report` 看明细） | `npm run check:source-assertions` |
+| `check_quick_cards.mjs` | D-L6-9：三本主手册顶部唯一速查卡 ≤50 行/≤3000 字＋锚点＋历史节不删（无 `docs/dev` 跳过） | `npm run check:quick-cards` |
 | `check_innerhtml.mjs` | 扫描 `innerHTML` 未转义动态拼接，默认报告模式 | `npm run check:innerhtml` |
 | `style_debt.mjs` | CSS/JS 样式债务体检；`--check-important` 锁死 `!important` 上限 | `npm run check:important` |
 | `finish_check.mjs` | 收尾自检：上下文预算＋日志/摘要＋暂存区与本轮声明文件比对 | `npm run finish:check` |
@@ -35,6 +37,7 @@
 | `perf_gate.mjs` | 画布/渲染性能门禁（核心在 `scripts/lib/perf_gate.mjs`） | `npm run perf:gate` |
 | `ob_smoke.mjs` | 引导段冒烟 | 按需 |
 | `ts_ratchet_baseline.json` | `check_ts_ratchet.mjs` 基线数据 | — |
+| `source_assertions_baseline.json` | `check_source_assertions.mjs` 各文件 C 类断言存量基线（只减不增） | — |
 
 ### 现役领域回归（`review_*` / 专项）
 

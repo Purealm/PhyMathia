@@ -52,6 +52,8 @@ jobs:
           npm run check:types
           npm run check:ts-ratchet
           npm run check:load-order
+          npm run check:source-assertions
+          npm run check:quick-cards
           npm run check:ctx
           npm run check:important
           node scripts/build/bump_version.mjs --check
