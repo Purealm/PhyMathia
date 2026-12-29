@@ -16,7 +16,7 @@ import time
 
 import httpx
 
-from . import usage_stats
+from . import llm_transport, usage_stats
 from .llm_common import opencode_gateway_headers
 
 _client: httpx.AsyncClient | None = None
@@ -75,6 +75,8 @@ async def post_chat_completion(
     usage_kind: str,
     gateway_bucket: str,
     timeout=httpx.USE_CLIENT_DEFAULT,
+    retry_delays=None,
+    max_retries: int = 2,
 ) -> dict:
     """聊天补全出网样板（T222 收口三处复制：extract / describe / docs）。
 
@@ -99,19 +101,40 @@ async def post_chat_completion(
     # 缺省（USE_CLIENT_DEFAULT）时不传 timeout kwarg：与收口前的旧代码逐字节
     # 一致（不传＝走 client 默认），既有测试桩的 post() 也不必收这个参数
     request_kwargs = {} if timeout is httpx.USE_CLIENT_DEFAULT else {"timeout": timeout}
+    # 05B（L5-26）：重试策略复用唯一属主 llm_transport（超时/连接/408/429/5xx、Retry-After
+    # 优先、401/403/400 不重试、取消立即上抛）；失败仍原样抛 httpx 异常（兼容调用方与打桩）。
     t0 = time.monotonic()
-    try:
-        resp = await client.post(url, json=body, headers=headers, **request_kwargs)
-        resp.raise_for_status()
-        data = resp.json()
-    except (httpx.HTTPError, ValueError) as e:
-        usage_stats.record_failure(provider, model, usage_kind, "",
-                                   usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0))
-        raise
-    if data.get("usage"):
-        usage_stats.record_usage(provider, model, usage_kind, "", data["usage"],
-                                 duration_ms=usage_stats.elapsed_ms(t0))
-    return data
+    base_delays = tuple(retry_delays) if retry_delays is not None else llm_transport.DEFAULT_RETRY_DELAYS
+    max_r = max(0, int(max_retries))
+    for attempt in range(max_r + 1):
+        try:
+            resp = await client.post(url, json=body, headers=headers, **request_kwargs)
+            resp.raise_for_status()
+            data = resp.json()
+        except (asyncio.CancelledError,):
+            raise
+        except httpx.HTTPError as e:
+            resp_after = getattr(e, "response", None)
+            retry_after = None
+            if resp_after is not None:
+                retry_after = llm_transport.classify_transport_error(e, headers=getattr(resp_after, "headers", None))["retryAfter"]
+            if attempt < max_r and llm_transport.should_retry_same_model(e, False):
+                delay = llm_transport.compute_backoff_delay(attempt, retry_after, base_delays=base_delays)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continue
+            usage_stats.record_failure(provider, model, usage_kind, "",
+                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0))
+            raise
+        except ValueError as e:
+            usage_stats.record_failure(provider, model, usage_kind, "",
+                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0))
+            raise
+        if data.get("usage"):
+            usage_stats.record_usage(provider, model, usage_kind, "", data["usage"],
+                                     duration_ms=usage_stats.elapsed_ms(t0))
+        return data
+    raise RuntimeError("unreachable")
 
 
 __all__ = [

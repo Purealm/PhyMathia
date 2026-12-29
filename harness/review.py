@@ -129,6 +129,7 @@ from .llm_runtime import (  # 兼容导出：唯一属主为 harness.llm_runtime
     clamp_max_tokens,
     harness_session_bucket,
 )
+from server import llm_transport  # Q4 白名单模块：换备用/重试判定唯一策略（仅调 6 公开函数）
 from server import usage_stats  # 共享层：token 用量与缓存命中计量落盘
 
 from .core import (
@@ -466,24 +467,17 @@ def _lower_thinking_for_retry(target: Dict[str, Any]) -> bool:
     return True
 
 
-# 值得换模型的状态码：鉴权（401 可能是该 key 对上游无效）、超时、限流、上游 5xx。
-# 400 不换——请求体/参数问题换谁都没用（T95 拍板）。步骤 5 复核：本口径已覆盖
-# 「模型不可用/鉴权失败」；无 status_code 的网络类按 _fallback_worthy 视为可换。
-# 注意超过单次 review 总时限时任务会被 api 层取消，来不及再走备用候选——这是
-# 硬上限的代价，不再为兜底把用户等待时间翻倍。
-_FALLBACK_STATUS_CODES = (401, 408, 429, 500, 502, 503, 504)
+# 05B / D5-5：401/403/400 绝不换备用（不开 401 例外）；换备用仅限超时/连接失败/408/429/5xx
+# 且首正文未吐（首正文门由 review_graph 外层与 should_switch_fallback 双重把关）。
+_FALLBACK_STATUS_CODES = (408, 429, 500, 502, 503, 504)
 
 
 def _fallback_worthy(exc: BaseException) -> bool:
-    """HarnessError 是否属于「换备用模型可能成功」的失败。无 status_code
-    视为网络类（_call_model 已把 httpx 超时/断连归一成无码 HarnessError）。"""
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        return True
-    try:
-        return int(status) in _FALLBACK_STATUS_CODES
-    except (TypeError, ValueError):
-        return False
+    """是否值得换备用模型：委托唯一策略属主 llm_transport.should_switch_fallback。
+
+    无 status_code 但带结构化网络/超时/限流 code 的可换；纯无码未知错与 401/403/400 不换。
+    """
+    return llm_transport.should_switch_fallback(exc)
 
 
 def _journal_fallback(
@@ -632,7 +626,10 @@ async def _selfcheck_ops(snapshot: Dict[str, Any], instruction: str, ops: list, 
         if parsed is not None:
             return parsed
         return parse_selfcheck(raw["content"])
-    except HarnessError:
+    except HarnessError as exc:
+        # 05B：401/403 鉴权错误不做业务 json_mode 重试（换参数救不了错 Key，防叠乘白烧）
+        if getattr(exc, "status_code", None) in (401, 403) or getattr(exc, "code", "") == "upstream_auth":
+            return {"ok": True, "issues": [], "missing": [], "error": "自检密钥鉴权失败，已跳过"}
         try:
             _tick()
             raw = await llm_runtime._call_model(messages, model, 600, json_mode=llm_runtime._supports_json_mode(model["provider"]))
@@ -2107,6 +2104,7 @@ async def review_graph(
     candidate_count = 1 + len(fallback_candidates)
     fallback_used: Optional[Dict[str, str]] = None
     last_error: Optional[HarnessError] = None
+    preview_sent = {"hit": False}
     for candidate_index in range(candidate_count):
         if candidate_index > 0:
             candidate = fallback_candidates[candidate_index - 1]
@@ -2129,6 +2127,8 @@ async def review_graph(
                 "stage": "fallback",
                 "message": f"⚠ {resolved_model.get('model') or '主模型'} 调用失败，尝试备用模型 {switched.get('model') or '?'}…",
                 "attempt": 0,
+                # 05B：标记这是真正切换候选（区别于候选配置非法被跳过的提示），前端据此清预览防拼字
+                "reset": True,
             })
             _journal_fallback(journal, resolved_model, switched, last_error)
             resolved_model = switched
@@ -2200,8 +2200,12 @@ async def review_graph(
                 # on_delta 只在流式请求（progress 存在）时附带：测试桩/battery 的
                 # _call_model 桩是固定签名，多余的 kwargs 会让它们直接抛 TypeError
                 model_kwargs: Dict[str, Any] = {}
+                preview_sent = {"hit": False}  # 本轮是否已向用户吐过正文 delta（首正文门）
                 if progress is not None:
-                    model_kwargs["on_delta"] = lambda chunk: _emit({"type": "delta", "text": chunk})
+                    def _forward_delta(chunk, _flag=preview_sent):
+                        _flag["hit"] = True
+                        _emit({"type": "delta", "text": chunk})
+                    model_kwargs["on_delta"] = _forward_delta
                 # T412：空正文轮之后的重试使用压过思考档的副本；正常轮原样用
                 # resolved_model（critic/复述两处调用也仍用原档）。
                 attempt_model = retry_model or resolved_model
@@ -2219,7 +2223,17 @@ async def review_graph(
                         **model_kwargs,
                     )
                 except HarnessError as exc:
-                    if current_tools and mode == "auto":
+                    # 05B / L5-26：外层工具协议降级只对「400 工具参数不支持」生效且本轮未吐正文；
+                    # 401/403/429/5xx/超时不再外层重发（网络重试统一在 llm_transport 一层），杜绝叠乘白烧。
+                    _st = getattr(exc, "status_code", None)
+                    _code = getattr(exc, "code", "") or ""
+                    _tool_reject = (
+                        _st == 400 or _code == "upstream_bad_request"
+                        or (_st is None and not _code and re.search(
+                            r"\b400\b|tools?\s+(?:are\s+)?(?:not supported|unsupported|rejected)|tool_choice|不支持工具",
+                            str(exc), re.I) is not None)
+                    )
+                    if current_tools and mode == "auto" and _tool_reject and not preview_sent["hit"]:
                         if tool_choice == "required":
                             # 部分 provider（如 opencode 免费模型）不支持 required，先降级为 auto
                             logger.warning("tool_choice=required 失败，降级为 auto: %s", exc)
@@ -2351,9 +2365,9 @@ async def review_graph(
             return parse_failure
         except HarnessError as exc:
             last_error = exc
-            if candidate_index + 1 >= candidate_count or not _fallback_worthy(exc):
-                # 400 等确定性失败换谁都没用；没有更多候选也只能原样抛出
-                # （保持 api 层错误协议：HarnessError → 502 结构化 body）
+            _emitted_body = bool(preview_sent["hit"])
+            if candidate_index + 1 >= candidate_count or not _fallback_worthy(exc) or _emitted_body:
+                # 401/403/400 不换、首正文已吐不换（守 D5-5 防半截重跑）；没有更多候选原样抛出
                 raise
 
     if last_error is None:  # pragma: no cover - 有候选时上面必然先 return 或先 raise

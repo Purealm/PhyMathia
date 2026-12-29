@@ -320,13 +320,15 @@
 
   // 与 models.js 的 getActiveModelForRole / getSlotThinkingForRole 同口径（槽空跟随主槽）。
   window.getActiveModelForRole = function (role) {
+    if (!Object.prototype.hasOwnProperty.call(SLOT_KEYS, role)) return null;
     const cfg = loadModels();
     const active = cfg.active || {};
-    return resolveModel(active[SLOT_KEYS[role] || 'descriptor_model']);
+    return resolveModel(active[SLOT_KEYS[role]]);
   };
   window.getSlotThinkingForRole = function (role) {
+    if (!Object.prototype.hasOwnProperty.call(SLOT_KEYS, role)) return '';
     const active = (loadModels().active) || {};
-    if (active[SLOT_KEYS[role] || 'descriptor_model']) return active[role + '_thinking'] || '';
+    if (active[SLOT_KEYS[role]]) return active[role + '_thinking'] || '';
     if (role === 'agent') return '';
     return active.agent_thinking || '';
   };

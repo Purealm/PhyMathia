@@ -132,6 +132,7 @@ import { run as _tasks_panel } from '../frontend_smoke/tasks-panel.mjs';
 import { run as _harness_health } from '../frontend_smoke/harness-health.mjs';
 import { run as _workshop } from '../frontend_smoke/workshop.mjs';
 import { run as _serial_source_input } from '../frontend_smoke/serial-source-input.mjs';
+import { run as _serial_transport_05b } from '../frontend_smoke/serial-transport-05b.mjs';
 
 _recipes();
 _phi();
@@ -215,6 +216,8 @@ await _backup_quota();
 // 本机历史备份（#510①，2026-12-28）：自带收口线（统计文案＋逐会话 POST/空态/部分
 // 失败/跳过空键），整体换 fetch/document/showToast/AbortSignal 桩，用毕还原。
 await _backup_history();
+// 05B 统一传输/错误信封/首正文门/超时槽位行为回归：自带串行 await 与桩位还原，放在所有域收尾后
+await _serial_transport_05b();
 // T411 传染哨兵（全量收尾）：全流程跑完后桩位必须仍持有可序列化真函数
 _graph_stub_sentinel('全量收尾');
 await finish();

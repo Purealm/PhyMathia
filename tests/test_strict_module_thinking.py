@@ -67,3 +67,17 @@ class StrictModuleThinkingTest(RouteTestBase):
         body = self._post("learn", "")
         self.assertNotIn("reasoning_effort", body)
         self.assertEqual(body.get("max_tokens"), STRICT_MODULE_MAX_TOKENS)
+
+    def test_strict_module_max_tokens_is_hard_cap_and_on_thinking_clamps_floor(self):
+        # 05B / L5-32：max_tokens 硬上限（显式传更大值也压回 2000）；thinking='on' 映射成 {} 也压 floor
+        from server import models_routes
+        body, tp = models_routes._build_upstream_chat_body(
+            provider="deepseek", model_name="deepseek-reasoner",
+            messages=[{"role": "user", "content": "hi"}], stream=True,
+            payload={"thinking": "on", "max_tokens": 16000},
+            workflow_context={"target": {"kind": "module", "module": "socratic"}},
+            source_module="socratic", branch_type="socratic",
+        )
+        assert body["max_tokens"] == STRICT_MODULE_MAX_TOKENS
+        assert body.get("reasoning_effort") == "low", body
+        assert tp.get("reasoning_effort") == "low"

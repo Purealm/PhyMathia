@@ -142,7 +142,8 @@ class GenerationTask:
                 self.ended_at = time.time()
                 self.buffer_truncated = True
                 self.frames.append("data: " + json.dumps(
-                    {"error": 500, "detail": "生成超出服务端缓冲上限，内容被截断"},
+                    {"error": 500, "detail": "生成超出服务端缓冲上限，内容被截断",
+                     "code": "stream_buffer_limit", "retryable": True, "state": "error"},
                     ensure_ascii=False) + "\n\n")
                 self.frames.append("data: [DONE]\n\n")
                 self._cond.notify_all()
@@ -163,7 +164,8 @@ class GenerationTask:
             if state == "interrupted":
                 detail = error_detail or "生成已停止（后台任务被取消）"
                 self.frames.append("data: " + json.dumps(
-                    {"error": 499, "detail": detail}, ensure_ascii=False) + "\n\n")
+                    {"error": 499, "detail": detail, "code": "generation_interrupted",
+                     "retryable": True, "state": "interrupted"}, ensure_ascii=False) + "\n\n")
             if not self.frames or self.frames[-1].strip() != "data: [DONE]":
                 # 上游没吐 [DONE] 就断（错误/取消的正常断法）：补终帧，订阅端才有明确收口
                 self.frames.append("data: [DONE]\n\n")

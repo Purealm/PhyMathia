@@ -120,10 +120,6 @@ async function _generateAnalysis(node, nodeSignal) {
     if (!resp) {
       throw new Error('未配置 AI 模型，请在模型设置中配置');
     }
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error('HTTP ' + resp.status + ': ' + errText.substring(0, 200));
-    }
     await _streamAnalysisResponse(resp, node, question);
   } catch (err) {
     // 484：连接死亡（刷新/断网掐死 fetch）不结算，延时探活收编
@@ -239,15 +235,31 @@ async function _workflowImageDataUrls(node, route) {
   return dataUrls.length ? dataUrls : null;
 }
 
+// 带图去图重发判定（L5-30 窄化）：只处理「本地 413 整包过大」或「图片相关 400/404/422」；
+// 401/403/429 与取消信号绝不去图重发（L5-30 前任意 4xx 都去图，401 多烧一次无意义调用）。
+function _shouldRetryWithoutImages(err) {
+  if (!err || err.name === 'AbortError' || err.code === 'generation_interrupted') return false;
+  const msg = String(err.message || '');
+  const m = /^API (\d{3}):/.exec(msg);
+  const localSt = Number(err.status || err.httpStatus || (m ? m[1] : 0)) || 0;
+  const upSt = Number(err.upstreamStatus || 0) || 0;
+  if (localSt === 401 || localSt === 403 || localSt === 429
+      || upSt === 401 || upSt === 403 || upSt === 429
+      || err.code === 'upstream_auth' || err.code === 'upstream_rate_limit') return false;
+  if (localSt === 413 || upSt === 413) return true;
+  const candidateSt = upSt || localSt;
+  if (candidateSt !== 400 && candidateSt !== 404 && candidateSt !== 422) return false;
+  if (err.code && /image/i.test(String(err.code))) return true;
+  return /image|图片|图像|多模态|视觉|vision|multimodal/i.test(msg);
+}
+
 // 附图发送的回落骨架（全发送链共用一支，T381）：send(images) 由调用方决定拼哪种
-// 请求体；有图被上游 4xx 拒（非视觉模型收到 image_url 常整请求 400）就去图重发
-// 一次并提示开 OCR；5xx/网络错原样抛，不吞真实故障。无图时 first 即唯一一次。
+// 请求体；仅图片相关 4xx/413 去图重发一次并提示开 OCR；401/403/429/5xx/网络错原样抛。
 async function _sendWithImagesFallback(images, send) {
   try {
     return await send(images);
   } catch (err) {
-    const m = /^API (\d{3}):/.exec(String((err && err.message) || ''));
-    if (!images || !m || m[1][0] !== '4') throw err;
+    if (!images || !_shouldRetryWithoutImages(err)) throw err;
     const retry = await send(null);
     if (typeof showToast === 'function') showToast(WORKFLOW_IMAGE_4XX_TOAST);
     return retry;
@@ -412,10 +424,6 @@ async function _generateCustomNode(node, nodeSignal, opts) {
     if (!resp) {
       throw new Error('未配置 AI 模型，请在模型设置中配置');
     }
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error('HTTP ' + resp.status + ': ' + errText.substring(0, 200));
-    }
     let streamError = null;
     let streamFinishReason = '';
     try {
@@ -441,10 +449,11 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       const vizCarrier = (node.kind === 'module' && node.moduleKey === 'viz')
         || !!(recipe && recipe.content_kind === 'html_iframe');
       const partial = String((err && err.streamPartial) || '');
-      // 超时断流的半成品兜底（T359）：上游字出完却不断连是「内容多半已经全了」的断法，
-      // 按未跑完入账落地——屏幕上的字不消失，用户看得见、可再点重新生成；viz 载体半页
-      // HTML 不可用，仍走下面的归一+重试/兜回旧版。
-      if (failedLive && !vizCarrier && err && err.name === 'TimeoutError' && partial.trim()) {
+      // 半成品兜底（T359 + 05B L5-28 扩展）：原仅 TimeoutError 保留 partial，现普通断流、
+      // SSE 错误帧与本地中断（AbortError/499）也保留已收正文半截——status 标 error（未跑完
+      // 可重试）并补 inputHash 防链上自动重跑覆盖；首正文前失败（无 partial）仍走下方原逻辑。
+      // viz 载体半页 HTML 不可用，仍走下面的归一+重试/兜回旧版。
+      if (failedLive && !vizCarrier && err && partial.trim()) {
         const salvage = node.kind === 'module' ? _cleanBlankNodeContent(failedLive, partial) : partial;
         failedLive.content = salvage.trim() ? salvage : partial;
         failedLive.summary = _graphSummary(failedLive.content);
@@ -458,7 +467,11 @@ async function _generateCustomNode(node, nodeSignal, opts) {
         _commitWorkflowNodeVersion(failedLive);
         _saveGraphNodeTail(failedLive);
         _refreshWorkflowNodeStatusUi(failedLive);
-        if (typeof showToast === 'function') showToast('连接超时，已保留内容，可重试');
+        if (typeof showToast === 'function') {
+          if (err.name === 'TimeoutError') showToast('连接超时，已保留内容，可重试');
+          else if (err.name === 'AbortError' || err.interrupted) showToast('已停止，保留已生成内容');
+          else showToast('连接中断，已保留内容，可重试');
+        }
         return;
       }
       if (failedLive) {

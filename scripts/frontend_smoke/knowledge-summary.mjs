@@ -571,8 +571,9 @@ check('chat：推理通道不混进正文（混进去 → 整轮知识提取被�
     throw new Error('正文累加口径缺失（只认 delta.content）');
   }
   if (!src.includes('assistantReasoning')) throw new Error('推理通道未单独攒');
-  if (!src.includes('assistantContent = assistantReasoning')) {
-    throw new Error('模型只吐推理、正文为空时的兜底缺失（会留一个空气泡）');
+  // 05B / L5-28 改口径：空正文绝不拿思考过程回填充数（思考冒充回答落库/提取危害更大）
+  if (src.includes('assistantContent = assistantReasoning')) {
+    throw new Error('05B 禁止空正文用 reasoning 回填：思考过程冒充正文会落库并污染知识提取');
   }
   // 被闸门跳过时必须让用户知道原因：静默正是这场事故最坑的地方
   const feat = fs.readFileSync('src/static/js/chat-features.js', 'utf8');

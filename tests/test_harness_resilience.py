@@ -91,6 +91,49 @@ def _call_with_sequence(sequence, *, model=None, on_delta=None, delays=(0, 0), c
                 [{"role": "user", "content": "hi"}], dict(model or MODEL), 100, on_delta=on_delta))
 
 
+def _make_status_exc(status, msg=""):
+    err = review_mod.HarnessError(msg or f"upstream {status}")
+    err.status_code = status
+    return err
+
+
+class _SseScript:
+    def __init__(self, lines, exc=None):
+        self.lines = list(lines)
+        self.exc = exc
+
+
+class _SseCtxResp:
+    status_code = 200
+    headers = {"content-type": "text/event-stream"}
+
+    def __init__(self, script):
+        self._s = script
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def aiter_lines(self):
+        for line in self._s.lines:
+            yield line
+        if self._s.exc is not None:
+            raise self._s.exc
+
+
+class _SseClient:
+    def __init__(self, scripts):
+        self._scripts = list(scripts)
+        self.calls = 0
+
+    def stream(self, method, url, json=None, headers=None, timeout=None):
+        self.calls += 1
+        script = self._scripts.pop(0)
+        return _SseCtxResp(script)
+
+
 class CallModelRetryTest(unittest.TestCase):
     def test_429_retry_then_success(self):
         client, result = _call_with_sequence([_err(429), _err(429), _ok("恢复")])
@@ -160,43 +203,35 @@ class CallModelRetryTest(unittest.TestCase):
         self.assertEqual(client.calls, 3)
 
     def test_stream_without_delta_retries(self):
-        calls = {"n": 0}
-
-        async def fake_stream(client_, url, headers, body, on_delta):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                err = review_mod.HarnessError("模型返回 503: busy")
-                err.status_code = 503
-                raise err
-            return {"content": "恢复"}, None
-
-        with mock.patch.object(llm_runtime_mod, "_stream_chat_completions", fake_stream), \
-                mock.patch.object(llm_runtime_mod, "get_http_client", lambda: object()), \
+        # 05B：在真实属主 llm_transport/http_client 层面喂假 SSE 流验证首正文前断流可重试
+        seq = [
+            _SseScript([], exc=_make_status_exc(503, "busy")),
+            _SseScript(['data: {"choices":[{"delta":{"content":"恢复"}}]}', "data: [DONE]"]),
+        ]
+        fake_client = _SseClient(seq)
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: fake_client), \
                 mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             result = asyncio.run(llm_runtime_mod._call_model(
                 [{"role": "user", "content": "hi"}], dict(MODEL), 100, on_delta=lambda c: None))
         self.assertEqual(result["content"], "恢复")
-        self.assertEqual(calls["n"], 2)
+        self.assertEqual(fake_client.calls, 2)
 
     def test_stream_after_delta_never_retries(self):
-        calls = {"n": 0}
-
-        async def fake_stream(client_, url, headers, body, on_delta):
-            calls["n"] += 1
-            on_delta("已经发出的半句")
-            err = review_mod.HarnessError("模型返回 429: busy")
-            err.status_code = 429
-            raise err
-
-        with mock.patch.object(llm_runtime_mod, "_stream_chat_completions", fake_stream), \
-                mock.patch.object(llm_runtime_mod, "get_http_client", lambda: object()), \
+        # 已吐正文 delta 后断流绝不重发：只开 1 次流、半截只回调 1 次、错误带 429 状态码上抛
+        seq = [
+            _SseScript(['data: {"choices":[{"delta":{"content":"已经发出的半句"}}]}'],
+                       exc=_make_status_exc(429, "busy")),
+        ]
+        fake_client = _SseClient(seq)
+        deltas = []
+        with mock.patch.object(llm_runtime_mod, "get_http_client", lambda: fake_client), \
                 mock.patch.object(llm_runtime_mod, "_RETRY_DELAYS", (0, 0)):
             with self.assertRaises(review_mod.HarnessError) as ctx:
                 asyncio.run(llm_runtime_mod._call_model(
-                    [{"role": "user", "content": "hi"}], dict(MODEL), 100, on_delta=lambda c: None))
-        # 已吐增量再重试会把同一段文字重复发给前端，必须直接抛
+                    [{"role": "user", "content": "hi"}], dict(MODEL), 100, on_delta=deltas.append))
         self.assertEqual(ctx.exception.status_code, 429)
-        self.assertEqual(calls["n"], 1)
+        self.assertEqual(fake_client.calls, 1)
+        self.assertEqual(deltas, ["已经发出的半句"])
 
 
 def _create_node_result():
@@ -258,13 +293,34 @@ class FallbackModelTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["fallback_used"], {"provider": "opencode", "model": "backup"})
 
-    def test_401_switches_to_backup_model(self):
-        """步骤 5 复核：鉴权失败是「明确不可用」，用户开了开关就换备用模型。"""
+    def test_401_never_switches_to_backup_model(self):
+        """D5-5 附项（05B 改拍）：401 不开备用切换例外——既不重试也不换备用，原样抛 401。"""
         seen = []
-        result = _run_review(_switchable_fake(_http_error(401), seen), fallbacks=[dict(BACKUP)])
-        self.assertEqual(seen[-1], "backup")
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["fallback_used"]["model"], "backup")
+        with self.assertRaises(review_mod.HarnessError) as ctx:
+            _run_review(_switchable_fake(_http_error(401), seen), fallbacks=[dict(BACKUP)])
+        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertEqual(seen, ["primary"])
+
+    def test_403_and_first_content_never_switch_backup_model(self):
+        seen = []
+        with self.assertRaises(review_mod.HarnessError):
+            _run_review(_switchable_fake(_http_error(403), seen), fallbacks=[dict(BACKUP)])
+        self.assertEqual(seen, ["primary"])
+        seen.clear()
+
+        # 首正文门：主模型已吐出正文 delta 后再失败，绝不换备用从头跑
+        async def partial_then_fail(messages, model, max_tokens, tools=None, tool_choice=None,
+                                    json_mode=False, on_delta=None):
+            seen.append(model["model"])
+            if on_delta is not None:
+                on_delta("已吐出的半句正文")
+            raise _http_error(503)()
+
+        events = []
+        with self.assertRaises(review_mod.HarnessError):
+            _run_review(partial_then_fail, fallbacks=[dict(BACKUP)], progress=events.append)
+        self.assertEqual(seen, ["primary"])
+        self.assertFalse(any(e.get("stage") == "fallback" for e in events))
 
     def test_408_timeout_switches_to_backup_model(self):
         seen = []
@@ -283,7 +339,8 @@ class FallbackModelTest(unittest.TestCase):
         seen = []
 
         def _net():
-            return review_mod.HarnessError("模型请求失败: connection reset")
+            # 05B：网络连接类错误由传输层标注结构化 code 后可切备用；裸无码未知错不再盲目切
+            return review_mod.HarnessError("模型请求失败: connection reset", code="upstream_connect")
 
         result = _run_review(_switchable_fake(_net, seen), fallbacks=[dict(BACKUP)])
         self.assertEqual(result["status"], "ok")
@@ -369,16 +426,18 @@ class SanitizeFallbackModelsTest(unittest.TestCase):
 
 class FallbackWorthyTest(unittest.TestCase):
     def test_status_code_classification(self):
-        for status in (401, 408, 429, 500, 502, 503, 504):
+        for status in (408, 429, 500, 502, 503, 504):
             err = review_mod.HarnessError("x")
             err.status_code = status
             self.assertTrue(review_mod._fallback_worthy(err), status)
-        for status in (400, 403, 404, 422):
+        for status in (400, 401, 403, 404, 422):
             err = review_mod.HarnessError("x")
             err.status_code = status
             self.assertFalse(review_mod._fallback_worthy(err), status)
-        # 无 status_code＝网络类，值得换模型
-        self.assertTrue(review_mod._fallback_worthy(review_mod.HarnessError("connection reset")))
+        # 无 status_code 且无结构化 code 的未知错不乱切；带明确网络 code 的可切
+        self.assertFalse(review_mod._fallback_worthy(review_mod.HarnessError("connection reset")))
+        self.assertTrue(review_mod._fallback_worthy(
+            review_mod.HarnessError("connection reset", code="upstream_connect")))
 
 
 class ErrorKindTest(unittest.TestCase):

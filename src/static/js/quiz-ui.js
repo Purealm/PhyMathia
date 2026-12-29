@@ -131,12 +131,18 @@ async function openSessionQuizFromGlobal(sessionId) {
   openQuiz('session');
 }
 
+// 05B：评分与单题解析各有独立可中止控制器，关弹窗/新请求即停上游不空烧 token
+let quizScoreController = null;
+let quizExplainController = null;
+
 function closeQuiz() {
   const overlay = document.getElementById('quizModal');
   if (overlay) {
     overlay.classList.remove('active');
     overlay.hidden = true;
   }
+  if (quizScoreController) { try { quizScoreController.abort(); } catch (e) {} }
+  if (quizExplainController) { try { quizExplainController.abort(); } catch (e) {} }
   document.body.style.overflow = '';
 }
 
@@ -681,7 +687,11 @@ ${getLevelOnlyPrompt()}
 {"scores":{"physics":7,"math":8,"connection":9,"clarity":8},"feedback":"一句到三句中文反馈","evidence":"得分的关键依据","missing":"学生没有覆盖的要点","advice":"下一步建议"}`;
   const userContent = `知识点上下文：\n${knowledgeContext}\n\n问题：${question.prompt}\n\n学生回答：\n${answer}\n\n请评分。`;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 30000) : null;
+  if (quizScoreController) { try { quizScoreController.abort(); } catch (e) {} }
+  quizScoreController = controller;
+  // L5-30：评分不再硬掐 30s——服务端 180s 总钟 + 190s 字节看门狗（_readModelStream）兜底，
+  // 另设 190s 整体保护且起表在 fetch 之后不抢跑。
+  let timer = null;
   try {
     // #640：改 base_url 后首次上传失败时，先补传配置再发，避免本条按服务端旧地址发出
     if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
@@ -704,7 +714,15 @@ ${getLevelOnlyPrompt()}
         stream: true
       })
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      const _errText = await resp.text();
+      let _errJson = null;
+      try { _errJson = JSON.parse(_errText); } catch (_e) {}
+      throw typeof phyMakeApiError === 'function'
+        ? phyMakeApiError(resp.status, _errJson || _errText.slice(0, 300), 'HTTP ' + resp.status)
+        : new Error('HTTP ' + resp.status);
+    }
+    if (controller) timer = setTimeout(() => { try { controller.abort(); } catch (e) {} }, (typeof QUIZ_AI_TIMEOUT_MS !== 'undefined' ? QUIZ_AI_TIMEOUT_MS : 190000));
     const raw = await _readModelStream(resp);
     // 首个平衡花括号对象：贪婪 \{[\s\S]*\} 在模型输出多段 JSON
     // 或前后缀含 } 时会解析失败
@@ -725,9 +743,11 @@ ${getLevelOnlyPrompt()}
     };
   } catch (e) {
     console.warn('Open answer scoring failed:', e);
-    return { ..._localScoreOpenAnswer(question, answer), feedback: 'AI 评分暂时不可用，已用本地启发式评分。' };
+    const why = e && e.name === 'AbortError' ? '已取消' : _quizFriendlyError(e);
+    return { ..._localScoreOpenAnswer(question, answer), feedback: 'AI 评分暂时不可用（' + why + '），已用本地启发式评分。' };
   } finally {
     if (timer) clearTimeout(timer);
+    if (quizScoreController === controller) quizScoreController = null;
   }
 }
 
@@ -801,7 +821,10 @@ async function _readModelStream(resp, onProgress) {
   let buffer = '';
   let content = '';
   while (true) {
-    const { done, value } = await reader.read();
+    // 05B：答题四条流统一接 190s 字节静默看门狗（服务端 180s 先报错）
+    const { done, value } = typeof _readStreamChunk === 'function'
+      ? await _readStreamChunk(reader)
+      : await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     const parts = buffer.split('\n\n');
@@ -813,9 +836,14 @@ async function _readModelStream(resp, onProgress) {
         if (dataStr === '[DONE]') continue;
         try {
           const data = JSON.parse(dataStr);
-          if (data.error) throw new Error(data.error.detail || data.error.message || JSON.stringify(data.error));
-          const choice = data.choices?.[0];
-          const part = choice?.delta?.content || choice?.message?.content || '';
+          if (data && data.error) {
+            // 05B：读顶层 detail + 结构化 code/retryable（旧版只读 data.error.detail 常只抛「500」）
+            throw typeof phyErrorFromStreamFrame === 'function'
+              ? phyErrorFromStreamFrame(data)
+              : new Error(data.detail || (data.error && data.error.detail) || String(data.error));
+          }
+          const choice = data && data.choices && data.choices[0];
+          const part = (choice && choice.delta && choice.delta.content) || (choice && choice.message && choice.message.content) || '';
           if (part) content += part;
         } catch (e) {
           if (e instanceof SyntaxError) continue;
@@ -834,7 +862,10 @@ async function _readModelStream(resp, onProgress) {
       try {
         const j = JSON.parse(trimmed);
         const detail = j.detail || j.error && (j.error.message || JSON.stringify(j.error)) || '';
-        if (detail) throw new Error(String(detail));
+        if (detail) {
+          if (typeof phyMakeApiError === 'function' && j.code) throw phyMakeApiError(j.error || 200, j, String(detail));
+          throw new Error(String(detail));
+        }
       } catch (e) {
         if (!(e instanceof SyntaxError)) throw e;
       }
@@ -881,12 +912,16 @@ async function askQuizExplain() {
     return;
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (quizExplainController) { try { quizExplainController.abort(); } catch (e) {} }
+  quizExplainController = controller;
   try {
     // #640：题目解析请求同样先补传配置（与评分/出题同口径）
     if (typeof syncModelsConfigBeforeSend === 'function') await syncModelsConfigBeforeSend();
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      ...(controller ? { signal: controller.signal } : {}),
       body: JSON.stringify({
         messages: [
           {
@@ -905,7 +940,14 @@ async function askQuizExplain() {
         stream: true
       })
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      const _errText = await resp.text();
+      let _errJson = null;
+      try { _errJson = JSON.parse(_errText); } catch (_e) {}
+      throw typeof phyMakeApiError === 'function'
+        ? phyMakeApiError(resp.status, _errJson || _errText.slice(0, 300), 'HTTP ' + resp.status)
+        : new Error('HTTP ' + resp.status);
+    }
     const raw = await _readModelStream(resp);
     if (!stillSameQuestion()) return;
     const cleaned = String(raw || '')
@@ -921,7 +963,11 @@ async function askQuizExplain() {
     if (!stillSameQuestion()) return;
     quizState.explaining = false;
     quizState.explainText = _localQuizExplain(question);
-    quizState.explainError = 'AI 暂时不可用，已显示本地解析';
+    quizState.explainError = (e && e.name === 'AbortError')
+      ? '已停止 AI 解析，已显示本地解析'
+      : ('AI 暂时不可用（' + _quizFriendlyError(e) + '），已显示本地解析');
+  } finally {
+    if (quizExplainController === controller) quizExplainController = null;
   }
   renderQuiz();
 }

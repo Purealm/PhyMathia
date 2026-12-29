@@ -116,14 +116,14 @@ let quizAiRequestId = 0;
 
 let quizAiController = null;
 
-// 出题请求超时：推理类模型生成整份 JSON 题库常超 60s，默认放宽到 3 分钟；
-// 可通过 localStorage['phymathia_quiz_timeout_ms'] 自定义（30s~10min）
+// 出题请求空闲超时：05B 起默认 190s 字节静默兜底（服务端 180s 上游静默先报错，前端只兜底；
+// 不抢在服务端总钟前误判），可通过 localStorage['phymathia_quiz_timeout_ms'] 自定义（30s~10min）
 const QUIZ_AI_TIMEOUT_MS = (() => {
   try {
     const v = parseInt(localStorage.getItem('phymathia_quiz_timeout_ms'), 10);
     if (v >= 30000 && v <= 600000) return v;
   } catch (e) {}
-  return 180000;
+  return 190000;
 })();
 
 const QUIZ_REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30, 60];
@@ -148,32 +148,47 @@ let quizBank = null;
 let quizAiLastError = '';
 
 function _quizFriendlyError(msg) {
-  const s = String(msg || '');
-  if (/abort/i.test(s)) return '请求超时（' + Math.round(QUIZ_AI_TIMEOUT_MS / 1000) + ' 秒无响应）';
+  const e = msg && typeof msg === 'object' ? msg : null;
+  const s = String(e ? (e.message || '') : (msg || ''));
+  const code = String((e && e.code) || '');
+  // 05B：优先按后端 code 分流（不再正则抠中文 detail）
+  if (code === 'generation_interrupted') return '已手动停止';
+  if (code === 'upstream_auth' || code === 'key_masked') return 'API Key 无效或未生效（401）';
+  if (code === 'upstream_rate_limit') return '请求过于频繁（429 限流）';
+  if (code === 'upstream_timeout') return '模型响应超时，请重试或换模型';
+  if (code === 'upstream_connect' || code === 'upstream_disconnect') return '连不上模型服务，请检查网络或 API 地址';
+  if (code === 'upstream_bad_request' || code === 'invalid_params') return '模型拒绝了请求参数（400），请检查模型设置';
+  if (code === 'upstream_server_error' || code === 'upstream_http_error' || code === 'upstream_stream_error') return '模型服务端错误';
+  if (/abort/i.test(s)) return e && e.name === 'AbortError' ? '已手动停止' : ('请求超时（' + Math.round(QUIZ_AI_TIMEOUT_MS / 1000) + ' 秒无响应）');
   if (/authentication|api[_ ]?key|401/i.test(s)) return 'API Key 无效或未生效（401）';
   if (/insufficient|balance|402/i.test(s)) return '账户余额不足（402）';
   if (/429|rate[- ]?limit/i.test(s)) return '请求过于频繁（429 限流）';
-  if (/HTTP 5\d\d/i.test(s)) return '模型服务端错误';
+  if (/HTTP 5\d\d/i.test(s) || /上游返回 5\d\d/i.test(s)) return '模型服务端错误';
   return s.slice(0, 120) || '未知错误';
 }
 
-// 出题请求的中止守卫：空闲超时（每收到一段数据就续期，流式生成再慢也不会被误杀），
-// 另有 10 分钟绝对上限兜底。之前是对整个请求硬掐超时，推理类模型生成整份题库必被误杀。
+// 出题请求的中止守卫：05B 起空闲计时不再在创建时抢跑——补传配置与发请求的时间不计入，
+// 由调用方在收到响应头后调 arm()（或首帧数据 bump()）才开始计空闲；默认 190s 让服务端
+// 180s 先说话。另有 10 分钟绝对上限兜底。
 function _quizAbortGuard(controller) {
-  if (!controller) return { bump() {}, dispose() {} };
+  if (!controller) return { bump() {}, arm() {}, dispose() {} };
   const idleMs = QUIZ_AI_TIMEOUT_MS;
-  let idle = null, total = null, done = false;
+  let idle = null, total = null, done = false, started = false;
   const fire = (why) => {
     if (done) return;
     done = true;
     quizAiLastError = why;
     try { controller.abort(); } catch (e) {}
   };
-  const armIdle = () => { idle = setTimeout(() => fire('请求超时（连续 ' + Math.round(idleMs / 1000) + ' 秒无响应）'), idleMs); };
-  armIdle();
+  const armIdle = () => {
+    if (done) return;
+    started = true;
+    idle = setTimeout(() => fire('请求超时（连续 ' + Math.round(idleMs / 1000) + ' 秒无响应）'), idleMs);
+  };
   total = setTimeout(() => fire('生成总时长超过 10 分钟，已中止'), 600000);
   return {
-    bump() { if (!done) { if (idle) clearTimeout(idle); armIdle(); } },
+    arm() { if (!done && !started) armIdle(); },
+    bump() { if (!done && started) { if (idle) clearTimeout(idle); armIdle(); } },
     dispose() { done = true; if (idle) clearTimeout(idle); if (total) clearTimeout(total); }
   };
 }

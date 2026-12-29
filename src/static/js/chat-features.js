@@ -657,8 +657,20 @@
     }
 
     function _isRateLimitError(err) {
+      if (err && (err.code === 'upstream_rate_limit' || Number(err.upstreamStatus) === 429 || Number(err.status) === 429)) return true;
       const msg = String((err && err.message) || err || '').toLowerCase();
       return msg.includes('429') || msg.includes('rate limit') || msg.includes('freeusagelimiterror') || msg.includes('free usage limit');
+    }
+
+    // L5-31 / #616 05B 边界：401/403/400 不驱动跨模型兜底（html→agent 也不再盲切）；
+    // 其余趟数/阈值仍守 #616/#635 拍板中口径不抢跑。
+    function _vizErrorBlocksModelSwitch(err) {
+      if (typeof phyIsNonFallbackError === 'function') return phyIsNonFallbackError(err);
+      if (!err) return false;
+      const st = Number(err.status || err.httpStatus || 0);
+      const ust = Number(err.upstreamStatus || 0);
+      return err.code === 'upstream_auth' || err.code === 'upstream_bad_request'
+        || st === 401 || st === 403 || st === 400 || ust === 401 || ust === 403 || ust === 400;
     }
 
     function _sameModelService(a, b) {
@@ -739,6 +751,7 @@
             throw (err && err.name === 'AbortError') ? err : _makeVizAbortError();
           }
           lastError = err;
+          if (_vizErrorBlocksModelSwitch(err)) throw err;
           const next = models[index + 1];
           // 同一个上游服务已经明确限流时，继续用同服务另一个模型只会再撞一次 429。
           if (_isRateLimitError(err) && next && _sameModelService(model, next)) {
@@ -760,31 +773,37 @@
       const decoder = new TextDecoder();
       let buffer = '';
       let content = '';
-      while (true) {
-        if (signal && signal.aborted) {
-          try { reader.cancel(); } catch (e) { /* 已结束忽略 */ }
-          throw _makeVizAbortError();
-        }
-        // 读帧静默看门狗（T359）：这条读流喂的是画布侧的 viz 生成/带字修订，上游字出完
-        // 却不断连时 for-await 永不结束、节点一直转圈。走 graph-workflow 的同一支看门狗
-        // （超时取消读流抛 TimeoutError，落各调用方既有 catch）；函数缺席时退回裸读。
-        const { done, value } = typeof _readStreamChunk === 'function'
-          ? await _readStreamChunk(reader)
-          : await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split('\n\n');
-        buffer = parts.pop();
-        for (const part of parts) {
-          for (const line of part.split('\n')) {
-            if (!line.startsWith('data: ')) continue;
-            const dataStr = line.slice(6).trim();
-            if (dataStr === '[DONE]') continue;
-            try {
-              const data = JSON.parse(dataStr);
+      try {
+        while (true) {
+          if (signal && signal.aborted) {
+            try { reader.cancel(); } catch (e) { /* 已结束忽略 */ }
+            throw _makeVizAbortError();
+          }
+          // 读帧静默看门狗（T359）：这条读流喂的是画布侧的 viz 生成/带字修订，上游字出完
+          // 却不断连时 for-await 永不结束、节点一直转圈。走 graph-workflow 的同一支看门狗
+          // （超时取消读流抛 TimeoutError，落各调用方既有 catch）；函数缺席时退回裸读。
+          const { done, value } = typeof _readStreamChunk === 'function'
+            ? await _readStreamChunk(reader)
+            : await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop();
+          for (const part of parts) {
+            for (const line of part.split('\n')) {
+              if (!line.startsWith('data: ')) continue;
+              const dataStr = line.slice(6).trim();
+              if (dataStr === '[DONE]') continue;
+              let data = null;
+              try { data = JSON.parse(dataStr); } catch (e) { continue; }
+              if (!data || typeof data !== 'object') continue;
               if (data.error) {
-                const errMsg = data.detail || data.error?.detail || data.error?.message || JSON.stringify(data.error);
-                throw new Error('AI 流式返回错误：' + errMsg);
+                // 05B：结构化错误字段透传（code/retryable/upstreamStatus/state），正文与错误分离
+                const err = typeof phyErrorFromStreamFrame === 'function'
+                  ? phyErrorFromStreamFrame(data)
+                  : new Error('AI 流式返回错误：' + (data.detail || JSON.stringify(data.error)));
+                err.streamPartial = content;
+                throw err;
               }
               if (info && Array.isArray(data.choices)) {
                 for (const choice of data.choices) {
@@ -799,11 +818,13 @@
                 content += delta.content;
                 if (typeof onProgress === 'function') onProgress(null, content.length);
               }
-            } catch (e) {
-              if (e && e.message && e.message.indexOf('AI 流式返回错误') === 0) throw e;
             }
           }
         }
+      } catch (err) {
+        // 非超时断流/超时/取消也挂上已收正文 partial，调用方按首正文门决定是否保留半截
+        if (err && typeof err === 'object' && !err.streamPartial && content) err.streamPartial = content;
+        throw err;
       }
       return content;
     }

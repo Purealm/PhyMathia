@@ -776,7 +776,16 @@ async function _applyWorkflowNodeRegenerate(nodeId, text) {
     // 忙账就地结清（与 _generateCustomNode 的 catch 同口径）：失败→「失败」徽标可重试；
     // 中止→旧内容一字未动，回「完成」。重绘从快照重建，账必须读画布上活着的那个
     const liveErr = _findGraphNodeTail(nodeId);
-    if (liveErr) {
+    const partialRegen = String((err && err.streamPartial) || '');
+    if (liveErr && partialRegen.trim()) {
+      // 05B / L5-28：带字修订已吐半截后断流，保留半截入版本账（旧版仍在 ‹› 前一格可回），
+      // 不静默洗掉用户眼前内容；无 partial 的失败/中止仍兜回上一版。
+      liveErr.content = partialRegen;
+      liveErr.summary = typeof _graphSummary === 'function' ? _graphSummary(liveErr.content) : partialRegen.slice(0, 120);
+      liveErr.busy = false;
+      liveErr.status = 'error';
+      if (typeof _commitWorkflowNodeVersion === 'function') _commitWorkflowNodeVersion(liveErr);
+    } else if (liveErr) {
       liveErr.busy = false;
       liveErr.status = aborted ? 'done' : 'error';
       // 版本账（T339）：生成前旧内容已收账、content 已清空，中止/失败兜回上一版

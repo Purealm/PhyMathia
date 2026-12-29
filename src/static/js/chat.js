@@ -577,11 +577,6 @@
           throw new Error('未配置 AI 模型，请在模型设置中配置');
         }
 
-        if (!resp.ok) {
-          const errText = await resp.text();
-          throw new Error(`HTTP ${resp.status}: ${errText.substring(0, 200)}`);
-        }
-
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
@@ -598,7 +593,10 @@
         }
 
         while (true) {
-          const { done, value } = await reader.read();
+          // 05B：接入 190s 字节静默看门狗（不恢复 4 分钟正文看门狗；缺席环境退回裸读）
+          const { done, value } = typeof _readStreamChunk === 'function'
+            ? await _readStreamChunk(reader)
+            : await reader.read();
           if (done) break;
 
           buffer += decoder.decode(value, { stream: true });
@@ -612,70 +610,79 @@
               const dataStr = line.slice(6).trim();
               if (dataStr === '[DONE]') continue;
 
-                try {
-                  const data = JSON.parse(dataStr);
-                  if (data.error) {
-                    // 后端错误帧形如 {error: <状态码数字>, detail: '...'}，对齐 chat-features.js collectStreamText 的读法；
-                    // 错误文本照旧并入正文，画布节点上直接可见
-                    const errMsg = data.detail || data.error?.detail || data.error?.message || JSON.stringify(data.error);
-                    assistantContent += '\n\n⚠️ ' + errMsg;
-                    streamingAssistant.content = assistantContent;
-                    scheduleGraphStreamRender();
-                    continue;
-                  }
-                  if (typeof data.progress === 'number') {
-                    const pct = Math.max(progressPercent, data.progress);
-                    const label = data.progress >= 30 || currentStage === 'waiting'
-                      ? '正在生成回答'
-                      : (progressLabel || '正在生成回答');
-                    _setProgress(pct, label);
-                  }
-                  if (data.usage) _streamMeterUsage(streamMeter, data.usage);
-                  const choice = data.choices?.[0];
-                  const delta = choice?.delta;
-                  if (!delta) continue;
+              // 05B / L5-28：JSON 解析异常不再吞掉；错误帧绝不拼进正文，直接抛结构化错误
+              // 走外层 catch（不落错误文本、不触发知识提取、保留已收半截正常正文）。
+              let data;
+              try {
+                data = JSON.parse(dataStr);
+              } catch (parseErr) {
+                const badFrame = new Error('上游返回了无法解析的响应帧');
+                badFrame.code = 'stream_parse_error';
+                throw badFrame;
+              }
+              if (data && data.phy_reset) {
+                // 传输层在首正文前重试：清掉重试前的临时思考预览累计
+                assistantReasoning = '';
+                continue;
+              }
+              if (data && data.error) {
+                throw typeof phyErrorFromStreamFrame === 'function'
+                  ? phyErrorFromStreamFrame(data)
+                  : new Error(data.detail || String(data.error));
+              }
+              if (typeof data.progress === 'number') {
+                const pct = Math.max(progressPercent, data.progress);
+                const label = data.progress >= 30 || currentStage === 'waiting'
+                  ? '正在生成回答'
+                  : (progressLabel || '正在生成回答');
+                _setProgress(pct, label);
+              }
+              if (data.usage) _streamMeterUsage(streamMeter, data.usage);
+              const choice = data.choices?.[0];
+              if (choice && choice.finish_reason) streamFinishReason = String(choice.finish_reason);
+              const delta = choice?.delta;
+              if (!delta) continue;
 
-                  if (delta.role === 'tool') {
-                    if (currentStage !== 'tool') showProgress('tool', Math.max(progressPercent, PROGRESS_PHASE.tool.percent), '正在调用工具');
-                    continue;
-                  }
-                  if (delta.tool_calls) {
-                    if (currentStage !== 'tool') showProgress('tool', Math.max(progressPercent, PROGRESS_PHASE.tool.percent), '正在调用工具');
-                    continue;
-                  }
-                  if (delta.role === 'tool_done') {
-                    // 处理生成的文件（如交互式HTML）
-                    const fileMatch = delta.content?.match(/__PHYMATHIA_FILE__:(.+)__/);
-                    if (fileMatch) {
-                      try {
-                        const fileInfo = JSON.parse(fileMatch[1]);
-                        if (fileInfo.file_url) {
-                          assistantContent += `\n\n[交互式可视化](${fileInfo.file_url})\n`;
-                          streamingAssistant.content = assistantContent;
-                          scheduleGraphStreamRender();
-                        }
-                        console.log('[ToolDone] File info:', fileInfo);
-                      } catch(e) { console.warn('[ToolDone] Parse error:', e); }
+              if (delta.role === 'tool') {
+                if (currentStage !== 'tool') showProgress('tool', Math.max(progressPercent, PROGRESS_PHASE.tool.percent), '正在调用工具');
+                continue;
+              }
+              if (delta.tool_calls) {
+                if (currentStage !== 'tool') showProgress('tool', Math.max(progressPercent, PROGRESS_PHASE.tool.percent), '正在调用工具');
+                continue;
+              }
+              if (delta.role === 'tool_done') {
+                // 处理生成的文件（如交互式HTML）
+                const fileMatch = delta.content?.match(/__PHYMATHIA_FILE__:(.+)__/);
+                if (fileMatch) {
+                  try {
+                    const fileInfo = JSON.parse(fileMatch[1]);
+                    if (fileInfo.file_url) {
+                      assistantContent += `\n\n[交互式可视化](${fileInfo.file_url})\n`;
+                      streamingAssistant.content = assistantContent;
+                      scheduleGraphStreamRender();
                     }
-                    continue;
-                  }
-                  if (delta.content || delta.reasoning_content) {
-                    if (currentStage !== 'generating') showProgress('generating', Math.max(progressPercent, PROGRESS_PHASE.generating.percent), '正在生成回答');
-                    _streamMeterAddDelta(streamMeter, delta);
-                    // 两个通道分开攒：只有 content 进正文，reasoning_content 留在旁边
-                    // （旧写法 `delta.content || delta.reasoning_content` 会把思维链灌进正文）
-                    if (delta.content) assistantContent += delta.content;
-                    else assistantReasoning += delta.reasoning_content;
-                    streamingAssistant.content = assistantContent;
-                    const streamProgress = _streamProgressFromContent(assistantContent);
-                    if (streamProgress.percent > progressPercent) _setProgress(streamProgress.percent, streamProgress.label);
-                    streamChunkCount++;
-                    if (streamChunkCount % 4 === 0) {
-                      await new Promise(resolve => setTimeout(resolve, 0));
-                    }
-                    scheduleGraphStreamRender();
-                  }
-                } catch (e) {}
+                    console.log('[ToolDone] File info:', fileInfo);
+                  } catch(e) { console.warn('[ToolDone] Parse error:', e); }
+                }
+                continue;
+              }
+              if (delta.content || delta.reasoning_content) {
+                if (currentStage !== 'generating') showProgress('generating', Math.max(progressPercent, PROGRESS_PHASE.generating.percent), '正在生成回答');
+                _streamMeterAddDelta(streamMeter, delta);
+                // 两个通道分开攒：只有 content 进正文，reasoning_content 留在旁边
+                // （旧写法 `delta.content || delta.reasoning_content` 会把思维链灌进正文）
+                if (delta.content) assistantContent += delta.content;
+                else assistantReasoning += delta.reasoning_content;
+                streamingAssistant.content = assistantContent;
+                const streamProgress = _streamProgressFromContent(assistantContent);
+                if (streamProgress.percent > progressPercent) _setProgress(streamProgress.percent, streamProgress.label);
+                streamChunkCount++;
+                if (streamChunkCount % 4 === 0) {
+                  await new Promise(resolve => setTimeout(resolve, 0));
+                }
+                scheduleGraphStreamRender();
+              }
             }
           }
         }
@@ -684,10 +691,14 @@
         streamMeter = null;
         _setProgress(90, '正在整理回答');
 
-        // 模型只吐了推理通道、正文一个字都没有时退回思维链：宁可显示思维链，也别给一个
-        // 空节点（这种轮次知识提取照旧会被闸门拒收——那是对的，思维链不是知识）
-        if (!assistantContent.trim() && assistantReasoning.trim()) {
-          assistantContent = assistantReasoning;
+        // 05B / L5-28：空正文绝不再拿 reasoning（思考过程）回填充数——纯思考或空回复
+        // 按失败上抛，不生成正常回答、不触发知识提取；思考耗尽预算给专用提示。
+        if (!assistantContent.trim()) {
+          const emptyErr = new Error(streamFinishReason === 'length'
+            ? '思考耗尽输出预算，建议换模型'
+            : '模型没有返回正文内容，请重试或换模型');
+          emptyErr.code = streamFinishReason === 'length' ? 'finish_length_empty' : 'upstream_empty_content';
+          throw emptyErr;
         }
 
         if (assistantContent) {
@@ -822,7 +833,37 @@
           }
         } else {
           console.error('Chat error:', err);
-          if (typeof showToast === 'function') showToast('回答失败：' + err.message);
+          // 05B / A-10：首正文已吐后断流/出错，保留已收正常半截并标中断（不把错误文本拼进正文，
+          // 也不触发知识提取或后台补可视化）；一帧正文都没收到则只提示失败。
+          if (assistantContent.trim()) {
+            streamingAssistant = null;
+            const ts = Date.now();
+            const wasSocraticBranch = currentBranch === 'socratic';
+            const assistantMeta = { ...branchMeta };
+            if (wasSocraticBranch) {
+              assistantMeta.branch = 'socratic';
+              assistantMeta.branchId = assistantMeta.branchId || currentBranchId;
+            }
+            const partialMessage = {
+              role: 'assistant',
+              content: assistantContent,
+              timestamp: ts,
+              duration: progressStartTime ? (Date.now() - progressStartTime) : null,
+              aborted: true,
+              interrupted: true,
+              errorCode: (err && err.code) || '',
+              ...assistantMeta,
+            };
+            if (sourceSessionId === currentSessionId) {
+              chatHistory.push(partialMessage);
+              await saveCurrentSession();
+            } else if (typeof appendMessageToSession === 'function') {
+              await appendMessageToSession(sourceSessionId, partialMessage);
+            }
+            if (typeof showToast === 'function') showToast('连接中断，已保留已生成内容，可重试');
+          } else {
+            if (typeof showToast === 'function') showToast('回答失败：' + (err && err.message ? err.message : '未知错误'));
+          }
         }
       } finally {
         cancelPendingGraphRender();

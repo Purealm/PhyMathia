@@ -663,3 +663,67 @@ window.pmPickerSync = pmPickerSync;
 window.pmPickerToggle = pmPickerToggle;
 window.pmPickerPick = pmPickerPick;
 window.pmPickerCloseAll = pmPickerCloseAll;
+
+// ===== 05B / A-10.4 统一错误信封解析（前后端共享 code/retryable 口径）=====
+// 前端一律优先读 code/retryable/upstreamStatus，不再靠正则从中文 detail 里猜错误类别。
+function phyMakeApiError(status, body, fallbackMessage) {
+  const isObj = !!(body && typeof body === 'object');
+  const obj = isObj ? body : {};
+  let detail = '';
+  if (typeof body === 'string') detail = body;
+  else if (typeof obj.detail === 'string') detail = obj.detail;
+  else if (obj.detail && typeof obj.detail === 'object') detail = String(obj.detail.message || obj.detail.reason || '');
+  else if (obj.error && typeof obj.error === 'object') detail = String(obj.error.message || obj.error.detail || '');
+  else if (obj.message) detail = String(obj.message);
+  if (!detail) detail = String(fallbackMessage || (status ? 'HTTP ' + status : '请求失败'));
+  const st = Number(status || obj.status || (isObj ? obj.error : 0) || 0) || 0;
+  const msg = st ? ('API ' + st + ': ' + detail) : detail;
+  const err = new Error(msg);
+  err.status = st || undefined;
+  err.httpStatus = st || undefined;
+  err.code = String(obj.code || (obj.error && typeof obj.error === 'object' && obj.error.code) || '');
+  if (typeof obj.retryable === 'boolean') err.retryable = obj.retryable;
+  err.upstreamStatus = obj.upstreamStatus || (obj.error && typeof obj.error === 'object' ? obj.error.upstreamStatus : null) || undefined;
+  const ra = obj.retryAfter !== undefined ? obj.retryAfter : obj.retryAfterMs !== undefined ? obj.retryAfterMs / 1000 : null;
+  if (ra !== null && ra !== undefined) {
+    err.retryAfter = Number(ra);
+    err.retryAfterMs = Math.round(Number(ra) * 1000);
+  }
+  if (obj.state) err.state = String(obj.state);
+  return err;
+}
+
+function phyErrorFromStreamFrame(data) {
+  const rawErr = data && data.error;
+  const num = typeof rawErr === 'number' ? rawErr : (rawErr && Number(rawErr.code) || 500);
+  const detail = (data && (typeof data.detail === 'string' && data.detail))
+    || (rawErr && typeof rawErr === 'object' && (rawErr.message || rawErr.detail))
+    || ('AI 流式返回错误（' + String(num || '') + '）');
+  const err = phyMakeApiError(num === 499 ? 499 : (num || 500), Object.assign({}, data, { detail }), detail);
+  err.isStreamError = true;
+  if (!err.code && num === 499) err.code = 'generation_interrupted';
+  if (err.code === 'generation_interrupted' || num === 499 || err.state === 'interrupted') {
+    err.interrupted = true;
+    if (!err.code) err.code = 'generation_interrupted';
+    err.state = err.state || 'interrupted';
+  }
+  if (!err.code && num >= 500 && num < 600) err.code = 'upstream_stream_error';
+  return err;
+}
+
+// 401/403/400、鉴权/参数码与取消信号：绝不驱动跨模型兜底或去图重发等盲目旁路
+function phyIsNonFallbackError(err) {
+  if (!err) return false;
+  if (err.name === 'AbortError' || err.code === 'generation_interrupted' || err.state === 'interrupted') return true;
+  const codes = ['upstream_auth', 'upstream_bad_request', 'invalid_params', 'key_masked', 'origin_locked', 'target_forbidden', 'generation_interrupted'];
+  if (err.code && codes.indexOf(err.code) >= 0) return true;
+  const st = Number(err.status || err.httpStatus || 0);
+  if (st === 400 || st === 401 || st === 403) return true;
+  const ust = Number(err.upstreamStatus || 0);
+  if (ust === 400 || ust === 401 || ust === 403) return true;
+  return false;
+}
+
+window.phyMakeApiError = phyMakeApiError;
+window.phyErrorFromStreamFrame = phyErrorFromStreamFrame;
+window.phyIsNonFallbackError = phyIsNonFallbackError;

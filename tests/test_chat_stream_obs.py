@@ -210,23 +210,29 @@ def test_task_stream_obs_pure_reasoning_length_zero_content():
 
 
 def test_stream_error_midway_records_partial_obs_in_failure():
+    # 05B 首正文门：已吐正文 delta.content 后断流绝不自动重发（防重复渲染/重复扣费），
+    # 保留已收半截、记一次 partial obs 失败账，并下发带 code/retryable/state 的结构化错误帧与 [DONE]。
     lines = [
         _sse({"choices": [{"delta": {"reasoning_content": "前半段思考"}}]}),
+        _sse({"choices": [{"delta": {"content": "已吐半截正文"}}]}),
         httpx.ReadError("simulated reset"),
     ]
 
     async def scenario():
         fake = _FakeStreamClient(lines)
         with mock.patch.object(models_routes.http_client, "get_http_client", return_value=fake), \
+             mock.patch.object(models_routes, "_CHAT_RETRY_DELAYS", (0, 0)), \
              mock.patch.object(models_routes.usage_stats, "record_failure") as rf, \
              mock.patch.object(models_routes.usage_stats, "record_usage") as rec:
             resp = await models_routes.api_models_chat(_FakeRequest(_payload(None)))
             got = await _drain(resp)
-            assert '"error"' in got  # 错误帧照旧透传下发
+            assert '"error"' in got and '"code"' in got and "data: [DONE]" in got
+            assert got.count("已吐半截正文") == 1  # 半截正文未被清空也未重发重复拼接
             rec.assert_not_called()
             rf.assert_called_once()
             obs = rf.call_args.kwargs["obs"]
-            assert obs["reasoning_chars"] == len("前半段思考") and obs["ttfc_ms"] is None
+            assert obs["reasoning_chars"] == len("前半段思考")
+            assert obs["content_chars"] == len("已吐半截正文") and obs["ttfc_ms"] is not None
         await _stop_sweeper()
 
     asyncio.run(scenario())

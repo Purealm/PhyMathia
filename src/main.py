@@ -39,6 +39,7 @@ for _path in (_SRC_DIR, _ROOT_DIR):
 
 from server import http_client  # noqa: E402  共享层：HTTP 客户端单例（lifespan 建连/收尾）
 from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/token 估算唯一事实源
+from server import llm_transport  # noqa: E402  共享层：统一传输错误信封异常处理器（05B）
 from server import usage_stats  # noqa: E402  共享层：token 用量与缓存命中计量落盘
 
 from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, storage, trash  # noqa: F401
@@ -455,6 +456,16 @@ async def _storage_read_error_handler(request: Request, exc: json_io.StorageRead
             "path": Path(exc.path).name,
         },
         headers={"X-Phymathia-Storage-Corrupt": "1"},
+    )
+
+
+@app.exception_handler(llm_transport.TransportHTTPError)
+async def _llm_transport_http_error_handler(request: Request, exc: llm_transport.TransportHTTPError):
+    """05B / A-10.4：开流前上游错误统一结构化信封（detail 恒中文串，另带 code/retryable 等）。"""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.envelope(),
+        headers=exc.response_headers(),
     )
 
 

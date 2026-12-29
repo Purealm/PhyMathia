@@ -445,7 +445,15 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
         stream: true
       })
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      const _errText = await resp.text();
+      let _errJson = null;
+      try { _errJson = JSON.parse(_errText); } catch (_e) {}
+      throw typeof phyMakeApiError === 'function'
+        ? phyMakeApiError(resp.status, _errJson || _errText.slice(0, 300), 'HTTP ' + resp.status)
+        : new Error('HTTP ' + resp.status);
+    }
+    if (guard && typeof guard.arm === 'function') guard.arm();
     const raw = await _readModelStream(resp, received => {
       if (guard) guard.bump();
       // 取 max 保证单调：循环出题第 i 张画布的流式进度不得把上一张攒下的进度打回去
@@ -471,9 +479,12 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
     }
     return questions.length >= 2 ? questions : null;
   } catch (e) {
-    // 记录友好原因，供 aiNotice 提示展示（否则用户只能看到泛泛的“请检查 Key”）
-    quizAiLastError = quizAiLastError || (e && e.name === 'AbortError' ? '请求超时' : _quizFriendlyError(e && e.message));
-    if (e && e.name === 'AbortError') console.warn('AI quiz generation timed out or superseded');
+    // 记录友好原因，供 aiNotice 提示展示（05B：按 code 分流；手动/取代取消不再误报「请求超时」，
+    // 且被新请求取代的旧请求不回写共享 quizAiLastError 污染新请求）
+    if (requestId === undefined || requestId === quizAiRequestId) {
+      quizAiLastError = quizAiLastError || (e && e.name === 'AbortError' ? '已手动停止' : _quizFriendlyError(e));
+    }
+    if (e && e.name === 'AbortError') console.warn('AI quiz generation stopped or superseded');
     else console.warn('AI quiz generation failed:', e);
     return null;
   } finally {
@@ -925,7 +936,15 @@ async function _aiVerifyQuizQuestions(pool, questions) {
         stream: true
       })
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) {
+      const _errText = await resp.text();
+      let _errJson = null;
+      try { _errJson = JSON.parse(_errText); } catch (_e) {}
+      throw typeof phyMakeApiError === 'function'
+        ? phyMakeApiError(resp.status, _errJson || _errText.slice(0, 300), 'HTTP ' + resp.status)
+        : new Error('HTTP ' + resp.status);
+    }
+    if (guard && typeof guard.arm === 'function') guard.arm();
     const raw = await _readModelStream(resp, received => {
       if (guard) guard.bump();
       if (quizState) quizState.aiProgress = Math.min(98, 90 + Math.round(received / 800 * 8));
@@ -961,8 +980,8 @@ async function _aiVerifyQuizQuestions(pool, questions) {
     }
     return verified.length >= 2 ? verified : null;
   } catch (e) {
-    quizAiLastError = quizAiLastError || (e && e.name === 'AbortError' ? '请求超时' : _quizFriendlyError(e && e.message));
-    if (e && e.name === 'AbortError') console.warn('AI quiz verification timed out or superseded');
+    quizAiLastError = quizAiLastError || (e && e.name === 'AbortError' ? '已手动停止' : _quizFriendlyError(e));
+    if (e && e.name === 'AbortError') console.warn('AI quiz verification stopped or superseded');
     else console.warn('AI quiz verification failed:', e);
     return null;
   } finally {

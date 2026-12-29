@@ -1064,7 +1064,9 @@ function getModelById(id) {
 }
 
 function getActiveModelForRole(role) {
-  const id = activeModels[SLOT_MODEL_KEYS[role] || 'descriptor_model'];
+  // L5-32：未知 role 不再静默落到 descriptor_model（防配方写错槽位拿到公式描述模型）
+  if (!Object.prototype.hasOwnProperty.call(SLOT_MODEL_KEYS, role)) return null;
+  const id = activeModels[SLOT_MODEL_KEYS[role]];
   if (!id) return null;
   return getModelById(id);
 }
@@ -1075,6 +1077,7 @@ function getActiveModelForRole(role) {
 // 让路，但同一份 '' 在其余五槽表示「跟随主槽」，一值两义让界面显示与实际发送打架。
 // 现在六个功能一律跟随主槽；Φ 面板按钮仍是显式覆盖出口（harness-run 的短路优先级）。
 function getSlotThinkingForRole(role) {
+  if (!Object.prototype.hasOwnProperty.call(SLOT_MODEL_KEYS, role)) return '';
   const own = activeModels[SLOT_MODEL_KEYS[role]] ? getModelById(activeModels[SLOT_MODEL_KEYS[role]]) : null;
   if (own) return activeModels[role + '_thinking'] || '';
   if (role === 'agent') return '';
@@ -1609,6 +1612,12 @@ function confirmDeleteModel(id) {
 
 async function proxyChatWithModel(model, body, signal) {
   await syncModelsConfigBeforeSend();
+  // 补传共享配置期间用户已取消：不再发出主模型请求（共享补传本身不绑单次 signal）
+  if (signal && signal.aborted) {
+    const abortErr = new Error('已取消');
+    abortErr.name = 'AbortError';
+    throw abortErr;
+  }
   const resp = await fetch('/api/models/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1619,19 +1628,26 @@ async function proxyChatWithModel(model, body, signal) {
       api_key: '',
       model: model.model,
       base_url: model.baseUrl,
-      // 思考档位：调用方按槽位传（getSlotThinkingForRole）；未传时回落条目遗留字段
-      // （迁移前的旧备份/未刷新页面场景），两者皆空＝跟随模型默认不发参
-      thinking: body.thinking || model.thinking || '',
       device_id: (typeof getDeviceId === 'function' ? getDeviceId() : ''),
       // 网关会话分桶：没有聊天会话 id 的旧格式调用按功能落稳定桶
       // （后端按 session_bucket 白名单消毒后用作 x-opencode-session）；
       // proxyChat（分支/苏格拉底发送）传的是 session_id，优先级更高
       session_bucket: body.session_bucket || 'phymathia-web',
       ...body,
+      // 思考档位放展开之后：防 body 自带 thinking:undefined 把计算值覆盖丢字段
+      // （hub 回退：body.thinking → 条目遗留 thinking → ''，continent-core 契约保留）
+      thinking: (body && body.thinking) || model.thinking || '',
+      model_config_id: (body && body.model_config_id) || model.id || '',
     }),
   });
   if (!resp.ok) {
+    // 05B：解析后端结构化错误信封（detail 中文 + code/retryable/upstreamStatus/retryAfter）
     const errText = await resp.text();
+    let parsed = null;
+    try { parsed = JSON.parse(errText); } catch (e) { parsed = null; }
+    if (typeof phyMakeApiError === 'function') {
+      throw phyMakeApiError(resp.status, parsed || errText.slice(0, 300), '模型请求失败');
+    }
     throw new Error(`API ${resp.status}: ${errText.substring(0, 200)}`);
   }
   return resp;

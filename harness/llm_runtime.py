@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from server import llm_transport
 from server import model_auth
 from server import usage_stats  # 共享层：token 用量与缓存命中计量落盘
 from server.http_client import get_http_client
@@ -43,12 +44,21 @@ class HarnessError(RuntimeError):
         *,
         status_code: Optional[int] = None,
         http_status: Optional[int] = None,
+        code: Optional[str] = None,
+        retryable: Optional[bool] = None,
+        error_kind: Optional[str] = None,
     ):
         super().__init__(message)
         if status_code is not None:
             self.status_code = int(status_code)
         if http_status is not None:
             self.http_status = int(http_status)
+        if code is not None:
+            self.code = code
+        if retryable is not None:
+            self.retryable = bool(retryable)
+        if error_kind is not None:
+            self.error_kind = error_kind
 
 
 # harness 无会话上下文，按进程派生稳定 id（2026-10-01 起降级为兜底桶）：
@@ -96,7 +106,10 @@ def harness_session_bucket(raw: str):
 # 毫秒级封顶防止上游给出离谱等待。测试用 monkeypatch 注入 (0, 0) 免真睡。
 _RETRY_DELAYS = (1.0, 3.0)
 _RETRY_AFTER_CAP = 30.0
-_RETRYABLE_STATUS_CODES = (429, 503)
+# D5-5 统一重试码表（超时/连接失败另由传输层按异常类型识别）；网络循环本体在 llm_transport
+_RETRYABLE_STATUS_CODES = (408, 429, 500, 502, 503, 504)
+# L5-26：拆 connect=10s 与 read=90s，避免 connect 也占满 90s 挤压 review 180s 总钟
+_HARNESS_TIMEOUT = httpx.Timeout(90.0, connect=10.0)
 
 
 def _parse_retry_after(resp) -> Optional[float]:
@@ -141,6 +154,16 @@ def _resolve_model(model: Optional[Dict[str, Any]], account: str = "default") ->
     base_url = str(model.get("base_url") or model.get("baseUrl") or "").strip()
     api_key = str(model.get("api_key") or model.get("apiKey") or "").strip()
     model_config_id = str(model.get("model_config_id") or model.get("modelConfigId") or "").strip()
+    # L5-32 / A-10：model_config_id 由服务端共享 models.json 回填 canonical provider/model/base_url
+    # （模型与密钥同源，不只拿 id 补钥却按前端临时字符串发模型名）；存储损坏异常不吞，照常上抛。
+    if model_config_id:
+        entries = model_auth.read_models_entries(account)
+        matched = next((m for m in entries if str(m.get("id") or "") == model_config_id), None)
+        if matched is not None:
+            provider = str(matched.get("provider") or provider).strip()
+            model_name = str(matched.get("model") or model_name).strip()
+            if not base_url:
+                base_url = str(matched.get("baseUrl") or matched.get("base_url") or "").strip()
     # 统一四级密钥解析（server.model_auth.resolve_request_api_key）：
     # 请求显式新 key → 当前账号 auth.json 按 model_config_id / provider 补钥（含 origin 锁）→ .env 兜底
     try:
@@ -173,7 +196,7 @@ def _resolve_model(model: Optional[Dict[str, Any]], account: str = "default") ->
         base_url = validate_model_target(provider, base_url, env_key_used)
     except ValueError as exc:
         raise HarnessError(str(exc)) from exc
-    return {
+    resolved = {
         "provider": provider,
         "model": model_name,
         "base_url": base_url,
@@ -182,6 +205,9 @@ def _resolve_model(model: Optional[Dict[str, Any]], account: str = "default") ->
         # 固定签名）；相位默认在 review_graph 里补，这里只认模型条目自带值。
         "thinking": str(model.get("thinking") or ""),
     }
+    if model_config_id:
+        resolved["model_config_id"] = model_config_id
+    return resolved
 
 
 def _apply_thinking_default(target: Dict[str, Any], thinking: str) -> None:
@@ -226,127 +252,49 @@ def _sanitize_fallback_models(raw: Any) -> Optional[list]:
     return cleaned or None
 
 
+def _transport_exc_to_harness_error(exc: BaseException) -> HarnessError:
+    """把 llm_transport 的传输异常适配为 Φ HarnessError（不 import 非白名单类名）。"""
+    detail = str(getattr(exc, "detail", "") or exc)
+    err = HarnessError(
+        detail,
+        status_code=getattr(exc, "upstream_status", None),
+        code=getattr(exc, "code", None),
+        retryable=getattr(exc, "retryable", None),
+        error_kind=getattr(exc, "error_kind", None),
+    )
+    partial = str(getattr(exc, "partial_content", "") or "")
+    if partial:
+        err.partial_content = partial
+    retry_after = getattr(exc, "retry_after", None)
+    if retry_after is not None:
+        err.retry_after = retry_after
+    return err
+
+
 async def _stream_chat_completions(client, url: str, headers: dict, body: dict, on_delta):
-    """流式拉取入口：400 降级链与 main.py 代理侧同型、同序——先剥
-    stream_options（只牺牲计量帧），再剥思考参数（配错供应商只是设置不生效），
-    都不牺牲对话本身。任一级降级都打 warning 日志（可观测），实际拉取见
-    _stream_chat_completions_once。"""
-    thinking_keys = [
-        key for key in ("reasoning_effort", "enable_thinking", "thinking", "think")
-        if key in body
-    ]
-    for attempt in range(3):
-        try:
-            return await _stream_chat_completions_once(client, url, headers, body, on_delta)
-        except HarnessError as exc:
-            if getattr(exc, "status_code", None) != 400:
-                raise
-            if attempt == 0 and "stream_options" in body:
-                body.pop("stream_options", None)
-                logger.warning("harness: upstream rejected stream_options, retried without it")
-                continue
-            if thinking_keys:
-                for key in thinking_keys:
-                    body.pop(key, None)
-                logger.warning(
-                    "harness: upstream rejected thinking params %s, retried without them",
-                    sorted(thinking_keys),
-                )
-                thinking_keys = []
-                continue
-            raise
+    """流式拉取兼容入口（05B 起委托 llm_transport：三级 400 阶梯由传输层统一执行）。
+
+    保留此函数名供既有直测/兼容调用（如 `test_stream_options_downgrade_on_400`）；
+    自身不再写重试循环，返回 `(message dict, usage or None)`。
+    """
+    try:
+        res = await llm_transport.stream_chat_completion(
+            url, headers=headers, body=dict(body or {}), stream=True,
+            timeout=_HARNESS_TIMEOUT, client=client, on_delta=on_delta, max_retries=0,
+        )
+    except HarnessError:
+        raise
+    except Exception as exc:
+        raise _transport_exc_to_harness_error(exc) from exc
+    message = dict(res.get("message") or {})
+    if not message and not res.get("content"):
+        raise HarnessError("模型响应缺少有效内容")
+    return message, res.get("usage")
 
 
 async def _stream_chat_completions_once(client, url: str, headers: dict, body: dict, on_delta):
-    """流式拉取 chat/completions：正文增量实时回调 on_delta，返回
-    (与非流式同构的 message dict, 上游 usage 或 None)。
-
-    兼容三类上游行为：
-    - 标准 SSE（data: {...} / data: [DONE]）；
-    - 忽略 stream 参数直接回整段 JSON（按非流式一次性解析，不视为错误）；
-    - tool_calls 分片到达（按 index 重组 arguments）。
-    """
-    content_parts: list = []
-    reasoning_parts: list = []
-    tool_acc: Dict[int, Dict[str, Any]] = {}
-    last_usage = None
-    async with client.stream("POST", url, json=body, headers=headers, timeout=90.0) as resp:
-        if resp.status_code != 200:
-            detail = (await resp.aread()).decode("utf-8", "ignore")[:500]
-            # T43：密钥失效附「换钥」引导（与主聊天同一份文案，llm_common 唯一事实源）
-            err = HarnessError(upstream_error_detail(resp.status_code, detail))
-            err.status_code = resp.status_code
-            # T95：流式失败退避重试也要尊重 Retry-After（_call_model 读取该属性）
-            err.retry_after = _parse_retry_after(resp)
-            raise err
-        if "text/event-stream" not in str(resp.headers.get("content-type") or ""):
-            try:
-                data = json.loads((await resp.aread()).decode("utf-8", "ignore"))
-                message = data["choices"][0].get("message") or {}
-            except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-                raise HarnessError("模型响应缺少有效内容") from exc
-            return message, (data.get("usage") if isinstance(data, dict) else None)
-        async for line in resp.aiter_lines():
-            line = line.strip()
-            if not line.startswith("data:"):
-                continue
-            payload_text = line[5:].strip()
-            if payload_text == "[DONE]":
-                break
-            try:
-                chunk = json.loads(payload_text)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(chunk, dict) and chunk.get("usage"):
-                # include_usage 的计量帧 choices 为空，会在下方被跳过，先接住
-                last_usage = chunk["usage"]
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            text = delta.get("content")
-            if text:
-                content_parts.append(str(text))
-                if on_delta is not None:
-                    try:
-                        on_delta(str(text))
-                    except Exception:
-                        pass
-            reasoning = delta.get("reasoning_content")
-            if reasoning:
-                # 推理模型的思维链只单独攒（回退用），绝不混进正文增量
-                reasoning_parts.append(str(reasoning))
-            for frag in delta.get("tool_calls") or []:
-                try:
-                    idx = int(frag.get("index") or 0)
-                except (TypeError, ValueError):
-                    idx = 0
-                slot = tool_acc.setdefault(
-                    idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
-                )
-                if frag.get("id"):
-                    slot["id"] = str(frag["id"])
-                fn = frag.get("function") or {}
-                if fn.get("name") and not slot["function"]["name"]:
-                    slot["function"]["name"] = str(fn["name"])
-                if fn.get("arguments"):
-                    # 流式增量通常是 JSON 片段字符串，个别网关直接给对象——
-                    # str(dict) 拼出单引号 repr，后续 repair_json 也救不回，
-                    # 整批 ops 会被丢弃重试（09-20 修复）
-                    chunk = fn["arguments"]
-                    if isinstance(chunk, dict):
-                        chunk = json.dumps(chunk, ensure_ascii=False)
-                    slot["function"]["arguments"] += chunk
-    message: Dict[str, Any] = {}
-    content = "".join(content_parts)
-    reasoning = "".join(reasoning_parts)
-    if content:
-        message["content"] = content
-    if reasoning:
-        message["reasoning_content"] = reasoning
-    if tool_acc:
-        message["tool_calls"] = [tool_acc[key] for key in sorted(tool_acc)]
-    return message, last_usage
+    """单次流式拉取（不跑网络重试；400 参数阶梯仍由 llm_transport 处理）。"""
+    return await _stream_chat_completions(client, url, headers, body, on_delta)
 
 
 def _promote_reasoning(content: str, reasoning: Any) -> tuple:
@@ -441,101 +389,47 @@ async def _call_model(
     elif json_mode:
         body["response_format"] = {"type": "json_object"}
     usage = None
-    # T95 上游容错：429/503 与网络超时/断连按 _RETRY_DELAYS 指数退避静默重试
-    # （最多 2 次，尊重 Retry-After，见 _parse_retry_after/_retry_delay）。
-    # 流式一旦已把正文增量交给前端就绝不重试——同一段文字会被重复渲染；
-    # 401/400 等确定性失败不重试（换 key/改请求才有用，由 review_graph 的
-    # 备用模型链处理 401 一类）。重试是静默的：不发 SSE 事件，用户无感。
-    streamed = {"any": False}
-
-    def _tracking_on_delta(chunk) -> None:
-        streamed["any"] = True
-        on_delta(chunk)
-
-    stream_callback = _tracking_on_delta if on_delta is not None else None
-    client = get_http_client()
-
-    async def _post_once():
-        """非流式单次往返（含 T97 思考参数 400 降级重发），返回 (message, usage)。"""
-        resp = await client.post(url, json=body, headers=headers, timeout=90.0)
-        if resp.status_code == 400 and thinking_keys:
-            # 降级安全网（T97）：上游不认识思考参数整请求 400 时剥掉重发
-            # 一次——配错供应商只是「档位设置不生效」，绝不弄坏对话本身，
-            # 与 main.py 思考参数降级及本文件 stream_options 降级同型。
-            for key in thinking_keys:
-                body.pop(key, None)
-            logger.warning(
-                "harness: upstream rejected thinking params %s, retried without them",
-                sorted(thinking_keys),
-            )
-            thinking_keys.clear()
-            resp = await client.post(url, json=body, headers=headers, timeout=90.0)
-        if resp.status_code != 200:
-            detail = str(getattr(resp, "text", "") or "")[:500]
-            # T43：密钥失效附「换钥」引导（与主聊天同一份文案，llm_common 唯一事实源）
-            err = HarnessError(upstream_error_detail(resp.status_code, detail))
-            # 既有缺陷修复（T95）：非流式路径此前不带 status_code，429/503 无法
-            # 被识别为可重试（流式路径一直带）。换模型判定同样依赖它。
-            err.status_code = resp.status_code
-            err.retry_after = _parse_retry_after(resp)
-            raise err
-        try:
-            data = resp.json()
-            usage = data.get("usage") if isinstance(data, dict) else None
-            message = data["choices"][0].get("message") or {}
-        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
-            raise HarnessError("模型响应缺少有效内容") from exc
-        return message, usage
-
     message: Dict[str, Any] = {}
-    last_exc: BaseException = HarnessError("模型调用失败")
     call_t0 = time.monotonic()  # 成功/失败记账共用：覆盖重试全程
-    max_attempts = len(_RETRY_DELAYS) + 1
-    for round_index in range(max_attempts):
-        retry_after: Optional[float] = None
-        try:
-            if on_delta is not None:
-                message, usage = await _stream_chat_completions(
-                    client, url, headers, body, stream_callback
-                )
-            else:
-                message, usage = await _post_once()
-            break
-        except HarnessError as exc:
-            # status_code 由 _stream_chat_completions_once / _post_once 标注；
-            # 无属性的 HarnessError（响应体缺内容等）不可重试，原样抛
-            if getattr(exc, "status_code", None) not in _RETRYABLE_STATUS_CODES:
-                usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                           session_key, str(exc), usage_stats.elapsed_ms(call_t0))
-                raise
-            last_exc = exc
-            retry_after = getattr(exc, "retry_after", None)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            # 网络抖动/连接断开：整次重发是安全的（尚未产出任何输出）
-            last_exc = exc
-        except httpx.HTTPError as exc:
-            usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                       session_key, f"请求异常: {exc}",
-                                       usage_stats.elapsed_ms(call_t0))
-            raise HarnessError(f"模型请求失败: {exc}") from exc
-        if round_index >= max_attempts - 1 or streamed["any"]:
-            # 重试用尽，或流式已有增量吐出（重发会重复渲染）
-            usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                       session_key, str(last_exc), usage_stats.elapsed_ms(call_t0))
-            if isinstance(last_exc, HarnessError):
-                raise last_exc
-            raise HarnessError(f"模型请求失败: {last_exc}") from last_exc
-        wait = _retry_delay(round_index, retry_after)
-        logger.warning(
-            "harness: retryable model failure (attempt %d/%d): %s — retrying in %.1fs",
-            round_index + 1, max_attempts, last_exc, wait,
+    # D5-5 / L5-26：网络重试只住 llm_transport 一层（全码表 408/429/5xx/超时/连接失败、
+    # 首正文 content 门、Retry-After 优先、400 三级窄白名单阶梯）；本壳只做 Φ 消息/工具适配
+    # 与单次 usage 记账，外层不再叠加同一次失败的网络重发。client 与退避参数经显式传入，
+    # 保留 `patch.object(llm_runtime, "get_http_client"/"_RETRY_DELAYS")` 测试锚点。
+    client = get_http_client()
+    try:
+        res = await llm_transport.stream_chat_completion(
+            url,
+            headers=headers,
+            body=body,
+            stream=on_delta is not None,
+            timeout=_HARNESS_TIMEOUT,
+            client=client,
+            on_delta=on_delta,
+            max_retries=len(_RETRY_DELAYS or ()),
+            retry_delays=tuple(_RETRY_DELAYS or ()),
+            retry_after_cap=_RETRY_AFTER_CAP,
         )
-        if wait > 0:
-            await asyncio.sleep(wait)
+    except HarnessError as exc:
+        usage_stats.record_failure(model["provider"], model["model"], "harness",
+                                   session_key, str(exc), usage_stats.elapsed_ms(call_t0))
+        raise
+    except Exception as exc:
+        h_err = _transport_exc_to_harness_error(exc)
+        usage_stats.record_failure(model["provider"], model["model"], "harness",
+                                   session_key, str(h_err), usage_stats.elapsed_ms(call_t0))
+        raise h_err from exc
+
+    usage = res.get("usage")
+    message = res.get("message") or {}
+    if not message and not res.get("content") and not res.get("tool_calls"):
+        err = HarnessError("模型响应缺少有效内容", code="upstream_empty_content", error_kind="parse")
+        usage_stats.record_failure(model["provider"], model["model"], "harness",
+                                   session_key, str(err), usage_stats.elapsed_ms(call_t0))
+        raise err
     logger.info(
-        "harness model call: %s/%s tools=%s tool_choice=%s json_mode=%s thinking=%s",
+        "harness model call: %s/%s tools=%s tool_choice=%s json_mode=%s thinking=%s retry=%s degrade=%s",
         model["provider"], model["model"], bool(tools), tool_choice or "-", json_mode,
-        level or "-",
+        level or "-", res.get("retry_count", 0), res.get("degrade_steps", []),
     )
     if usage:
         usage_stats.record_usage(model["provider"], model["model"], "harness",

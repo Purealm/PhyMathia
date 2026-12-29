@@ -26,7 +26,7 @@
     "scripts/frontend_smoke/harness-health.mjs": 10,
     "scripts/frontend_smoke/harness-undo.mjs": 9,
     "scripts/frontend_smoke/hotkey-registry.mjs": 1,
-    "scripts/frontend_smoke/knowledge-summary.mjs": 24,
+    "scripts/frontend_smoke/knowledge-summary.mjs": 23,
     "scripts/frontend_smoke/memory-v2.mjs": 3,
     "scripts/frontend_smoke/model-mode-slider.mjs": 20,
     "scripts/frontend_smoke/models-viz.mjs": 27,

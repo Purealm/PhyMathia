@@ -118,8 +118,35 @@ var _harnessRunSeq = 0;
   }
 
   // 把上游/后端报错翻译成用户可读的提示（步骤 5：每类都说清「下一步做什么」）
-  function _harnessErrorToHuman(text) {
-    const raw = String(text || '').trim();
+  // 05B：优先按后端结构化 code / error_kind 分流（不靠正则抠中文），字符串入参或未知 code
+  // 仍走下方正则兜底，兼容旧协议。
+  function _harnessErrorToHuman(text, info) {
+    const errObj = (text && typeof text === 'object') ? text : null;
+    const raw = String(errObj ? (errObj.message || '') : (text || '')).trim();
+    const meta = info || errObj || {};
+    const code = String(meta.code || '');
+    const kind = String(meta.error_kind || meta.errorKind || '');
+    if (code === 'upstream_rate_limit' || kind === 'rate_limit') {
+      return '模型被限流或额度用尽（429）。请稍后重试，或到「模型设置」换一个模型';
+    }
+    if (code === 'upstream_auth' || kind === 'auth') {
+      return '模型密钥无效或已失效（401/403）。请到「模型配置」检查或更换该模型的 API Key；hy3 系模型的密钥由服务端 .env 提供';
+    }
+    if (code === 'upstream_timeout' || kind === 'timeout') {
+      return '本次修改已停止：模型响应超时（上限 180 秒）。可重试；若反复超时，请换更快的模型或降低思考档';
+    }
+    if (code === 'upstream_bad_request' || code === 'invalid_params' || kind === 'bad_request') {
+      return '模型拒绝了这次请求（400），通常是模型名或参数不匹配。请到「模型设置」核对后重试';
+    }
+    if (code === 'upstream_server_error' || kind === 'model_unavailable') {
+      return '模型服务暂时不可用（5xx）。请稍后重试，或到「模型设置」换一个模型';
+    }
+    if (code === 'upstream_connect' || code === 'upstream_disconnect' || kind === 'network') {
+      return '连不上模型服务。请检查网络和「模型设置」里的 API 地址后重试';
+    }
+    if (code === 'generation_interrupted') {
+      return '本次修改已停止（连接中断）。可重试';
+    }
     if (!raw) return '模型没有返回结果，请重试或换一个模型';
     if (/FreeUsageLimit|Rate limit|429|too many requests|quota|限流|额度/i.test(raw)) {
       return '模型被限流或额度用尽（429）。请稍后重试，或到「模型设置」换一个模型';
@@ -171,6 +198,15 @@ var _harnessRunSeq = 0;
     chat.scrollTop = chat.scrollHeight;
   }
 
+  function _harnessMakeError(message, source) {
+    const err = new Error(message || 'harness 请求失败');
+    const src = source && typeof source === 'object' ? source : {};
+    if (src.code) err.code = String(src.code);
+    if (typeof src.retryable === 'boolean') err.retryable = src.retryable;
+    if (src.error_kind) err.error_kind = String(src.error_kind);
+    return err;
+  }
+
   // 流式响应读取：SSE（data: {...}\n\n）逐事件回调 onEvent，最终返回 result 事件的 data。
   // 非流式响应（旧协议/空快照防御等直接回 JSON 的情况）原样 json() 返回，调用方无感。
   async function _readHarnessStreamResponse(resp, onEvent) {
@@ -190,7 +226,9 @@ var _harnessRunSeq = 0;
       else if (typeof onEvent === 'function') onEvent(evt);
     };
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = typeof _readStreamChunk === 'function'
+        ? await _readStreamChunk(reader)
+        : await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       let idx;
@@ -201,7 +239,9 @@ var _harnessRunSeq = 0;
       }
     }
     if (buf.trim()) handleLine(buf);
-    if (result === null) throw new Error('流式连接中断，未收到最终结果');
+    if (result === null) {
+      throw _harnessMakeError('流式连接中断，未收到最终结果', { code: 'upstream_disconnect', retryable: true });
+    }
     return result;
   }
 
@@ -1078,11 +1118,14 @@ var _harnessRunSeq = 0;
         // streamText 只追加从不重置，残文会接在前一轮/前一步后面。attempt>0 或 step>0
         // 都表示新的一段开始，当场丢弃已收到的正文与已渲染的预览——与「从头再来」的
         // 视觉一致（step 由多步循环的每步查询携带重发 stage='model'）。
-        if (evt.stage === 'model' && (Number(evt.attempt) > 0 || Number(evt.step) > 0)) {
+        const _shouldResetPreview = (evt.stage === 'model' && (Number(evt.attempt) > 0 || Number(evt.step) > 0))
+          || (evt.stage === 'fallback' && (evt.reset === true || String(evt.message || '').indexOf('已跳过') < 0));
+        if (_shouldResetPreview) {
           streamText = '';
           if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
           // T122：清空实时气泡的正文即可（正文现在只显示在这一处）。清空后 streamText
           // 为空串，renderStreamPreview 的 `if (!text) return;` 守卫兜得住。
+          // 05B：备用模型 attempt:0 切换同样清预览，防新模型字拼在旧模型半截后面（L5-27）。
           const bubble = _harnessLiveBubble();
           const content = bubble ? bubble.querySelector('.graph-harness-message-content') : null;
           if (content) content.innerHTML = '';
@@ -1151,12 +1194,18 @@ var _harnessRunSeq = 0;
       resultData = data;
       data._binding = requestBinding;
       if (!resp.ok) {
-        throw new Error((data.errors && data.errors[0] && data.errors[0].reason) || 'harness 请求失败');
+        throw _harnessMakeError(
+          (data && data.errors && data.errors[0] && data.errors[0].reason) || (data && data.detail) || 'harness 请求失败',
+          data
+        );
       }
       // 后端把模型失败也返回 HTTP 200 + status:"error"（如 401/429），这里必须显式抛错，
       // 否则会静默走“无操作”分支、状态永远卡在“审阅中...”。
       if (data.status === 'error' || (data.errors && data.errors.length)) {
-        throw new Error((data.errors || []).map(item => (item && (item.reason || item.message)) || '未知错误').filter(Boolean).join('；') || '未知错误');
+        throw _harnessMakeError(
+          (data.errors || []).map(item => (item && (item.reason || item.message)) || '未知错误').filter(Boolean).join('；') || '未知错误',
+          data
+        );
       }
       harnessResult = data;
       // T122：这里原本还跟一段「结果区长高把对话区挤矮 → 下一帧补贴底」的 rAF 补偿，
@@ -1282,7 +1331,7 @@ var _harnessRunSeq = 0;
       } else {
         restoreInstruction();
         // T103：错误详情存档（「复制错误详情」按钮的原料）
-        const human = _harnessErrorToHuman(err && err.message ? err.message : String(err));
+        const human = _harnessErrorToHuman(err && err.message ? err : String(err));
         harnessLastError = {
           ts: Date.now(),
           model: (model && model.model) || '',
@@ -1295,7 +1344,8 @@ var _harnessRunSeq = 0;
         _showHarnessRetry('审阅失败：' + human);
         // T95 前端半边：401/密钥这类配置问题在结果区额外留一张醒目卡片——重试气泡
         // 会随对话流滚走，而「去模型配置检查 Key」的路径不该丢失。
-        if (/401|403|密钥|鉴权|认证|Invalid API key|credential|模型配置|Unknown provider/i.test(human)) _showHarnessErrorCard(human);
+        if ((err && (err.code === 'upstream_auth' || err.error_kind === 'auth'))
+            || /401|403|密钥|鉴权|认证|Invalid API key|credential|模型配置|Unknown provider/i.test(human)) _showHarnessErrorCard(human);
         if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
         if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
         _harnessRemoveLiveBubble();

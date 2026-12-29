@@ -29,6 +29,8 @@ from .llm_runtime import (
     MAX_TOKENS_HARD_CEILING,
     harness_session_bucket,
 )
+from server.llm_transport import classify_transport_error  # Q4 白名单 6 公开函数之一
+
 from .review import (
     classify_harness_error,
     resolve_focus,
@@ -80,6 +82,74 @@ def _harness_error_status(exc: HarnessError) -> int:
     if isinstance(code, int) and 400 <= code < 600:
         return code
     return 502
+
+
+_NON_RETRY_ERROR_CODES = frozenset({
+    "invalid_params", "key_masked", "origin_locked", "readonly_forbidden", "target_forbidden",
+    "upstream_auth", "upstream_bad_request", "generation_interrupted",
+})
+
+
+def _error_envelope_fields(exc: BaseException, *, default_code: str = "") -> dict:
+    """为 Φ 错误 body 计算 code/retryable/error_kind（A-10.4，前端不再靠正则猜文案）。"""
+    info = classify_transport_error(exc)
+    text = str(exc or getattr(exc, "detail", "") or "")
+    err_kind = getattr(exc, "error_kind", None) or classify_harness_error(text)
+    if not err_kind or err_kind == "unknown":
+        err_kind = {
+            "timeout": "timeout", "rate_limit": "rate_limit", "auth": "auth",
+            "bad_request": "bad_request", "server_error": "model_unavailable",
+            "connect": "network", "http": "model_unavailable",
+        }.get(str(info.get("kind") or ""), "unknown")
+    code = getattr(exc, "code", None) or ""
+    if not code:
+        if err_kind == "auth":
+            code = "upstream_auth"
+        elif err_kind == "rate_limit":
+            code = "upstream_rate_limit"
+        elif err_kind == "timeout":
+            code = "upstream_timeout"
+        elif default_code:
+            code = default_code
+        else:
+            code = info.get("code") or "harness_error"
+    retryable = info.get("retryable", False) or err_kind == "timeout" or err_kind == "rate_limit"
+    if code in _NON_RETRY_ERROR_CODES or err_kind in ("auth", "bad_request", "model_config"):
+        retryable = False
+    return {"code": code, "retryable": bool(retryable), "error_kind": err_kind}
+
+
+def _harness_error_result(exc: BaseException, *, reason_override: Optional[str] = None,
+                          with_say: bool = False, default_code: str = "") -> dict:
+    reason = reason_override if reason_override is not None else str(exc)
+    fields = _error_envelope_fields(exc, default_code=default_code)
+    if reason_override is not None and not getattr(exc, "code", None):
+        fields = _error_envelope_fields(RuntimeError(reason_override), default_code=default_code)
+    body = {"status": "error", "errors": [{"reason": reason}], **fields}
+    if with_say:
+        body["say"] = reason
+    return body
+
+
+def _harness_json_error(status_code: int, reason: str, *, code: Optional[str] = None,
+                        with_say: bool = False) -> JSONResponse:
+    body: dict = {"status": "error", "errors": [{"reason": reason}]}
+    if code:
+        body["code"] = code
+    else:
+        fields = _error_envelope_fields(RuntimeError(reason), default_code="invalid_params" if status_code < 500 else "internal_error")
+        # 本地 4xx 请求形状问题一律非可重试，且 error_kind 明确 bad_request
+        if status_code < 500 and fields["code"] in ("upstream_error", "invalid_params"):
+            fields = {"code": code or "invalid_params", "retryable": False,
+                      "error_kind": "bad_request" if status_code == 400 else fields["error_kind"]}
+        body.update(fields)
+    if "code" not in body:
+        body["code"] = code or ("invalid_params" if status_code == 400 else "internal_error")
+    body["retryable"] = False if status_code in (400, 401, 403, 404, 409, 410, 413, 422) else bool(body.get("retryable", False))
+    body.setdefault("error_kind", "bad_request" if status_code == 400 else "internal")
+    if with_say:
+        body["say"] = reason
+    return JSONResponse(status_code=status_code, content=body)
 
 
 async def _with_deadline(coro, seconds: float, message: str):
@@ -137,6 +207,8 @@ def _result_error_kind(result: dict) -> str:
         return "parse"
     if status not in ("error", "invalid"):
         return ""
+    if result.get("error_kind"):
+        return str(result["error_kind"])
     errors = result.get("errors") or []
     first = errors[0] if errors and isinstance(errors[0], dict) else {}
     return classify_harness_error(first.get("reason") or first.get("message") or "")
@@ -395,13 +467,13 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
             _log_usage(_usage_entry(payload, result, t0, "review"))
             _put_drop_oldest({"type": "result", "data": result})
         except HarnessError as exc:
-            err = {"status": "error", "errors": [{"reason": str(exc)}]}
+            err = _harness_error_result(exc)
             _log_review_event(payload, err, t0, "review", journal)
             _log_usage(_usage_entry(payload, err, t0, "review"))
             _put_drop_oldest({"type": "result", "data": err})
         except Exception as exc:
             logger.exception("harness internal error (review stream)")
-            err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}]}
+            err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", default_code="internal_error")
             _log_review_event(payload, err, t0, "review", journal)
             _log_usage(_usage_entry(payload, err, t0, "review"))
             _put_drop_oldest({"type": "result", "data": err})
@@ -432,18 +504,18 @@ async def graph_review(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
 
     # #546：入口形状守卫（空值仍按既有 `or {}`/`or []` 归一），非 dict/非 list 的异常入参
     # 直接回带中文 reason 的结构化 400，不再拖到深处 AttributeError 走 500。
     raw_snapshot = payload.get("snapshot")
     if raw_snapshot and not isinstance(raw_snapshot, dict):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "snapshot 必须为 JSON 对象"}]})
+        return _harness_json_error(400, "snapshot 必须为 JSON 对象")
     raw_focus = payload.get("focus_node_ids")
     if raw_focus and not isinstance(raw_focus, list):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "focus_node_ids 必须为数组"}]})
+        return _harness_json_error(400, "focus_node_ids 必须为数组")
 
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
@@ -494,13 +566,13 @@ async def graph_review(request: Request):
         _log_usage(_usage_entry(payload, result, t0, "review"))
         return result
     except HarnessError as exc:
-        err = {"status": "error", "errors": [{"reason": str(exc)}]}
+        err = _harness_error_result(exc)
         _log_review_event(payload, err, t0, "review", [])
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (review)")
-        err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}]}
+        err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", default_code="internal_error")
         _log_review_event(payload, err, t0, "review", [])
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=500, content=err)
@@ -517,12 +589,12 @@ async def graph_apply_report(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     session_id = _payload_session(payload)
     if not valid_session_id(session_id):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "缺少有效的 Φ 会话 id（session_id），无法记录应用事件"}]})
+        return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id），无法记录应用事件")
     ops = payload.get("applied_ops") if isinstance(payload.get("applied_ops"), list) else payload.get("operations")
     if not isinstance(ops, list):
         ops = []
@@ -559,15 +631,15 @@ async def graph_undo_report(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     session_id = _payload_session(payload)
     if not valid_session_id(session_id):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "缺少有效的 Φ 会话 id（session_id），无法记录撤销事件"}]})
+        return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id），无法记录撤销事件")
     undone_from = _safe_int(payload.get("undone_from_seq") or 0, 0)
     if undone_from <= 0:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "缺少有效的 undone_from_seq（被回滚批次的 seq）"}]})
+        return _harness_json_error(400, "缺少有效的 undone_from_seq（被回滚批次的 seq）")
     event = {
         "id": new_event_id(),
         "type": "undo",
@@ -590,7 +662,7 @@ async def graph_events(request: Request):
     号，单调且稳定。"""
     session_id = str(request.query_params.get("session_id") or "").strip()
     if not valid_session_id(session_id):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "缺少有效的 Φ 会话 id（session_id）"}]})
+        return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id）")
     types = [t.strip() for t in str(request.query_params.get("types") or "").split(",") if t.strip()]
     event_id = str(request.query_params.get("event_id") or "").strip()
     limit = max(1, min(_safe_int(request.query_params.get("limit") or 100, 100), 500))
@@ -618,7 +690,7 @@ async def graph_events_delete(request: Request):
         return {"status": "ok", "removed": removed}
     session_id = str(request.query_params.get("session_id") or "").strip()
     if not valid_session_id(session_id):
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "缺少有效的 Φ 会话 id（session_id）"}]})
+        return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id）")
     removed = delete_events(session_id)
     return {"status": "ok", "removed": 1 if removed else 0}
 
@@ -631,9 +703,9 @@ async def graph_health(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         from .selfcheck import check_snapshot_consistency
 
@@ -641,7 +713,7 @@ async def graph_health(request: Request):
         result["status"] = "ok"
         return result
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"status": "error", "errors": [{"reason": f"体检失败: {exc}"}]})
+        return _harness_json_error(500, f"体检失败: {exc}")
 
 
 @router.post("/graph/resolve")
@@ -651,9 +723,9 @@ async def graph_resolve(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         level = str(payload.get("level") or "")
@@ -678,13 +750,13 @@ async def graph_resolve(request: Request):
         _log_usage(_usage_entry(payload, result, t0, "resolve"))
         return result
     except HarnessError as exc:
-        err = {"status": "error", "errors": [{"reason": str(exc)}]}
+        err = _harness_error_result(exc)
         _log_review_event(payload, err, t0, "resolve", [])
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (resolve)")
-        err = {"status": "error", "errors": [{"reason": f"目标解析失败: {exc}"}]}
+        err = _harness_error_result(exc, reason_override=f"目标解析失败: {exc}", default_code="resolve_error")
         _log_review_event(payload, err, t0, "resolve", [])
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=400, content=err)
@@ -709,9 +781,9 @@ async def graph_feedback(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         from server.config import DATA_DIR
         model_raw = payload.get("model")
@@ -827,7 +899,7 @@ async def graph_feedback(request: Request):
             })
         return {"status": "ok", "count": len(items), "archived": archived}
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"status": "error", "errors": [{"reason": str(exc)}]})
+        return _harness_json_error(500, str(exc), code="internal_error")
 
 
 # ===== 节点工坊草稿（2026-10-20，创造模式重做 P1/P2）=====
@@ -856,9 +928,9 @@ async def recipe_draft(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         from .recipe_draft import draft_recipe
 
@@ -878,12 +950,12 @@ async def recipe_draft(request: Request):
         _log_usage(_usage_entry(payload, result, t0, "recipe_draft"))
         return result
     except HarnessError as exc:
-        err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
+        err = _harness_error_result(exc, with_say=True)
         _log_usage(_usage_entry(payload, err, t0, "recipe_draft"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (recipe draft)")
-        err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}
+        err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", with_say=True, default_code="internal_error")
         _log_usage(_usage_entry(payload, err, t0, "recipe_draft"))
         return JSONResponse(status_code=500, content=err)
 
@@ -900,9 +972,9 @@ async def workshop_step(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         from .workshop_agent import workshop_step_call
 
@@ -919,12 +991,12 @@ async def workshop_step(request: Request):
         _log_usage(_usage_entry(payload, result, t0, "workshop_agent"))
         return result
     except HarnessError as exc:
-        err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
+        err = _harness_error_result(exc, with_say=True)
         _log_usage(_usage_entry(payload, err, t0, "workshop_agent"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (workshop step)")
-        err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}
+        err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", with_say=True, default_code="internal_error")
         _log_usage(_usage_entry(payload, err, t0, "workshop_agent"))
         return JSONResponse(status_code=500, content=err)
 
@@ -942,9 +1014,9 @@ async def workshop_critic(request: Request):
     try:
         payload = await request.json()
         if not isinstance(payload, dict):
-            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
-        return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
     try:
         from .workshop_critic import workshop_critic_call
 
@@ -963,11 +1035,11 @@ async def workshop_critic(request: Request):
         _log_usage(_usage_entry(payload, result, t0, "workshop_critic"))
         return result
     except HarnessError as exc:
-        err = {"status": "error", "errors": [{"reason": str(exc)}], "say": str(exc)}
+        err = _harness_error_result(exc, with_say=True)
         _log_usage(_usage_entry(payload, err, t0, "workshop_critic"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (workshop critic)")
-        err = {"status": "error", "errors": [{"reason": f"harness 内部错误: {exc}"}], "say": f"harness 内部错误: {exc}"}
+        err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", with_say=True, default_code="internal_error")
         _log_usage(_usage_entry(payload, err, t0, "workshop_critic"))
         return JSONResponse(status_code=500, content=err)

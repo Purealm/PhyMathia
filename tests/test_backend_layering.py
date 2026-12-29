@@ -6,8 +6,8 @@
 2. `pyproject.toml` 不得再全局忽略 F403/F405；
 3. 路由模块（`*_routes.py`）是叶子：除 `src/main.py` 外，server 非路由模块与
    `harness/` 不得导入它们（含 `from server import xxx_routes` 与相对导入）；
-4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 9 个模块，
-   不提前放行尚未创建的 `server.llm_transport` / `server.package_builder`；
+4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 10 个模块，
+   `server.llm_transport` 仅放行 6 个公开函数（不提前放行 `server.package_builder`）；
    `harness/skill_forge.py` 的 2 处 `reg.get(...)` 登记为存量例外（计划步骤 10 消除），
    不得借此把 `get` 加进 `server.skill_registry` 白名单；
 5. `src/server` 内部跨模块 `_` 私有符号 import 数量棘轮：只减不增；
@@ -23,13 +23,23 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_DIR = ROOT / "src" / "server"
 HARNESS_DIR = ROOT / "harness"
 
-# Q4 白名单：现役 9 个允许被 harness/ 导入的 server 模块及其公开符号。
-# 不要提前放行尚未创建的 server.llm_transport（步骤 05）或 server.package_builder（步骤 10）。
+# Q4 白名单：现役 10 个允许被 harness/ 导入的 server 模块及其公开符号。
+# server.llm_transport 于步骤 05B 创建同批放行 6 个公开函数；server.package_builder 留步骤 10。
 HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
     "server.accounts": frozenset({"resolve_paths"}),
     "server.config": frozenset({"DATA_DIR"}),  # 过渡项
     "server.embedding": frozenset({"cosine", "embed_texts", "gather_vectors"}),
     "server.http_client": frozenset({"get_http_client"}),
+    "server.llm_transport": frozenset(
+        {
+            "classify_transport_error",
+            "should_retry_same_model",
+            "should_switch_fallback",
+            "next_param_degrade",
+            "compute_backoff_delay",
+            "stream_chat_completion",
+        }
+    ),
     "server.llm_common": frozenset(
         {
             "PROVIDER_BASE_URLS",
@@ -41,7 +51,7 @@ HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
             "validate_model_target",
         }
     ),
-    "server.model_auth": frozenset({"ModelAuthError", "resolve_request_api_key"}),
+    "server.model_auth": frozenset({"ModelAuthError", "resolve_request_api_key", "read_models_entries"}),
     "server.profile": frozenset({"profile_review_digest"}),
     "server.skill_registry": frozenset(
         {

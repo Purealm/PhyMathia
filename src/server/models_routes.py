@@ -21,7 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, model_auth, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, llm_transport, model_auth, profile, skill_refs, skill_registry, usage_stats, viz_style
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
     build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
@@ -300,8 +300,16 @@ def _build_upstream_chat_body(
         target.get("kind") == "module" or branch_type == "blank"
     )
     max_tokens = payload.get("max_tokens")
-    if is_strict_module and not max_tokens:
-        max_tokens = STRICT_MODULE_MAX_TOKENS
+    if is_strict_module:
+        # L5-32 / A-10：strict module 的 max_tokens 是硬上限（05B 前仅缺省填充，
+        # 调用方显式传更大值可绕过，思考会把大预算吃光导致正文空）
+        if max_tokens:
+            try:
+                max_tokens = min(int(max_tokens), STRICT_MODULE_MAX_TOKENS)
+            except (TypeError, ValueError):
+                raise llm_transport.transport_http_error(400, "max_tokens must be an integer", code="invalid_params")
+        else:
+            max_tokens = STRICT_MODULE_MAX_TOKENS
     body = {
         "model": model_name,
         "messages": messages,
@@ -309,23 +317,81 @@ def _build_upstream_chat_body(
     }
     if stream:
         # 流式也要计量：include_usage 让上游在 [DONE] 前补一帧带 usage 的 chunk；
-        # 不认识的兼容端点会整请求 400，由下方降级链剥掉重发
+        # 不认识的兼容端点会整请求 400，由统一传输层 400 阶梯剥掉重发
         body["stream_options"] = {"include_usage": True}
     if max_tokens:
         try:
             body["max_tokens"] = int(max_tokens)
         except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="max_tokens must be an integer")
+            raise llm_transport.transport_http_error(400, "max_tokens must be an integer", code="invalid_params")
     # 思考程度（模型配置弹窗按条目设置）：仅显式选择时注入对应供应商的思考参数。
     # T510（2026-11-21 二改）：strict module（socratic/learn）轻任务不吃思考预算——
-    # 压「floor」地板档而非剥参。payload 无思考档（''）时本就不注入，口径不变
+    # 压「floor」地板档而非剥参。payload 无思考档（''）时不注入；05B 修复 thinking='on'
+    # 在 effort 族映射成 {} 导致漏压 floor 的漏洞（凡 thinking 非空一律压 floor）。
     thinking_level = str(payload.get("thinking") or "")
     thinking_params = _thinking_request_params(provider, thinking_level, model_name)
-    if thinking_params and is_strict_module:
+    if is_strict_module and thinking_level:
         thinking_params = _thinking_request_params(provider, "floor", model_name)
     if thinking_params:
         body.update(thinking_params)
     return body, thinking_params
+
+
+def _resolve_chat_model_entry(account: str, model_config_id: str):
+    """按 model_config_id 查服务端 models.json 条目（用于 canonical provider/model 回填）。"""
+    if not model_config_id:
+        return None
+    entries = model_auth.read_models_entries(account)
+    return next((m for m in entries if str(m.get("id") or "") == model_config_id), None)
+
+
+def _resolve_used_model_role(payload: dict, source_module: str = "", branch_type: str = "",
+                             workflow_context: dict | None = None) -> str:
+    """服务端任务槽位策略表解析本次使用的模型槽（L5-32 / A-10.1）。"""
+    explicit_role = str(payload.get("model_role") or payload.get("modelRole") or "").strip()
+    task_kind = str(payload.get("task_kind") or payload.get("taskKind") or "").strip()
+    target = (workflow_context or {}).get("target") or {} if isinstance(workflow_context, dict) else {}
+    module_key = str(target.get("module") or source_module or "").strip()
+    if not task_kind:
+        if module_key in ("socratic", "learn") or branch_type in ("socratic", "learn"):
+            task_kind = module_key if module_key in ("socratic", "learn") else branch_type
+        elif module_key == "viz":
+            task_kind = "viz"
+        elif module_key == "quiz" or str(payload.get("usage_kind") or "").startswith("quiz"):
+            task_kind = "quiz_generate"
+        elif str(payload.get("workflow_context") or "").strip() or workflow_context:
+            task_kind = "workflow"
+        else:
+            task_kind = "chat"
+    policy = llm_transport.resolve_task_param_policy(task_kind, explicit_role)
+    return policy["model_role"]
+
+
+def _local_chat_http_error(status_code: int, detail: str, code: str | None = None) -> HTTPException:
+    """本地 4xx 错误也带统一 code/retryable 字段（detail 仍为中文/原文字符串）。"""
+    if code is None:
+        if status_code == 400:
+            if "掩码" in str(detail):
+                code = "key_masked"
+            elif "origin" in str(detail).lower() or "地址" in str(detail):
+                code = "origin_locked"
+            else:
+                code = "invalid_params"
+        elif status_code == 403:
+            code = "target_forbidden"
+        elif status_code == 409:
+            code = "conflict"
+        else:
+            code = "request_error"
+    return llm_transport.transport_http_error(int(status_code), str(detail), code=code, retryable=False)
+
+
+class _StreamAborted(Exception):
+    """内部信号：任务缓冲已满/被消费端关闭，安静结束 producer（不记失败账）。"""
+
+
+# 主代理网络退避序列（秒），测试可 patch 为 (0, 0) 免真睡；判定规则唯一属主在 llm_transport
+_CHAT_RETRY_DELAYS = (1.0, 3.0)
 
 
 class _StreamObs:
@@ -452,15 +518,22 @@ async def api_models_chat(request: Request):
         )
 
 
-    provider = payload.get("provider", "")
-    model_name = payload.get("model", "")
-    if not model_name and provider == "deepseek":
-        model_name = "deepseek-chat"
+    provider = str(payload.get("provider", "") or "").strip()
+    model_name = str(payload.get("model", "") or "").strip()
     base_url = payload.get("base_url", "")
     stream = payload.get("stream", True)
-    context_budget = resolve_context_budget(model_name)
     account = _account_id(request, payload)
-    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "").strip()
+    # L5-32：model_config_id 从服务端 models.json 回填 canonical provider/model/base_url
+    _cfg_entry = _resolve_chat_model_entry(account, model_config_id)
+    if _cfg_entry is not None:
+        provider = str(_cfg_entry.get("provider") or provider).strip()
+        model_name = str(_cfg_entry.get("model") or model_name).strip()
+        if not base_url:
+            base_url = str(_cfg_entry.get("baseUrl") or _cfg_entry.get("base_url") or "").strip()
+    if not model_name and provider == "deepseek":
+        model_name = "deepseek-chat"
+    context_budget = resolve_context_budget(model_name)
     try:
         api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
             account,
@@ -472,13 +545,15 @@ async def api_models_chat(request: Request):
             allow_same_origin_override=bool(payload.get("test_connection")),
         )
     except model_auth.ModelAuthError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+        raise _local_chat_http_error(exc.status_code, exc.detail)
 
     if not api_key and provider not in ("opencode", "opencode-go", "llama", "local"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"未配置 {provider} API Key：请在项目根目录 .env 中设置 DEEPSEEK_API_KEY，或在模型配置中填写密钥",
+        raise _local_chat_http_error(
+            400,
+            f"未配置 {provider} API Key：请在项目根目录 .env 中设置 DEEPSEEK_API_KEY，或在模型配置中填写密钥",
         )
+    if not model_name:
+        raise _local_chat_http_error(400, "模型名称不能为空，请先选择模型或配置 model_config_id", code="invalid_params")
 
     # 构建消息列表
     prompt = payload.get("prompt", "")
@@ -731,13 +806,13 @@ async def api_models_chat(request: Request):
         if provider_info:
             base_url = provider_info["base_url"]
         else:
-            raise HTTPException(status_code=400, detail=f"Unknown provider '{provider}' and no base_url provided")
+            raise _local_chat_http_error(400, f"Unknown provider '{provider}' and no base_url provided")
 
     # 防 SSRF 外发 .env 密钥：env 兜底 key 只允许发往官方域名；远程端点强制 https
     try:
         base_url = validate_model_target(provider, base_url, env_key_used)
     except ValueError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise _local_chat_http_error(403, str(e), code="target_forbidden")
 
     url = f"{base_url.rstrip('/')}/chat/completions"
     headers = _chat_request_headers(provider, api_key, base_url, session_id or session_bucket)
@@ -779,115 +854,127 @@ async def api_models_chat(request: Request):
 
     logger.info(f"AI proxy: {provider}/{model_name} -> POST {url}")
 
-    # 上游请求先发出、拿到状态码之后再决定响应形态：
-    # 旧实现把上游非 200 塞进 SSE 错误帧、HTTP 状态仍是 200，调用方无法用
-    # resp.ok 分辨失败；stream=false 分支也裸吐上游 JSON 却带 event-stream 媒体类型
+    # 上游请求与 400 阶梯、首正文门网络重试统一走 llm_transport（D5-5 / L5-26）：
+    # 开流前先拿到 200（含完成 400 参数降级）再决定 HTTP/流式响应，因此上游 401/403/429/超时
+    # 能以真实状态码与结构化错误信封返回（A-10.4），不再一律压成裸 502。
     client = http_client.get_http_client()
-
-    # 计时起点（成功/失败记账共用）：覆盖首连与 400 降级重发全程
     call_t0 = time.monotonic()
+    usage_kind = "chat" if prompt else "legacy"
+    session_bucket_eff = session_id or session_bucket
+    upstream_timeout = httpx.Timeout(180.0, connect=15.0)
+    used_model_role = _resolve_used_model_role(
+        payload, source_module=source_module, branch_type=branch_type, workflow_context=workflow_context)
 
-    async def _send_upstream():
-        req = client.build_request("POST", url, json=body, headers=headers,
-                                   timeout=httpx.Timeout(180.0, connect=15.0))
-        return await client.send(req, stream=True)
+    def _to_transport_http_error(exc: Exception) -> HTTPException:
+        if isinstance(exc, llm_transport.TransportHTTPError):
+            return exc
+        if isinstance(exc, llm_transport.LLMTransportError):
+            return llm_transport.TransportHTTPError.from_transport_error(exc)
+        info = llm_transport.classify_transport_error(exc)
+        detail = info["detail"] or "上游模型请求失败"
+        return llm_transport.TransportHTTPError(
+            info["httpStatus"], detail, code=info["code"], retryable=info["retryable"],
+            upstream_status=info["upstreamStatus"], retry_after=info["retryAfter"],
+        )
 
-    try:
-        resp = await _send_upstream()
-    except httpx.HTTPError as e:
-        logger.error(f"AI proxy connect error: {e}")
-        usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                   session_id or session_bucket, f"连接失败: {e}",
-                                   usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-        raise HTTPException(status_code=502, detail=f"上游连接失败: {e}")
-    if resp.status_code == 400 and "stream_options" in body:
-        # 降级第一级：该供应商不认识 stream_options（整请求 400）时剥掉重发。
-        # 与思考参数的降级分开两级剥——为保计量帧不该丢思考档，反之亦然
-        await resp.aclose()
-        body.pop("stream_options", None)
-        logger.warning("AI proxy: upstream rejected stream_options, retried without it")
-        try:
-            resp = await _send_upstream()
-        except httpx.HTTPError as e:
-            logger.error(f"AI proxy connect error: {e}")
-            usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                       session_id or session_bucket, f"连接失败: {e}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-            raise HTTPException(status_code=502, detail=f"上游连接失败: {e}")
-    if resp.status_code == 400 and body.get("reasoning_effort") == "max":
-        # 降级前置级：「最高」档发 reasoning_effort max，DeepSeek/智谱 5.x 等真支持；
-        # 不认识的端点（OpenAI 系官方只有 low/medium/high）先降 high 重发——最高档
-        # 在不支持的模型上退化为「高」，而不是被下一级整包剥掉退化成模型默认（更低）
-        await resp.aclose()
-        body["reasoning_effort"] = "high"
-        logger.warning("AI proxy: upstream rejected reasoning_effort=max, retried as high")
-        try:
-            resp = await _send_upstream()
-        except httpx.HTTPError as e:
-            logger.error(f"AI proxy connect error: {e}")
-            usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                       session_id or session_bucket, f"连接失败: {e}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-            raise HTTPException(status_code=502, detail=f"上游连接失败: {e}")
-    if resp.status_code == 400 and thinking_params:
-        # 降级安全网：该供应商不认识思考参数（整请求 400）时剥掉重发一次——
-        # 配错了供应商只会「设置不生效」，绝不能把聊天本身弄坏
-        await resp.aclose()
-        for key in thinking_params:
-            body.pop(key, None)
-        logger.warning(f"AI proxy: upstream rejected thinking params {sorted(thinking_params)}, retried without them")
-        try:
-            resp = await _send_upstream()
-        except httpx.HTTPError as e:
-            logger.error(f"AI proxy connect error: {e}")
-            usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                       session_id or session_bucket, f"连接失败: {e}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-            raise HTTPException(status_code=502, detail=f"上游连接失败: {e}")
-    logger.info(f"AI proxy response: {resp.status_code} from {url}")
+    def _new_stream_state():
+        return {
+            "obs": _StreamObs(call_t0), "content": [], "content_len": 0,
+            "usage": None, "bad_frames": 0, "bad_logged": False, "done_sent": False,
+        }
 
-    if resp.status_code != 200:
-        try:
-            error_body = await resp.aread()
-        finally:
-            await resp.aclose()
-        error_text = error_body.decode(errors='replace')[:500]
-        logger.error(f"AI proxy upstream error: status={resp.status_code} body={error_text} url={url}")
-        usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                   session_id or session_bucket,
-                                   f"HTTP {resp.status_code}: {error_text}",
-                                   usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-        # T43：401/403 或正文命中凭证错误时，文案带上「换钥」引导而非只报状态码
-        raise HTTPException(status_code=502, detail=llm_common.upstream_error_detail(resp.status_code, error_text))
+    def _track_stream_line(line, st) -> None:
+        st["obs"].on_line(line)
+        s = str(line or "").strip()
+        if s == "data: [DONE]":
+            st["done_sent"] = True
+        if isinstance(line, str) and line.startswith("data: "):
+            data_str = line[6:].strip()
+            if data_str != "[DONE]":
+                try:
+                    data = json.loads(data_str)
+                    if isinstance(data, dict):
+                        if data.get("usage"):
+                            st["usage"] = data["usage"]
+                        choices = data.get("choices")
+                        first_choice = choices[0] if isinstance(choices, list) and choices else {}
+                        delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
+                        delta = delta if isinstance(delta, dict) else {}
+                        delta_text = delta.get("content")
+                        if not delta_text:
+                            delta_text = delta.get("reasoning_content") or ""
+                        if delta_text and st["content_len"] < 200_000:
+                            st["content"].append(delta_text)
+                            st["content_len"] += len(delta_text)
+                except Exception as parse_exc:
+                    st["bad_frames"] += 1
+                    if not st["bad_logged"]:
+                        st["bad_logged"] = True
+                        logger.warning(
+                            f"AI proxy: 上游返回了无法解析的 SSE 帧 "
+                            f"provider={provider} model={model_name} "
+                            f"data={data_str[:80]!r} error={type(parse_exc).__name__}")
+
+    def _finish_stream_usage_and_state(st) -> None:
+        if st["bad_frames"] > 1:
+            logger.warning(f"AI proxy stream: 本次流共 {st['bad_frames']} 个坏帧 "
+                           f"provider={provider} model={model_name}")
+        if st["usage"]:
+            logger.info(f"AI proxy usage: {st['usage']}")
+            usage_stats.record_usage(provider, model_name, usage_kind, session_bucket_eff, st["usage"],
+                                     duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                     obs=st["obs"].snapshot())
+            _log_cache_hit_rate(st["usage"])
+        _update_socratic_state_from_content("".join(st["content"]), socratic_ref, account)
+
+    def _record_stream_failure(st, e: Exception) -> None:
+        usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
+                                   f"流中断: {e}", usage_stats.elapsed_ms(call_t0),
+                                   wf=wf_stats, obs=st["obs"].snapshot())
+
+    def _stream_error_frame_line(exc: Exception) -> str:
+        info = llm_transport.classify_transport_error(exc)
+        interrupted = info["kind"] == "cancelled" or info["code"] == "generation_interrupted"
+        code = "generation_interrupted" if interrupted else info["code"]
+        detail = str(getattr(exc, "detail", "") or info.get("detail") or "").strip()
+        if not detail or code == "upstream_timeout":
+            detail = "上游模型响应超时，本次生成未完整结束，可重试"
+        elif code == "upstream_disconnect":
+            detail = f"上游连接中断，本次生成未完整结束，可重试（{detail[:120]}）"
+        payload = {
+            "error": 499 if interrupted else (int(info["httpStatus"]) if info["httpStatus"] >= 400 else 500),
+            "detail": detail,
+            "code": code,
+            "retryable": bool(info["retryable"]),
+            "state": "interrupted" if interrupted else "error",
+        }
+        return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
     if not stream:
         try:
-            raw = await resp.aread()
-        finally:
-            await resp.aclose()
-        text = raw.decode(errors="replace")
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            # 上游 200 却回非 JSON 正文（网关错误页等）：原样透传，但别让
-            # 下面的状态更新/快照回填跟着裸 except 一起静默蒸发
-            logger.warning("AI proxy non-stream: upstream 200 with non-JSON body")
-            usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                       session_id or session_bucket, "200 但正文非 JSON",
+            res = await llm_transport.stream_chat_completion(
+                url, headers=headers, body=body, stream=False,
+                timeout=upstream_timeout, client=client, prefer_build_send=True,
+                retry_delays=_CHAT_RETRY_DELAYS,
+            )
+        except Exception as exc:
+            info = llm_transport.classify_transport_error(exc)
+            logger.error(f"AI proxy non-stream upstream error: code={info['code']} err={exc} url={url}")
+            usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
+                                       f"{info['code']}: {info.get('detail') or str(exc)[:300]}",
                                        usage_stats.elapsed_ms(call_t0), wf=wf_stats)
-            return Response(content=raw, media_type="application/json")
-        # usage 记账必须在 content 提取之前（T149）：推理型模型烧光 max_tokens
-        # 时 200＋usage 齐全但 content 缺失，原先放在提取之后会被早退分支整个
-        # 跳过——usage 落盘与缓存命中率双双漏计。只要 JSON 解析得开且 usage 在，
-        # 就与有 content 路径同口径记账；正文透传不受影响。
-        if not isinstance(data, dict):
-            logger.warning("AI proxy non-stream: upstream JSON root is not an object")
-            return Response(content=raw, media_type="application/json")
+            raise _to_transport_http_error(exc)
+        if res.get("non_json") or not isinstance(res.get("data"), dict):
+            logger.warning("AI proxy non-stream: upstream 200 with non-JSON body")
+            usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
+                                       "200 但正文非 JSON", usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+            return Response(content=res.get("raw_bytes") or b"", media_type="application/json")
+        data = res["data"]
+        raw = res.get("raw_bytes") or json.dumps(data, ensure_ascii=False).encode("utf-8")
+        # usage 记账必须在 content 提取之前（T149 保护项）
         if data.get("usage"):
             logger.info(f"AI proxy usage: {data['usage']}")
-            usage_stats.record_usage(provider, model_name,
-                                     "chat" if prompt else "legacy",
-                                     session_id or session_bucket, data["usage"],
+            usage_stats.record_usage(provider, model_name, usage_kind, session_bucket_eff, data["usage"],
                                      duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
                                      obs=_nonstream_obs(data))
             _log_cache_hit_rate(data["usage"])
@@ -897,20 +984,24 @@ async def api_models_chat(request: Request):
             logger.warning("AI proxy non-stream: upstream JSON missing choices[0].message.content")
             return Response(content=raw, media_type="application/json")
         _update_socratic_state_from_content(content, socratic_ref, account)
+        # A-10.4：非流式成功响应同级附 phy_meta（不改上游主结构）
+        data["phy_meta"] = {
+            "used_model_role": used_model_role,
+            "model_config_id": model_config_id or None,
+            "fallback_used": False,
+            "retry_count": int(res.get("retry_count") or 0),
+            "degrade_steps": list(res.get("degrade_steps") or []),
+        }
         if profile_usage is not None:
-            # 非流式出口同样回传注入快照；序列化失败退回原字节
-            try:
-                data["profile_usage"] = profile_usage
-                return Response(content=json.dumps(data, ensure_ascii=False),
-                                media_type="application/json")
-            except (TypeError, ValueError):
-                pass
-        return Response(content=raw, media_type="application/json")
+            data["profile_usage"] = profile_usage
+        try:
+            return Response(content=json.dumps(data, ensure_ascii=False), media_type="application/json")
+        except (TypeError, ValueError):
+            return Response(content=raw, media_type="application/json")
 
     # ===== 484 生成断点续跑（2026-11-19）：带 gen_task_id 的流式请求转「服务端持任务」 =====
-    # 上游由后台 reader 读进任务帧缓冲，HTTP 请求只是第一个订阅者——页面刷新/断连只摘
-    # 订阅，任务继续跑完；重接凭 GET /api/generations/{id}/stream（重放＋实时）。
-    # id 非法 / 同 id 活任务撞车 → gen_task 为 None，走下方旧透传路径（484 前行为逐字节一致）。
+    # 上游由后台 reader 经 llm_transport 读进任务帧缓冲；开流前先 await open_fut，保证
+    # 上游 401/429/504 在建立任务与返回 StreamingResponse 前就能以真实 HTTP 状态码返回。
     gen_task = (generation_tasks.register_generation_task(
         generation_tasks.normalize_gen_task_id(payload.get("gen_task_id") or ""),
         account,
@@ -921,83 +1012,63 @@ async def api_models_chat(request: Request):
     ) if stream else None)
 
     if gen_task is not None:
+        open_fut = asyncio.get_running_loop().create_future()
+
+        async def _signal_open():
+            if not open_fut.done():
+                open_fut.set_result(True)
+
         async def _generation_reader():
-            # proxy_stream 同一套读帧/记账，只是落点从 HTTP 响应换成任务缓冲——
-            # 断连后 usage/苏格拉底状态照样收尾（旧透传路径断连即丢，这里顺带补上）。
-            stream_obs = _StreamObs(call_t0)
+            st = _new_stream_state()
             try:
-                streamed_content = []
-                streamed_len = 0
-                last_usage = None
-                bad_frame_count = 0
-                bad_frame_logged = False
-                # 注入快照先于正文下发（与旧路径同帧序）：角标在正文渲染前就能拿到
                 if profile_usage is not None:
                     await gen_task.append_frame(f"data: {json.dumps({'profile_usage': profile_usage}, ensure_ascii=False)}\n\n")
-                async for line in resp.aiter_lines():
-                    stream_obs.on_line(line)
-                    if line.startswith("data: "):
-                        data_str = line[6:].strip()
-                        if data_str != "[DONE]":
-                            try:
-                                data = json.loads(data_str)
-                                if isinstance(data, dict):
-                                    if data.get("usage"):
-                                        last_usage = data["usage"]
-                                    # choices 为空数组是合法帧（推理型上游在 reasoning/usage
-                                    # 帧里会这么给）：默认值救不了 key 存在但值为 [] 的情况，
-                                    # 直接 [0] 会 IndexError 刷 warning（2026-11-19 书生实测）
-                                    choices = data.get("choices")
-                                    first_choice = choices[0] if isinstance(choices, list) and choices else {}
-                                    delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
-                                    delta = delta if isinstance(delta, dict) else {}
-                                    delta_text = delta.get("content")
-                                    if not delta_text:
-                                        delta_text = delta.get("reasoning_content") or ""
-                                    if delta_text and streamed_len < 200_000:
-                                        streamed_content.append(delta_text)
-                                        streamed_len += len(delta_text)
-                            except Exception as e:
-                                # 解析失败照常透传原帧，仅补可观测：每条流最多一条
-                                # warning（含截断样本），避免坏帧刷屏/泄露完整回复
-                                bad_frame_count += 1
-                                if not bad_frame_logged:
-                                    bad_frame_logged = True
-                                    logger.warning(
-                                        f"AI proxy: 上游返回了无法解析的 SSE 帧 "
-                                        f"provider={provider} model={model_name} "
-                                        f"data={data_str[:80]!r} error={type(e).__name__}")
+
+                async def _push_gen_line(line):
+                    _track_stream_line(line, st)
                     if not await gen_task.append_frame(line + "\n\n"):
-                        break
-                if bad_frame_count > 1:
-                    logger.warning(f"AI proxy stream: 本次流共 {bad_frame_count} 个坏帧 "
-                                   f"provider={provider} model={model_name}")
-                if last_usage:
-                    logger.info(f"AI proxy usage: {last_usage}")
-                    usage_stats.record_usage(provider, model_name,
-                                             "chat" if prompt else "legacy",
-                                             session_id or session_bucket, last_usage,
-                                             duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                             obs=stream_obs.snapshot())
-                    _log_cache_hit_rate(last_usage)
-                _update_socratic_state_from_content("".join(streamed_content), socratic_ref, account)
+                        raise _StreamAborted()
+
+                await llm_transport.stream_chat_completion(
+                url, headers=headers, body=body, stream=True,
+                timeout=upstream_timeout, client=client, prefer_build_send=True,
+                retry_delays=_CHAT_RETRY_DELAYS,
+                on_open=_signal_open, on_line=_push_gen_line,
+                )
+                _finish_stream_usage_and_state(st)
                 await gen_task.finish("done")
             except asyncio.CancelledError:
-                # 宽限到点无人订阅 / 前端停止生成 DELETE：掐上游、缓冲保留供迟到重放
                 logger.info(f"AI proxy generation task cancelled: id={gen_task.id}")
+                if not open_fut.done():
+                    open_fut.set_result(False)
                 await gen_task.finish("interrupted")
+            except _StreamAborted:
+                if not open_fut.done():
+                    open_fut.set_result(True)
             except Exception as e:
+                if not open_fut.done():
+                    open_fut.set_exception(e)
+                    await gen_task.finish("error", str(e))
+                    return
                 logger.error(f"AI proxy error: {e}")
-                usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                           session_id or session_bucket, f"流中断: {e}",
-                                           usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                           obs=stream_obs.snapshot())
-                await gen_task.append_frame(f"data: {json.dumps({'error': 500, 'detail': str(e)})}\n\n")
+                _record_stream_failure(st, e)
+                if not st["done_sent"]:
+                    await gen_task.append_frame(_stream_error_frame_line(e))
                 await gen_task.finish("error")
-            finally:
-                await resp.aclose()
 
-        gen_task.attach_upstream(asyncio.create_task(_generation_reader()))
+        producer_task = asyncio.create_task(_generation_reader())
+        gen_task.attach_upstream(producer_task)
+        try:
+            opened = await open_fut
+        except Exception as e:
+            try:
+                await producer_task
+            except Exception:
+                pass
+            raise _to_transport_http_error(e)
+        if not opened:
+            raise llm_transport.TransportHTTPError(502, "生成已中断", code="generation_interrupted",
+                                                   retryable=True)
 
         async def _relay_from_task():
             sub = gen_task.subscribe()
@@ -1005,80 +1076,97 @@ async def api_models_chat(request: Request):
                 async for frame in sub:
                     yield frame
             finally:
-                # 客户端断开时 Starlette 只 aclose 外层 generator——async for 不传播
-                # close，内层订阅的 finally（订阅计数归零 → 宽限自动停的计时起点）
-                # 永不跑，subscribers 永远停在 1。必须显式 aclose 内层。
+                # 客户端断开时显式 aclose 内层订阅，触发订阅计数归零/宽限计时
                 await sub.aclose()
 
         return StreamingResponse(_relay_from_task(), media_type="text/event-stream")
 
-    async def proxy_stream():
-        stream_obs = _StreamObs(call_t0)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=128)
+    open_fut = asyncio.get_running_loop().create_future()
+
+    async def _signal_passthrough_open():
+        if not open_fut.done():
+            open_fut.set_result(True)
+
+    def _put_terminal(item) -> None:
+        # 非阻塞放入结束哨兵：满时丢最旧帧腾位，保证取消/断连收尾绝不挂死
+        while True:
+            try:
+                queue.put_nowait(item)
+                return
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+
+    async def _run_passthrough_producer():
+        st = _new_stream_state()
         try:
-            streamed_content = []
-            streamed_len = 0
-            last_usage = None
-            bad_frame_count = 0
-            bad_frame_logged = False
-            # 注入快照先于正文下发：角标在正文渲染前就能拿到「本次实际注入」，
-            # 且协议向后兼容——不认识该字段的客户端只会当作无 delta 的帧跳过
+            async def _push_out_line(line):
+                _track_stream_line(line, st)
+                # 与旧 proxy_stream 一致：只透传 data: 行（观测仍统计全部行）
+                if isinstance(line, str) and line.startswith("data: "):
+                    await queue.put(line + "\n\n")
+
+            await llm_transport.stream_chat_completion(
+                url, headers=headers, body=body, stream=True,
+                timeout=upstream_timeout, client=client, prefer_build_send=True,
+                retry_delays=_CHAT_RETRY_DELAYS,
+                on_open=_signal_passthrough_open, on_line=_push_out_line,
+            )
+            _finish_stream_usage_and_state(st)
+            if not st["done_sent"]:
+                _put_terminal("data: [DONE]\n\n")
+        except asyncio.CancelledError:
+            if not open_fut.done():
+                open_fut.set_result(False)
+            raise
+        except Exception as e:
+            if not open_fut.done():
+                open_fut.set_exception(e)
+                _put_terminal(None)
+                return
+            logger.error(f"AI proxy error: {e}")
+            _record_stream_failure(st, e)
+            if not st["done_sent"]:
+                _put_terminal(_stream_error_frame_line(e))
+                _put_terminal("data: [DONE]\n\n")
+        finally:
+            _put_terminal(None)
+
+    producer_task = asyncio.create_task(_run_passthrough_producer())
+    try:
+        opened = await open_fut
+    except Exception as e:
+        producer_task.cancel()
+        try:
+            await producer_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        raise _to_transport_http_error(e)
+    if not opened:
+        if not producer_task.done():
+            producer_task.cancel()
+        raise llm_transport.TransportHTTPError(502, "生成已中断", code="generation_interrupted",
+                                               retryable=True)
+
+    async def proxy_stream():
+        try:
             if profile_usage is not None:
                 yield f"data: {json.dumps({'profile_usage': profile_usage}, ensure_ascii=False)}\n\n"
-            async for line in resp.aiter_lines():
-                stream_obs.on_line(line)
-                if line.startswith("data: "):
-                    data_str = line[6:].strip()
-                    if data_str != "[DONE]":
-                        try:
-                            data = json.loads(data_str)
-                            if isinstance(data, dict):
-                                if data.get("usage"):
-                                    last_usage = data["usage"]
-                                # 同上：choices=[] 是合法帧，别让 [0] 抛 IndexError
-                                choices = data.get("choices")
-                                first_choice = choices[0] if isinstance(choices, list) and choices else {}
-                                delta = first_choice.get("delta") if isinstance(first_choice, dict) else {}
-                                delta = delta if isinstance(delta, dict) else {}
-                                delta_text = delta.get("content")
-                                if not delta_text:
-                                    delta_text = delta.get("reasoning_content") or ""
-                                if delta_text and streamed_len < 200_000:
-                                    # 仅用于结束后提取苏格拉底状态，封顶防止超长流式回复无上限累积
-                                    streamed_content.append(delta_text)
-                                    streamed_len += len(delta_text)
-                        except Exception as e:
-                            # 解析失败照常透传原帧，仅补可观测：每条流最多一条
-                            # warning（含截断样本），避免坏帧刷屏/泄露完整回复
-                            bad_frame_count += 1
-                            if not bad_frame_logged:
-                                bad_frame_logged = True
-                                logger.warning(
-                                    f"AI proxy: 上游返回了无法解析的 SSE 帧 "
-                                    f"provider={provider} model={model_name} "
-                                    f"data={data_str[:80]!r} error={type(e).__name__}")
-                    yield line + "\n\n"
-            if bad_frame_count > 1:
-                logger.warning(f"AI proxy stream: 本次流共 {bad_frame_count} 个坏帧 "
-                               f"provider={provider} model={model_name}")
-            if last_usage:
-                logger.info(f"AI proxy usage: {last_usage}")
-                usage_stats.record_usage(provider, model_name,
-                                         "chat" if prompt else "legacy",
-                                         session_id or session_bucket, last_usage,
-                                         duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                         obs=stream_obs.snapshot())
-                _log_cache_hit_rate(last_usage)
-            _update_socratic_state_from_content("".join(streamed_content), socratic_ref, account)
-        except Exception as e:
-            logger.error(f"AI proxy error: {e}")
-            usage_stats.record_failure(provider, model_name, "chat" if prompt else "legacy",
-                                       session_id or session_bucket, f"流中断: {e}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                       obs=stream_obs.snapshot())
-            yield f"data: {json.dumps({'error': 500, 'detail': str(e)})}\n\n"
-            yield "data: [DONE]\n\n"
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    break
+                yield chunk
         finally:
-            await resp.aclose()
+            if not producer_task.done():
+                producer_task.cancel()
+                try:
+                    await producer_task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
     return StreamingResponse(proxy_stream(), media_type="text/event-stream")
 
@@ -1580,7 +1668,11 @@ async def api_fix_formula(request: Request):
     account = _account_id(request, payload)
     provider = str(payload.get("provider") or "")
     model = str(payload.get("model") or "")[:128]
-    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "")
+    model_config_id = str(payload.get("model_config_id") or payload.get("modelConfigId") or "").strip()
+    _fix_cfg_entry = _resolve_chat_model_entry(account, model_config_id)
+    if _fix_cfg_entry is not None:
+        provider = str(_fix_cfg_entry.get("provider") or provider).strip()
+        model = str(_fix_cfg_entry.get("model") or model).strip()[:128]
     try:
         api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(
             account,
@@ -1619,26 +1711,30 @@ async def api_fix_formula(request: Request):
         return await client.post(url, json=body, headers=headers)
 
     try:
-        resp = await _send_fix()
-        if resp.status_code == 400 and body.get("reasoning_effort") == "max":
-            # 降级前置级：max 不被认识先降 high（同主聊天的降级链口径）
-            await resp.aclose()
-            body["reasoning_effort"] = "high"
-            logger.warning("AI fix-formula: upstream rejected reasoning_effort=max, retried as high")
+        applied_steps: set[str] = set()
+        while True:
             resp = await _send_fix()
-        if resp.status_code == 400 and thinking_params:
-            await resp.aclose()
-            for key in thinking_params:
-                body.pop(key, None)
-            logger.warning("AI fix-formula: upstream rejected thinking params, retried without them")
-            resp = await _send_fix()
-        resp.raise_for_status()
-        data = resp.json()
+            if getattr(resp, "status_code", 200) == 400:
+                step = llm_transport.next_param_degrade(body, applied_steps)
+                if step:
+                    closer = getattr(resp, "aclose", None)
+                    if callable(closer):
+                        await closer()
+                    logger.warning(f"AI fix-formula: 400 degrade '{step}' applied")
+                    continue
+            resp.raise_for_status()
+            data = resp.json()
+            break
     except (httpx.HTTPError, ValueError) as e:
         usage_stats.record_failure(provider, model, "fix_formula", "",
                                    usage_stats.failure_detail(e),
                                    usage_stats.elapsed_ms(t0))
-        raise HTTPException(status_code=502, detail="修复模型调用失败")
+        info = llm_transport.classify_transport_error(e)
+        raise llm_transport.TransportHTTPError(
+            info["httpStatus"] if info["httpStatus"] >= 400 else 502,
+            "修复模型调用失败", code=info["code"], retryable=info["retryable"],
+            upstream_status=info["upstreamStatus"], retry_after=info["retryAfter"],
+        )
     if data.get("usage"):
         usage_stats.record_usage(provider, model, "fix_formula", "", data["usage"],
                                  duration_ms=usage_stats.elapsed_ms(t0))

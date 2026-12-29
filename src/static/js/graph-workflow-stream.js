@@ -131,8 +131,9 @@ async function* _sseContentFrames(resp, opts) {
           let data = null;
           try { data = JSON.parse(dataStr); } catch (e) {}
           if (data && data.error) {
+            if (typeof phyErrorFromStreamFrame === 'function') throw phyErrorFromStreamFrame(data);
             const message = data.detail || data.error.detail || data.error.message || JSON.stringify(data.error);
-            throw new Error('AI 流式返回错误：' + message);
+            throw Object.assign(new Error('AI 流式返回错误：' + message), { code: data.code || '' });
           }
           if (infoOut && data && Array.isArray(data.choices)) {
             for (const choice of data.choices) {

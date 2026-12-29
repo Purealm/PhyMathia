@@ -57,6 +57,7 @@ class PostChatCompletionTest(unittest.TestCase):
             provider="deepseek", model="m1", base_url="https://api.deepseek.com/",
             api_key="sk-x", messages=[{"role": "user", "content": "hi"}],
             temperature=0.2, usage_kind="extract", gateway_bucket="phymathia-extract",
+            retry_delays=(0, 0),  # 05B 统一重试在测试中零真睡
         )
         kwargs.update(overrides)
         return asyncio.run(post_chat_completion(client, **kwargs))
