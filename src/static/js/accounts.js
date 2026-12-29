@@ -198,8 +198,10 @@ function _accountRowHtml(a, isCurrent) {
   const meta = [];
   if (isCurrent) meta.push(ro ? '查阅中' : '当前使用');
   if (dateStr) meta.push('创建于 ' + dateStr);
-  const browse = ro
-    ? '<span class="accounts-browse" title="查阅模式下不可更改">允许查阅：' + (a.allowBrowse ? '开' : '关') + '</span>'
+  // 「允许查阅」是「我允许别人查阅我」的开关，只有当前账号自己可设；非当前行只读展示，
+  // 免得替别人开权限（查阅态同样只读展示）
+  const browse = (ro || !isCurrent)
+    ? '<span class="accounts-browse" title="' + (ro ? '查阅模式下不可更改' : '仅当前账号可设置允许查阅') + '">允许查阅：' + (a.allowBrowse ? '开' : '关') + '</span>'
     : '<label class="accounts-browse" title="开启后，其他账号可只读查阅此账号的会话与知识">'
       + '<input type="checkbox"' + (a.allowBrowse ? ' checked' : '') + ' onchange="toggleAccountBrowse(\'' + id + '\', this.checked)">允许查阅</label>';
   let actions = '';
@@ -343,6 +345,8 @@ function deleteAccountPrompt(id) {
 
 function toggleAccountBrowse(id, allow) {
   if (_accountsReadonlyGuard()) { renderAccountsList(); return; }
+  // 只有当前账号能改自己的「允许查阅」，防绕过 UI 直接调函数替别人开权限
+  if (id !== ACCOUNT_ID) { toastMsg('只能设置当前账号的「允许查阅」', 2500); renderAccountsList(); return; }
   fetch('/api/accounts/allow_browse', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

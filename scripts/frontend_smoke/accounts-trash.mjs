@@ -120,8 +120,20 @@ check('多账号：面板行渲染（当前徽标/default 拒删/当前可自删
   if (!cur.includes('当前') || cur.includes('切换')) throw new Error('当前行应有徽标且无切换钮');
   if (!cur.includes('删除')) throw new Error('当前账号（非 default）也应有删除钮（删除后自动回 default）');
   if (!cur.includes('checked')) throw new Error('allowBrowse=true 应勾选');
+  if (!cur.includes('toggleAccountBrowse')) throw new Error('当前行应有「允许查阅」勾选框');
   const otherNonDefault = row({ id: 'eeee11112222', name: '二号', allowBrowse: false, createdAt: 0 }, false);
   if (!otherNonDefault.includes('删除')) throw new Error('非 default 的非当前行应有删除钮');
+  // 「允许查阅」是「我允许别人查阅我」：只有当前行可勾，非当前行只读展示，不得替别人开权限
+  if (other.includes('toggleAccountBrowse') || otherNonDefault.includes('toggleAccountBrowse')) {
+    throw new Error('非当前行不得出现「允许查阅」勾选框');
+  }
+  if (!other.includes('允许查阅：关') || !otherNonDefault.includes('允许查阅：关')) {
+    throw new Error('非当前行应只读展示允许查阅状态');
+  }
+  const otherBrowseOn = row({ id: 'eeee11112222', name: '二号', allowBrowse: true, createdAt: 0 }, false);
+  if (otherBrowseOn.includes('toggleAccountBrowse') || !otherBrowseOn.includes('允许查阅：开')) {
+    throw new Error('非当前行 allowBrowse=true 也应只读展示且无勾选框');
+  }
   return true;
 });
 
