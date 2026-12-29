@@ -27,7 +27,15 @@
         if (!prev) return _harnessOpSkipped(op);
         const updated = { ...op.recipe, id: op.recipe_id,
           createdAt: (prev && prev.createdAt) || Date.now(), updatedAt: Date.now() };
-        setUserRecipes(list.map(item => item.id === op.recipe_id ? updated : item));
+        const savedList = setUserRecipes(list.map(item => item.id === op.recipe_id ? updated : item));
+        const appliedRecipe = (Array.isArray(savedList) ? savedList.find(item => item && item.id === op.recipe_id) : null)
+          || (typeof normalizeRecipeInput === 'function' ? normalizeRecipeInput(updated) : updated);
+        if (typeof _recipeRefreshAddPanel === 'function') _recipeRefreshAddPanel();
+        return _harnessOpApplied({
+          ...op,
+          applied_recipe: appliedRecipe ? JSON.parse(JSON.stringify(appliedRecipe)) : undefined,
+          prev_recipe: op.prev_recipe ? op.prev_recipe : JSON.parse(JSON.stringify(prev)),
+        });
       } else if (opName === 'delete_recipe' && op.recipe_id) {
         if (!list.some(item => item.id === op.recipe_id)) return _harnessOpSkipped(op);
         setUserRecipes(list.filter(item => item.id !== op.recipe_id));

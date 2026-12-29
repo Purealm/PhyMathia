@@ -1,7 +1,7 @@
 // Φ 可视化助手（2026-12-12 第 1–2 期；2026-12-13 第 2.5–2.6 期＋第 3 期）：
 // 意图规则、上下文拼装、元素标签、改图写回与静态契约。
 // 纯函数＋少量内存态用例，全程同步、不碰共享会话键；元素缓存用独立 vizId，跑完清理。
-import { check, sandbox, fs, restoreWindowStub, readJs } from './_runner.mjs';
+import { check, sandbox, fs, restoreWindowStub, readJs, vm } from './_runner.mjs';
 
 const read = (p) => readJs('src/static/js/' + p);
 const readVizPhi = () => [
@@ -1481,6 +1481,123 @@ export function run() {
       for (const needle of ['_vizPhiRedo', 'redoStack', '_vizPhiToggleCompare', 'viz-phi-mode-btn', '_vizPhiArmPostFixCheck']) {
         if (!viz.includes(needle)) throw new Error('第 3-4 批缺契约：' + needle);
       }
+      return true;
+    });
+
+    check('#643 postMessage 来源校验：render-viz reqAssets 与 viz-preview-phi selection/ack 拒绝伪造 source', () => {
+      // ① render-viz.js 注入的 _VIZ_MATH_BRIDGE reqAssets：
+      //    iframe 场景只认 window.parent，拒绝其他窗口伪造；单文件独立打开（parent===window）显式处理且不挂开放监听。
+      const rvSrc = read('render-viz.js');
+      const mBridge = rvSrc.match(/const _VIZ_MATH_BRIDGE = '<script>\(function\(\)\{'([\s\S]*?)'\}\)\(\);<\\\/script>';/);
+      if (!mBridge) throw new Error('未找到 _VIZ_MATH_BRIDGE 源码块');
+      const bridgeCode = vm.runInNewContext(
+        "'(function(){'" + mBridge[1] + "'})();'",
+        { _VIZ_ASSET_BASE: 'http://localhost:5050' }
+      );
+
+      // 1a) iframe 模式（parent !== window）
+      const listenersA = [];
+      const linksA = [];
+      const parentWinA = { postMessage() {} };
+      const evilWinA = { postMessage() {} };
+      const winA = {
+        parent: parentWinA,
+        addEventListener(ev, fn) { if (ev === 'message') listenersA.push(fn); },
+        removeEventListener(ev, fn) {
+          const idx = listenersA.indexOf(fn);
+          if (idx >= 0) listenersA.splice(idx, 1);
+        },
+        setTimeout() { return 1; },
+        clearTimeout() {},
+        setInterval() { return 1; },
+        clearInterval() {},
+      };
+      const docA = {
+        readyState: 'complete',
+        head: { appendChild(el) { if (el && el.rel === 'stylesheet') linksA.push(el.href); } },
+        documentElement: { appendChild(el) { if (el && el.rel === 'stylesheet') linksA.push(el.href); } },
+        createElement(tag) { return { tagName: tag, rel: '', href: '', src: '' }; },
+        querySelectorAll() { return []; },
+      };
+      vm.runInNewContext(bridgeCode, {
+        window: winA, document: docA,
+        setTimeout: winA.setTimeout, clearTimeout: winA.clearTimeout,
+        setInterval: winA.setInterval, clearInterval: winA.clearInterval,
+      });
+      if (listenersA.length !== 1) throw new Error('iframe 模式应注册 1 个 reqAssets message 监听，实际 ' + listenersA.length);
+      // 伪造窗口发 __pmVizAssets 必须被拒
+      listenersA[0]({ source: evilWinA, data: { __pmVizAssets: true, css: 'https://evil.example/k.css', katex: 'x', auto: 'y' } });
+      if (linksA.length !== 0) throw new Error('reqAssets 接受了伪造 source 的资产包：' + JSON.stringify(linksA));
+      // 合法父窗口发 __pmVizAssets 应被接受
+      listenersA[0]({ source: parentWinA, data: { __pmVizAssets: true, css: 'data:text/css,ok', katex: 'k.js', auto: 'a.js' } });
+      if (linksA[0] !== 'data:text/css,ok') throw new Error('reqAssets 未接受合法 parent 资产包：' + JSON.stringify(linksA));
+
+      // 1b) 单文件独立模式（parent === window）：显式直接落定，不挂开放监听
+      const listenersB = [];
+      const linksB = [];
+      const winB = {
+        __PM_VIZ_ASSETS__: { css: 'data:text/css,standalone', katex: 'k.js', auto: 'a.js' },
+        addEventListener(ev, fn) { if (ev === 'message') listenersB.push(fn); },
+        removeEventListener() {},
+        setTimeout() { return 1; },
+        clearTimeout() {},
+        setInterval() { return 1; },
+        clearInterval() {},
+      };
+      winB.parent = winB;
+      const docB = {
+        readyState: 'complete',
+        head: { appendChild(el) { if (el && el.rel === 'stylesheet') linksB.push(el.href); } },
+        documentElement: { appendChild(el) { if (el && el.rel === 'stylesheet') linksB.push(el.href); } },
+        createElement(tag) { return { tagName: tag, rel: '', href: '', src: '' }; },
+        querySelectorAll() { return []; },
+      };
+      vm.runInNewContext(bridgeCode, {
+        window: winB, document: docB,
+        setTimeout: winB.setTimeout, clearTimeout: winB.clearTimeout,
+        setInterval: winB.setInterval, clearInterval: winB.clearInterval,
+      });
+      if (listenersB.length !== 0) throw new Error('单文件独立模式不应注册开放 message 监听');
+      if (linksB[0] !== 'data:text/css,standalone') throw new Error('单文件独立模式未读取内置 __PM_VIZ_ASSETS__：' + JSON.stringify(linksB));
+
+      // ② viz-preview-phi.js：selection 与 writeback-ack 统一按 _isTrustedHostSource 校验
+      const pvSrc = read('viz-preview-phi.js');
+      const mHelper = pvSrc.match(/function _isTrustedHostSource\(e\)\s*\{[\s\S]*?\n  \}/);
+      if (!mHelper) throw new Error('viz-preview-phi.js 缺少 _isTrustedHostSource 校验助手');
+      // 确认三处监听（selection / previewOnLoadPush / writeback-ack）全部接入 _isTrustedHostSource
+      const selIdx = pvSrc.indexOf("d.type !== 'phymathia-viz-preview-selection'");
+      const ackIdx = pvSrc.indexOf("d.type !== 'phymathia-viz-phi-writeback-ack'");
+      const loadIdx = pvSrc.indexOf("d.type !== 'phymathia-viz-preview-load'");
+      for (const [label, idx] of [['selection', selIdx], ['writeback-ack', ackIdx], ['preview-load', loadIdx]]) {
+        if (idx < 0 || !pvSrc.slice(idx, idx + 220).includes('_isTrustedHostSource(e)')) {
+          throw new Error('viz-preview-phi.js 的 ' + label + ' 监听未走 _isTrustedHostSource 校验');
+        }
+      }
+      // 在独立 vm 里真跑 _isTrustedHostSource：覆盖有 opener、无 opener 有合法 parent、无 opener 且顶层窗口三种场景
+      const makeChecker = (opener, parent, selfIsParent = false) => {
+        const w = { opener, parent };
+        if (selfIsParent) w.parent = w;
+        const ctx = { window: w, location: { origin: 'http://localhost:5050' } };
+        vm.runInNewContext(mHelper[0] + '; this.checkSrc = _isTrustedHostSource;', ctx);
+        return { checkSrc: ctx.checkSrc, w };
+      };
+      const openerWin = { id: 'opener' };
+      const parentWin = { id: 'parent' };
+      const evilWin = { id: 'evil' };
+      // 有 opener：只认 opener，拒同源 evil 与 parent
+      const c1 = makeChecker(openerWin, parentWin);
+      if (!c1.checkSrc({ origin: 'http://localhost:5050', source: openerWin })) throw new Error('有 opener 时应接受 opener');
+      if (c1.checkSrc({ origin: 'http://localhost:5050', source: evilWin })) throw new Error('有 opener 时应拒绝伪造同源窗口');
+      if (c1.checkSrc({ origin: 'http://localhost:5050', source: parentWin })) throw new Error('有 opener 时应拒绝非 opener 的 parent');
+      if (c1.checkSrc({ origin: 'http://evil.example', source: openerWin })) throw new Error('跨源消息应被拒');
+      // 无 opener、在 iframe 内（parent !== window）：只认 parent，拒同源 evil
+      const c2 = makeChecker(null, parentWin);
+      if (!c2.checkSrc({ origin: 'http://localhost:5050', source: parentWin })) throw new Error('无 opener 时应接受合法 parent');
+      if (c2.checkSrc({ origin: 'http://localhost:5050', source: evilWin })) throw new Error('无 opener 时应拒绝伪造同源窗口');
+      // 无 opener 且顶层窗口（parent === window）：拒绝任何外部同源窗口及 self
+      const c3 = makeChecker(null, null, true);
+      if (c3.checkSrc({ origin: 'http://localhost:5050', source: evilWin })) throw new Error('无 opener 顶层窗口应拒绝伪造同源窗口');
+      if (c3.checkSrc({ origin: 'http://localhost:5050', source: c3.w })) throw new Error('无 opener 顶层窗口应拒绝自身回环 source');
       return true;
     });
 

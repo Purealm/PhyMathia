@@ -598,12 +598,17 @@
       return;
     }
   });
+  function _isTrustedHostSource(e) {
+    try { if (!e || !e.origin || e.origin !== location.origin) return false; } catch (err) { return false; }
+    if (!e.source || e.source === window) return false;
+    return window.opener ? e.source === window.opener : e.source === window.parent;
+  }
+
   // 主应用设置页改动后实时推来最新配置
   window.addEventListener('message', function (e) {
     const d = e && e.data;
     if (!d || d.type !== 'phymathia-viz-preview-selection') return;
-    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
-    if (window.opener && e.source !== window.opener) return;
+    if (!_isTrustedHostSource(e)) return;
     if (d.selection && typeof d.selection === 'object') {
       previewSelection = previewNormalizeSelection(d.selection);
       previewPushSelectionCfg();
@@ -652,9 +657,7 @@
   function previewOnLoadPush(e) {
     const d = e && e.data;
     if (!d || d.type !== 'phymathia-viz-preview-load') return;
-    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
-    if (!e.source || e.source === window) return;
-    if (window.opener ? e.source !== window.opener : e.source !== window.parent) return;
+    if (!_isTrustedHostSource(e)) return;
     const html = String(d.html || '');
     if (!html) return;
     // 同一张图重复点「新窗口」：不重渲染（主应用负责把窗口带到前面）
@@ -710,8 +713,7 @@
   window.addEventListener('message', function (e) {
     const d = e && e.data;
     if (!d || (d.type !== 'phymathia-viz-phi-writeback-ack' && d.type !== 'phymathia-viz-phi-writeback-spec-ack')) return;
-    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
-    if (window.opener && e.source !== window.opener) return;
+    if (!_isTrustedHostSource(e)) return;
     const reqId = d.reqId ? String(d.reqId) : '';
     let key = reqId;
     if (!key || !_previewAckWaiters.has(key)) {

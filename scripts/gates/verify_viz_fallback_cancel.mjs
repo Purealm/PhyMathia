@@ -35,7 +35,7 @@ async function mockStats() {
 }
 
 // 在 Node 侧轮询 mock 计数（页面跨源 fetch 5065 会被 CORS 拦，不进浏览器里等）。
-async function waitMock(cond, timeoutMs = 10000) {
+async function waitMock(cond, timeoutMs = 10000, label = '') {
   const dl = Date.now() + timeoutMs;
   let last = null;
   while (Date.now() < dl) {
@@ -43,7 +43,34 @@ async function waitMock(cond, timeoutMs = 10000) {
     if (cond(last)) return last;
     await wait(100);
   }
-  throw new Error('等待 mock 计数超时，末次状态：' + JSON.stringify(last && last.drip_stats));
+  const tag = label ? label + '：' : '';
+  throw new Error(tag + '等待 mock 计数超时，末次状态：' + JSON.stringify({
+    chat_requests: last && last.chat_requests,
+    drip_stats: last && last.drip_stats,
+  }));
+}
+
+// 通道间静默栅栏（#646）：等全部在途 drip 流收口且 chat_requests 在 quietMs 内无新增，
+// 避免前序通道/页面尾流污染下一通道的 chat_requests 增量口径。
+async function waitMockQuiet(timeoutMs = 5000, quietMs = 250) {
+  const dl = Date.now() + timeoutMs;
+  let lastReqs = -1;
+  let stableSince = 0;
+  let last = null;
+  while (Date.now() < dl) {
+    last = await mockStats();
+    const d = (last && last.drip_stats) || {};
+    const activeDrips = Number(d.dripStarted || 0) - Number(d.dripAborted || 0) - Number(d.dripCompleted || 0);
+    const reqs = Number((last && last.chat_requests) || 0);
+    if (activeDrips <= 0 && reqs === lastReqs) {
+      if (Date.now() - stableSince >= quietMs) return last;
+    } else {
+      lastReqs = reqs;
+      stableSince = Date.now();
+    }
+    await wait(80);
+  }
+  return last || await mockStats();
 }
 
 let mockProc = null;
@@ -177,7 +204,7 @@ async function run() {
 
   // —— 通道 C：消息模块文本带字重生成（UI 真实链路）在任务列表点「取消」→ 上游立即断、消息不改、无失败误报 ——
   try {
-    const s0 = await mockStats();
+    const s0 = await waitMockQuiet();
     const setup = await page.evaluate(() => {
       const ts = Date.now();
       const msg = { role: 'assistant', content: '<physics>原始物理内容（不可被中止污染）</physics>', timestamp: ts };
@@ -216,10 +243,13 @@ async function run() {
       const t = _taskHistory.find(x => x.title.indexOf('重新生成') === 0 && x.endedAt);
       return { content: window.__vgMsg.content, writes: window.__vgRegenWrites, task: t && { state: t.state, note: t.note }, toasts: [...window.__vgToasts], panelErr: (document.querySelector('.graph-regenerate-error') || {}).textContent || '' };
     });
-    await wait(500);
-    const s1 = await mockStats();
-    const d = s1.drip_stats, d0 = s0.drip_stats;
-    if (d.dripAborted < d0.dripAborted + 1) throw new Error('上游慢思考流未断（dripAborted 未增加）：' + JSON.stringify(d));
+    const d0 = s0.drip_stats;
+    const s1 = await waitMock(
+      st => st.drip_stats && Number(st.drip_stats.dripAborted) >= Number(d0.dripAborted) + 1,
+      5000,
+      '通道 C 上游慢思考断流'
+    );
+    const d = s1.drip_stats;
     if (Date.now() - d.lastDripAbortAt > 10000 || (d.lastDripAbortAt - tAbort0) > 3000) {
       throw new Error('上游断开耗时异常（停止→断流超过 3s）：' + (d.lastDripAbortAt - tAbort0) + 'ms');
     }
@@ -232,7 +262,7 @@ async function run() {
 
   // —— 通道 D：消息模块 viz 带字重生成（原孤儿 graph-interact-regen.js 处）停止 → 断上游且绝不续打第二模型 ——
   try {
-    const s0 = await mockStats();
+    const s0 = await waitMockQuiet();
     const setup = await page.evaluate(() => {
       const ts = Date.now() + 1;
       const msg = { role: 'assistant', content: '<viz><p>旧图占位</p></viz>', timestamp: ts };
@@ -255,14 +285,22 @@ async function run() {
     if (!taskInfo) throw new Error('找不到 viz 重生成的进行中任务行');
     await clickTaskCancelInPanel(taskInfo.id);
     await page.evaluate(async () => { await window.__vgVizP; });
+    await waitMock(
+      st => st.drip_stats && Number(st.drip_stats.dripAborted) >= Number(s0.drip_stats.dripAborted) + 1,
+      5000,
+      '通道 D 取消后上游慢思考断流'
+    );
     await wait(900); // 若停止后仍续打 agentModel，这 900ms 内 mock 必收到第二笔请求
     const s1 = await mockStats();
     const newReqs = Number(s1.chat_requests) - Number(s0.chat_requests);
+    const newDrips = Number(s1.drip_stats.dripStarted) - Number(s0.drip_stats.dripStarted);
     const state = await page.evaluate((tid) => ({
       writes: window.__vgVizWrites || 0, content: window.__vgVizMsg.content,
       stoppedRow: _taskHistory.some(x => x.id === tid && x.state === 'stopped' && x.note === '已停止'),
     }), taskInfo.id);
-    if (newReqs !== 1) throw new Error('停止后仍追加了模型请求（应恰好 1 笔在飞请求）：总新增 ' + newReqs + ' 笔');
+    if (newReqs !== 1 || newDrips !== 1) {
+      throw new Error('停止后仍追加了模型请求（应恰好 1 笔在飞请求）：总新增 ' + newReqs + ' 笔（dripStarted 新增 ' + newDrips + ' 笔）');
+    }
     if (Number(s1.drip_stats.dripAborted) <= Number(s0.drip_stats.dripAborted)) throw new Error('取消后上游慢思考连接未断');
     if (state.writes !== 0 || !state.content.includes('旧图占位')) throw new Error('viz 停止后写回了内容');
     if (!state.stoppedRow) throw new Error('viz 重生成任务行未落「已停止」');
@@ -271,7 +309,7 @@ async function run() {
 
   // —— 通道 E：后台补可视化 scheduleVisualizationInBackground（原孤儿 chat-features.js 处）任务行可见、全部停止可停 ——
   try {
-    const s0 = await mockStats();
+    const s0 = await waitMockQuiet();
     await page.evaluate(() => {
       window.__vgBgReady = 0;
       window.__vgBgP = scheduleVisualizationInBackground(
@@ -288,8 +326,11 @@ async function run() {
     // 点击面板顶部「全部停止」验证 _tasksStopAll → 行 canceller 也能掐断它
     await page.evaluate(() => { if (typeof window.stopAllTasks === 'function') window.stopAllTasks(); });
     await page.evaluate(async () => { await window.__vgBgP; });
-    await wait(300);
-    const s1 = await mockStats();
+    const s1 = await waitMock(
+      st => st.drip_stats && Number(st.drip_stats.dripAborted) >= Number(s0.drip_stats.dripAborted) + 1,
+      5000,
+      '通道 E 后台补可视化断流'
+    );
     const after = await page.evaluate(() => ({
       ready: window.__vgBgReady,
       stopped: _taskHistory.some(x => x.id && x.title === '补生成可视化' && x.state === 'stopped'),
@@ -301,7 +342,7 @@ async function run() {
 
   // —— 通道 F：_finishCustomNodeGeneration 兜底重试途中用户停止 → 剩余重试与第二模型尝试全部不再发、节点回等待态 ——
   try {
-    const s0 = await mockStats();
+    const s0 = await waitMockQuiet();
     await page.evaluate(() => {
       window.__vgFinP = (async () => {
         window.__vgToasts.length = 0;
@@ -333,6 +374,12 @@ async function run() {
     // 用户在兜底流式途中按下停止（节点 signal abort）
     await page.evaluate(() => { window.__vgFinCtrl.abort(); });
     const fin = await page.evaluate(async () => window.__vgFinP);
+    await waitMock(
+      st => st.drip_stats && Number(st.drip_stats.dripAborted) >= Number(s0.drip_stats.dripAborted) + 1,
+      5000,
+      '通道 F 兜底流上游连接断开'
+    );
+    await wait(400); // 确认等待断流期间未追加任何新请求
     const s1 = await mockStats();
     const newReqs = Number(s1.chat_requests) - Number(s0.chat_requests);
     if (newReqs !== 1) throw new Error('兜底中止后仍发了多余请求（应仅 1 笔在飞请求）：' + newReqs);

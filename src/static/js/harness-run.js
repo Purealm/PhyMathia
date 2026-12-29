@@ -283,6 +283,20 @@ var _harnessRunSeq = 0;
     try { return JSON.stringify(a ?? null) === JSON.stringify(b ?? null); } catch (e) { return false; }
   }
 
+  function _canonicalRecipeForConflict(recipe, fallbackId) {
+    if (!recipe || typeof recipe !== 'object') return null;
+    const withId = fallbackId && !recipe.id ? Object.assign({}, recipe, { id: fallbackId }) : recipe;
+    let norm = null;
+    if (typeof normalizeRecipeInput === 'function') {
+      try { norm = normalizeRecipeInput(withId); } catch (e) { norm = null; }
+    }
+    const base = norm ? JSON.parse(JSON.stringify(norm)) : JSON.parse(JSON.stringify(withId));
+    if (fallbackId) base.id = String(fallbackId);
+    delete base.createdAt;
+    delete base.updatedAt;
+    return base;
+  }
+
   function _applySelectivePhiRollback(phiEntry, opts) {
     const appliedOps = phiEntry ? (Array.isArray(phiEntry.appliedOps) ? phiEntry.appliedOps : _entryAppliedOps(phiEntry.snap)) : [];
     if (!phiEntry || !appliedOps.length) {
@@ -325,30 +339,55 @@ var _harnessRunSeq = 0;
     const prevRecipesList = (phiEntry.snap && Array.isArray(phiEntry.snap.recipesSnapshot)) ? phiEntry.snap.recipesSnapshot : [];
     const prevRecipeById = new Map(prevRecipesList.filter(r => r && r.id).map(r => [String(r.id), r]));
 
-    // P1-2：先扫描同字段/同配方冲突（Φ 改完后用户又手动改了同一字段），避免静默覆盖用户手改
-    const conflicts = [];
-    for (const op of ops) {
+    // P1-2 / #642 / #644：按批次结束后的预期最终值扫描同字段/同配方冲突，
+    // 避免：① 配方规范化与时间戳差异误报假冲突；② 同批多条 update_node 改同字段误报假冲突。
+    const nodeFinalExpected = new Map();
+    const recipeFinalExpected = new Map();
+    for (const op of appliedOps) {
       if (!op || typeof op !== 'object') continue;
       const kind = String(op.op || op.type || '');
       const id = String(op.assigned_id || op.id || op.temp_id || '');
       if (kind === 'update_node' && id) {
-        const cur = state.customNodes.find(n => String(n.id) === id);
-        const prev = prevNodeMap.get(id);
         const patch = op.patch && typeof op.patch === 'object' ? op.patch : {};
-        if (!cur || !prev) continue;
         Object.keys(patch).forEach(rawField => {
+          if (patch[rawField] == null) return;
           const field = rawField === 'title' ? 'label' : (rawField === 'summary' ? 'content' : rawField);
-          if (!Object.prototype.hasOwnProperty.call(prev, field)) return;
-          const phiVal = patch[rawField];
-          if (!_selectiveValEq(cur[field], phiVal) && !_selectiveValEq(cur[field], prev[field])) {
-            conflicts.push({ kind: 'node', id, field, label: String(cur.label || cur.title || id) });
-          }
+          nodeFinalExpected.set(`${id}:${field}`, { id, field, expectedVal: patch[rawField] });
         });
       } else if (kind === 'update_recipe' && recipesWork) {
         const rid = String(op.recipe_id || (op.recipe && op.recipe.id) || '');
-        const prevR = op.prev_recipe || prevRecipeById.get(rid);
-        const curR = rid ? recipesWork.find(r => String(r.id) === rid) : null;
-        if (rid && prevR && curR && op.recipe && !_selectiveValEq(curR, op.recipe) && !_selectiveValEq(curR, prevR)) {
+        if (!rid) continue;
+        const prevEntry = recipeFinalExpected.get(rid);
+        const prevR = (prevEntry && prevEntry.prevRecipe) || prevRecipeById.get(rid) || op.prev_recipe || null;
+        const expectedR = op.applied_recipe || op.recipe || null;
+        if (expectedR) {
+          recipeFinalExpected.set(rid, { rid, expectedRecipe: expectedR, prevRecipe: prevR });
+        }
+      }
+    }
+    const conflicts = [];
+    for (const item of nodeFinalExpected.values()) {
+      const { id, field, expectedVal } = item;
+      const cur = state.customNodes.find(n => String(n.id) === id);
+      const prev = prevNodeMap.get(id);
+      if (!cur || !prev) continue;
+      if (!Object.prototype.hasOwnProperty.call(prev, field)) continue;
+      const expectedStr = (field === 'label' || field === 'content' || field === 'formula' || field === 'status')
+        ? String(expectedVal || '')
+        : expectedVal;
+      if (!_selectiveValEq(cur[field], expectedVal) && !_selectiveValEq(cur[field], expectedStr) && !_selectiveValEq(cur[field], prev[field])) {
+        conflicts.push({ kind: 'node', id, field, label: String(cur.label || cur.title || id) });
+      }
+    }
+    if (recipesWork) {
+      for (const item of recipeFinalExpected.values()) {
+        const { rid, expectedRecipe, prevRecipe } = item;
+        const curR = recipesWork.find(r => String(r.id) === rid);
+        if (!prevRecipe || !curR || !expectedRecipe) continue;
+        const curNorm = _canonicalRecipeForConflict(curR, rid);
+        const phiNorm = _canonicalRecipeForConflict(expectedRecipe, rid);
+        const prevNorm = _canonicalRecipeForConflict(prevRecipe, rid);
+        if (!_selectiveValEq(curNorm, phiNorm) && !_selectiveValEq(curNorm, prevNorm)) {
           conflicts.push({ kind: 'recipe', id: rid, field: 'recipe', label: String(curR.name || rid) });
         }
       }
@@ -369,6 +408,8 @@ var _harnessRunSeq = 0;
       }
     }
     const conflictKeySet = new Set(conflicts.map(c => `${c.kind}:${c.id}:${c.field}`));
+    const handledNodeFields = new Set();
+    const handledRecipeUpdates = new Set();
 
     for (const op of ops) {
       if (!op || typeof op !== 'object') continue;
@@ -388,13 +429,31 @@ var _harnessRunSeq = 0;
         if (!cur || !prev) continue; // 幂等：节点已被删或无前态
         const patch = op.patch && typeof op.patch === 'object' ? op.patch : {};
         Object.keys(patch).forEach(rawField => {
+          if (patch[rawField] == null) return;
           const field = rawField === 'title' ? 'label' : (rawField === 'summary' ? 'content' : rawField);
+          const fk = `${id}:${field}`;
+          if (handledNodeFields.has(fk)) return;
+          handledNodeFields.add(fk);
           if (Object.prototype.hasOwnProperty.call(prev, field)) {
             if (!overwriteConflicts && conflictKeySet.has(`node:${id}:${field}`)) {
               skippedConflicts += 1;
               return;
             }
             cur[field] = prev[field];
+            // #644：与 harness-apply.js:106-117 对称，同步恢复/重算派生字段 summary / formulas
+            if (field === 'content') {
+              if (Object.prototype.hasOwnProperty.call(prev, 'summary')) {
+                cur.summary = prev.summary;
+              } else if (Object.prototype.hasOwnProperty.call(cur, 'summary')) {
+                cur.summary = String(cur.content || '').slice(0, 120);
+              }
+            } else if (field === 'formula') {
+              if (Object.prototype.hasOwnProperty.call(prev, 'formulas')) {
+                cur.formulas = Array.isArray(prev.formulas) ? prev.formulas.slice() : prev.formulas;
+              } else if (Object.prototype.hasOwnProperty.call(cur, 'formulas')) {
+                cur.formulas = cur.formula ? [String(cur.formula)] : [];
+              }
+            }
             changed += 1;
           }
         });
@@ -443,8 +502,11 @@ var _harnessRunSeq = 0;
         }
       } else if (kind === 'update_recipe' && recipesWork) {
         const rid = String(op.recipe_id || (op.recipe && op.recipe.id) || '');
-        const prevR = op.prev_recipe || prevRecipeById.get(rid);
-        if (rid && prevR) {
+        if (!rid || handledRecipeUpdates.has(rid)) continue;
+        handledRecipeUpdates.add(rid);
+        const recEntry = recipeFinalExpected.get(rid);
+        const prevR = (recEntry && recEntry.prevRecipe) || prevRecipeById.get(rid) || op.prev_recipe;
+        if (prevR) {
           if (!overwriteConflicts && conflictKeySet.has(`recipe:${rid}:recipe`)) {
             skippedConflicts += 1;
           } else {
@@ -480,6 +542,7 @@ var _harnessRunSeq = 0;
     }
     return { changed, skippedConflicts, overwriteConflicts };
   }
+  window._applySelectivePhiRollbackForTest = (phiEntry, opts) => _applySelectivePhiRollback(phiEntry, opts);
 
   function _appendLocalUndoActionCard(text, buttons) {
     const chat = document.getElementById('graphHarnessChat');

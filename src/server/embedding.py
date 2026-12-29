@@ -25,7 +25,6 @@
 会把它顶过性能红线）。
 """
 
-import asyncio
 import hashlib
 import json
 import math

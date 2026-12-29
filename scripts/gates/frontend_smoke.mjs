@@ -188,7 +188,7 @@ await _graph_draft_recover();
 await _graph_sync_merge();
 await _graph_branch_workflow();
 _graph_scope_confirm();
-_harness_undo(); // Φ 改图步骤 1 撤销一致性（2026-12-11）：纯同步三态与回写断言，接 graph 系桩位哨兵之后
+await _harness_undo(); // Φ 改图步骤 1 撤销一致性＋04B 选择性回退沙箱行为断言（#642/#644）
 _harness_noops(); // Φ 改图步骤 2 零操作透明化（2026-12-11）：纯同步气泡文案/范围行/一次性重试
 await _graph_cv_lazy();
 await _graph_reflow_guards();
