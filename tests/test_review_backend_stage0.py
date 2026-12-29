@@ -24,7 +24,7 @@ def isolated():
     # 多账号 P1：KV 主文件路径经 context._kv_path() 调用期解析（跟 RouteTestBase
     # patch 的 config.DATA_DIR 走），无需再补丁本模块常量。
     with mock.patch.object(models_routes, "_summary_tasks", {}), \
-         mock.patch.object(context, "_rolling_memory_epoch", 0), \
+         mock.patch.object(context, "_rolling_memory_epoch", {}), \
          mock.patch.object(context, "_rolling_memory_generations", {}):
         try:
             yield base

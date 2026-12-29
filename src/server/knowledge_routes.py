@@ -727,6 +727,9 @@ async def api_save_formulas(request: Request):
                     count += 1
                 continue
             fid = str(it.get("id") or "") or ("f_" + uuid.uuid4().hex[:12])
+            if fid in data and isinstance(data[fid], dict) and _formula_key(data[fid].get("latex") or "") != fkey:
+                logger.warning(f"Formula save refused id collision with different LaTeX: {fid}")
+                continue
             data[fid] = {
                 "id": fid,
                 "latex": latex,

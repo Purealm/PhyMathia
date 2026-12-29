@@ -289,7 +289,7 @@
         if (!d.formula) return;
         formulas.push({ latex: d.formula, concept: d.label || d.kind || '公式', meaning: '', meaningSource: 'local', topic: '', related: [], sessionId: sessionId, messageId: '', moduleKey: d.moduleKey || d.kind || '', createdAt: Date.now() });
       });
-      if (formulas.length && typeof saveFormulasToServer === 'function') saveFormulasToServer(formulas);
+      if (formulas.length && typeof saveFormulasToServer === 'function') saveFormulasToServer(formulas).catch(() => {});
       if (formulas.length && typeof refreshKnowledgePanelIfOpen === 'function') refreshKnowledgePanelIfOpen();
     } catch (e) {
       console.warn('Harness formula sync failed:', e);
@@ -588,6 +588,14 @@
   }
 
   function undoGraphHarness() {
+    const boundSid = typeof _harnessBoundSid === 'function' ? _harnessBoundSid() : '';
+    const curSid = typeof _sessionId === 'function' ? _sessionId() : '';
+    if (boundSid && curSid && boundSid !== curSid) {
+      const msg = '当前画布与 Φ 撤销目标不一致，请先切回目标画布';
+      _setHarnessStatus(msg, 'error');
+      if (typeof showToast === 'function') showToast(msg);
+      return;
+    }
     harnessLastAppliedOps = [];
     harnessLastAppliedBeforeSnapshot = null;
     if (typeof window.pushGraphUndo === 'function') window.pushGraphUndo(false, { source: 'undo', summary: '撤销整张画布的修改' });

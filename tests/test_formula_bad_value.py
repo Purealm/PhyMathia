@@ -148,3 +148,21 @@ def test_get_formulas_readonly_keeps_bad_values_on_disk(acc_env):
     assert payload["count"] == 1  # 坏条目在只读视图里被跳过，不进 items
     data = storage._read_json(acc_env.formulas_path, {})
     assert all(k in data for k in _BAD_ENTRIES), data  # 磁盘原样不动
+
+
+# ====== L5-41：同 id 不同 LaTeX 不得静默覆盖旧公式 ======
+
+def test_manual_save_refuses_id_collision_with_different_latex(acc_env):
+    storage._write_json(acc_env.formulas_path, {
+        "f_keep": {
+            "id": "f_keep", "latex": "E=mc^2", "concept": "质能方程",
+            "sessionId": "s1", "createdAt": 1700000000000,
+        },
+    })
+    result = asyncio.run(knowledge_routes.api_save_formulas(_FakeRequest({"items": [
+        {"id": "f_keep", "latex": "F=ma", "concept": "牛顿第二定律", "sessionId": "s2", "createdAt": 1700000000001},
+    ]})))
+    assert result["count"] == 0
+    data = storage._read_json(acc_env.formulas_path, {})
+    assert data["f_keep"]["latex"] == "E=mc^2"
+    assert data["f_keep"]["concept"] == "质能方程"

@@ -115,9 +115,27 @@ async function deleteFormulasBySession(sessionId) {
   }
 }
 
+function _formulaContentFingerprint(item) {
+  if (!item || typeof item !== 'object') return '';
+  return JSON.stringify([
+    _normalizeFormulaLatex(item.latex || ''),
+    item.concept || '',
+    item.meaning || '',
+    item.meaningSource || 'local',
+    item.topic || '',
+    Array.isArray(item.related) ? item.related : [],
+    item.sessionId || '',
+    Array.isArray(item.sessionIds) ? item.sessionIds : [],
+    item.messageId || '',
+    item.moduleKey || '',
+    item.nodeId || '',
+  ]);
+}
+
 async function saveFormulasToServer(formulas) {
   if (!formulas || formulas.length === 0) return;
   const cache = getFormulaCache();
+  const nextCache = { ...cache };
   const pending = [];
   let changed = false;
   for (const item of formulas) {
@@ -126,9 +144,10 @@ async function saveFormulasToServer(formulas) {
     if (!_looksLikeFormula(normalized)) continue;
     const key = _formulaKey(latex);
     // T146：全局找同公式（不再限同会话），跨会话归属并入 sessionIds
-    const existing = Object.values(cache).find(it => _formulaKey(it.latex) === key);
+    const existing = Object.values(nextCache).find(it => _formulaKey(it.latex) === key);
     if (existing) {
-      let merged = false;
+      const candidate = { ...existing };
+      const beforeFp = _formulaContentFingerprint(existing);
       const incomingSource = item.meaningSource || 'local';
       const existingSource = existing.meaningSource || 'local';
       if (
@@ -136,31 +155,27 @@ async function saveFormulasToServer(formulas) {
         existing.meaning !== item.meaning &&
         (incomingSource === 'model' || existingSource !== 'model')
       ) {
-        existing.meaning = item.meaning;
-        existing.meaningSource = incomingSource;
-        merged = true;
+        candidate.meaning = item.meaning;
+        candidate.meaningSource = incomingSource;
       }
       if (item.concept && (!existing.concept || /(相关公式|物理视角|数学视角)/.test(existing.concept))) {
-        existing.concept = item.concept;
-        merged = true;
+        candidate.concept = item.concept;
       }
       if (item.messageId && !existing.messageId) {
-        existing.messageId = item.messageId;
-        merged = true;
+        candidate.messageId = item.messageId;
       }
       if (item.moduleKey && !existing.moduleKey) {
-        existing.moduleKey = item.moduleKey;
-        merged = true;
+        candidate.moduleKey = item.moduleKey;
       }
       // T146：并入本次会话归属（若尚不是它的归属之一）
       const inSid = item.sessionId || '';
       if (inSid && inSid !== existing.sessionId && !(existing.sessionIds || []).includes(inSid)) {
-        existing.sessionIds = [...new Set([existing.sessionId, ...(existing.sessionIds || []), inSid].filter(Boolean))];
-        merged = true;
+        candidate.sessionIds = [...new Set([existing.sessionId, ...(existing.sessionIds || []), inSid].filter(Boolean))];
       }
-      if (merged) {
+      if (_formulaContentFingerprint(candidate) !== beforeFp) {
+        nextCache[candidate.id] = candidate;
         changed = true;
-        pending.push(existing);
+        pending.push(candidate);
       }
       continue;
     }
@@ -180,32 +195,40 @@ async function saveFormulasToServer(formulas) {
       nodeId: item.nodeId || '',
       createdAt: item.createdAt || Date.now(),
     };
-    cache[id] = saved;
+    nextCache[id] = saved;
     pending.push(saved);
     changed = true;
   }
-  if (changed) setFormulaCache(cache);
   if (!pending.length) return;
 
   const snapshot = pending.map(item => ({ ...item }));
   // 537：推送随带本地已删清单——服务端据此补登记墓碑并清残留条目（删除链的
   // DELETE 失败靠这条兜底收敛；526 知识推送同款）
   const deletedPayload = _readFormulaDeleted();
-  kpFormulaSaveQueue = /** @type {Promise<void>} */ (kpFormulaSaveQueue
+  const savePromise = kpFormulaSaveQueue
     .catch(() => false)
     .then(async () => {
-      try {
-        return await fetch('/api/formulas', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items: snapshot, deleted: deletedPayload })
-        });
-      } catch (err) {
-        console.warn('Save formulas to server failed:', err);
-        return false;
+      const resp = await fetch('/api/formulas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: snapshot, deleted: deletedPayload })
+      });
+      if (!resp.ok) {
+        throw new Error('Save formulas HTTP ' + resp.status);
       }
-    }));
-  return kpFormulaSaveQueue;
+      if (changed) {
+        const latest = getFormulaCache();
+        for (const savedItem of snapshot) {
+          latest[savedItem.id] = savedItem;
+        }
+        setFormulaCache(latest);
+      }
+      return resp;
+    });
+  kpFormulaSaveQueue = savePromise.then(() => undefined, err => {
+    console.warn('Save formulas to server failed:', err);
+  });
+  return savePromise;
 }
 
 function switchKpTab(tab) {

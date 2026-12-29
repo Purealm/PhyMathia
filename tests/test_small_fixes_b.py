@@ -223,6 +223,22 @@ class RollingSummaryAccountIsolationTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_clear_all_in_a_does_not_invalidate_b_epoch_or_generations(self):
+        """L5-49：清空 A 账号的滚动记忆不得递增 B 的 epoch 或清掉 B 的会话代次。"""
+        sid = "shared_sid_l549"
+        acc_a, acc_b = accounts_mod.DEFAULT_ACCOUNT, "acct_b_l549"
+        _seed_account_session(acc_a, sid)
+        _seed_account_session(acc_b, sid)
+        context_mod._delete_rolling_memory(sid, account=acc_b)
+        gen_a0 = context_mod._rolling_memory_generation(sid, account=acc_a)
+        gen_b0 = context_mod._rolling_memory_generation(sid, account=acc_b)
+
+        context_mod._clear_all_rolling_memory(account=acc_a)
+
+        self.assertNotEqual(context_mod._rolling_memory_generation(sid, account=acc_a), gen_a0)
+        self.assertEqual(context_mod._rolling_memory_generation(sid, account=acc_b), gen_b0)
+        self.assertIn((acc_b, sid), context_mod._rolling_memory_generations)
+
 
 class ContextPreviewGraphPathGuardTest(unittest.TestCase):
     """#544（仅参数校验）：graph_path 形状守卫对齐 /api/models/chat T231。"""

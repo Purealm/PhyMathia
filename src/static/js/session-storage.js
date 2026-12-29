@@ -913,10 +913,8 @@
       return !!entry && typeof entry === 'object' && Number.isFinite(Number(entry.d));
     }
 
-    // 就地写 state.nodeSigs（当前各节点签名＋未过期墓碑），返回随包发给服务端的合并信息。
-    // base 就是改之前的那张签名表＝「我上次同步时服务端是什么」；服务端拿它与自己的现值
-    // 比对：一致＝快路径整份照存，不一致＝按节点三方合并（ts 版本号判不出「内容是留了
-    // 对方那版」，2026-10-17 真机两设备实测踩过，判据只能是签名表）。
+    // 返回候选 next_node_sigs 与本次发送用的 base_node_sigs；只有服务端确认保存成功后
+    // 才推进 state.nodeSigs（L5-01：避免 503/断网失败时误推进基线导致下次保存静默回滚）。
     function _graphSyncMergePayload(sid, state) {
       const prev = (state && state.nodeSigs && typeof state.nodeSigs === 'object') ? state.nodeSigs : {};
       const nodes = Array.isArray(state.customNodes) ? state.customNodes : [];
@@ -937,25 +935,83 @@
         // 上次同步时还在、现在没了＝本设备删了它（记住，别让对端把它加回来）
         sigs[id] = { d: now };
       }
-      state.nodeSigs = sigs;
-      return { base_node_sigs: prev };
+      return { base_node_sigs: prev, next_node_sigs: sigs };
+    }
+
+    let _graphStateRetryTimer = null;
+    let _graphStateRetryCount = 0;
+    function _scheduleGraphStateRetry(sid, state) {
+      if (_isBadGraphSid(sid) || _graphStateRetryCount >= 3) return;
+      _graphStateRetryCount += 1;
+      const delay = Math.min(30000, 5000 * _graphStateRetryCount);
+      clearTimeout(_graphStateRetryTimer);
+      _graphStateRetryTimer = setTimeout(() => {
+        _graphStateRetryTimer = null;
+        if (_graphStatePendingSave && _graphStatePendingSave.sid === sid) return;
+        _postGraphState(sid, state);
+      }, delay);
     }
 
     async function _postGraphState(sid, state) {
-      if (_isBadGraphSid(sid)) return;
+      if (_isBadGraphSid(sid)) return false;
       let merge = null;
       try { merge = _graphSyncMergePayload(sid, state); } catch (e) { merge = null; }
+      const payloadValue = merge ? { ...state, nodeSigs: merge.next_node_sigs } : state;
+      const bodyPayload = merge
+        ? { value: payloadValue, graph_merge: { base_node_sigs: merge.base_node_sigs } }
+        : { value: payloadValue };
       if (typeof __pm570Log === 'function') __pm570Log('post', { sid: String(sid).slice(0, 12), merged: !!merge, baseN: merge && merge.base_node_sigs ? Object.keys(merge.base_node_sigs).length : -1, n: __pm570Fp(state.customNodes) });
       try {
         const resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(merge ? { value: state, graph_merge: merge } : { value: state }),
+          body: JSON.stringify(bodyPayload),
           // 超时兜底（T83）：挂死的保存会卡住切会话时的 _flushGraphStateServerSave
           signal: AbortSignal.timeout(10000),
         });
+        if (!resp.ok) {
+          console.warn('[GraphState] Failed to save server state: HTTP', resp.status);
+          if (typeof showToast === 'function') showToast('画布保存失败（HTTP ' + resp.status + '），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+          _scheduleGraphStateRetry(sid, state);
+          return false;
+        }
+        let ack = null;
+        try { ack = await resp.json(); } catch (e) { ack = null; }
+        if (!ack || ack.ok === false) {
+          console.warn('[GraphState] Server rejected graph save ack:', ack);
+          if (typeof showToast === 'function') showToast('画布保存未获服务端确认，改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+          _scheduleGraphStateRetry(sid, state);
+          return false;
+        }
+        if (merge) {
+          // L5-01 + T360 修复：只推进到本端实际持有的 next_node_sigs，绝不把服务端合并后的
+          // ack.nodeSigs 盲目盖到本地未合并的内容上（否则下次保存会命中快路径抹掉对端新内容）。
+          state.nodeSigs = merge.next_node_sigs;
+          const cached = _graphStateMemCache.get(sid);
+          if (cached && cached.updatedAt === state.updatedAt) {
+            cached.nodeSigs = merge.next_node_sigs;
+          }
+          try {
+            const rawKey = 'phymathia_graph_' + sid;
+            const raw = localStorage.getItem(rawKey);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (parsed && parsed.updatedAt === state.updatedAt) {
+                parsed.nodeSigs = merge.next_node_sigs;
+                safeLocalStorageSet(rawKey, JSON.stringify(parsed));
+              }
+            }
+          } catch (e) {}
+        }
+        _graphStateRetryCount = 0;
+        clearTimeout(_graphStateRetryTimer);
+        _graphStateRetryTimer = null;
+        return true;
       } catch (err) {
         console.warn('[GraphState] Failed to save server state:', err);
+        if (typeof showToast === 'function') showToast('画布保存失败（网络异常），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+        _scheduleGraphStateRetry(sid, state);
+        return false;
       }
     }
 

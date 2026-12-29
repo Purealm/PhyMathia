@@ -639,14 +639,36 @@ async def api_clear_all_sessions(request: Request = None):
             trash.formula_tombstone_register(paths, list(data.keys()))
             return {}
 
+        # 经核对 storage.py，kv/meta/ 现役 4 个族文件均属画布/学习状态（非 Φ）：
+        # socratic.json (socratic:*)、mem.json (mem:*)、quiz.json (测验统计/题库)、
+        # continent.json (知识大陆)。只按显式白名单清理，防止误删未来/Φ 自有 meta。
+        _CLEARABLE_KV_META_FILES = ("socratic.json", "mem.json", "quiz.json", "continent.json")
+
         with storage._JSON_LOCK:
             _mutate_json(paths.knowledge_path, _wipe_knowledge, default={})
             _mutate_json(paths.formulas_path, _wipe_formulas, default={})
-            _write_json(paths.kv_path, {})
-            for directory in (paths.kv_dir, paths.kv_meta_dir):
-                if directory.exists():
-                    for f in directory.glob("*.json"):
-                        _unlink_quiet(f)
+            # L5-23：清空所有画布须保留 Φ 会话目录与主文件残留的 harness_history:phi_*
+            existing_kv = _read_json(paths.kv_path, {})
+            preserved_kv = (
+                {
+                    k: v
+                    for k, v in existing_kv.items()
+                    if k == "phi_sessions" or str(k).startswith("harness_history:phi_")
+                }
+                if isinstance(existing_kv, dict)
+                else {}
+            )
+            _write_json(paths.kv_path, preserved_kv)
+            if paths.kv_dir.exists():
+                for f in paths.kv_dir.glob("*.json"):
+                    if f.name.startswith("phi_"):
+                        continue
+                    _unlink_quiet(f)
+            if paths.kv_meta_dir.exists():
+                for name in _CLEARABLE_KV_META_FILES:
+                    target = paths.kv_meta_dir / name
+                    if target.exists():
+                        _unlink_quiet(target)
 
     await asyncio.to_thread(_clear_all_io)  # T201：批量写/删文件不压事件循环
     return {"ok": True}
@@ -1154,23 +1176,27 @@ async def api_set_kv(key: str, request: Request):
 
             def _merge_updater(current):
                 nonlocal did_merge
-                try:
-                    merged, did_merge = graph_merge.merge_graph_states(
-                        current,
-                        value,
-                        merge_info.get("base_node_sigs"),
-                    )
-                except Exception as e:
-                    # 合并出岔子不该让保存失败：退回整份照存（旧口径），并留日志
-                    logger.warning(f"Graph state merge failed, storing as-is: {e}")
-                    merged, did_merge = value, False
+                merged, did_merge = graph_merge.merge_graph_states(
+                    current,
+                    value,
+                    merge_info.get("base_node_sigs"),
+                )
                 return merged
 
             merged = storage.kv_mutate(key, _merge_updater, account=account)
             return did_merge, merged
 
-        did_merge, merged = await asyncio.to_thread(_run_graph_merge)
-        return {"ok": True, "merged": did_merge, "updatedAt": merged.get("updatedAt") if isinstance(merged, dict) else None}
+        try:
+            did_merge, merged = await asyncio.to_thread(_run_graph_merge)
+        except Exception as e:
+            logger.exception(f"Graph state merge failed for {key}, refusing blind overwrite: {e}")
+            raise HTTPException(status_code=500, detail="图状态合并失败，已拒绝覆盖落盘") from e
+        return {
+            "ok": True,
+            "merged": did_merge,
+            "updatedAt": merged.get("updatedAt") if isinstance(merged, dict) else None,
+            "nodeSigs": merged.get("nodeSigs") if isinstance(merged, dict) else None,
+        }
     await asyncio.to_thread(storage.kv_write, key, value, account)
     return {"ok": True}
 

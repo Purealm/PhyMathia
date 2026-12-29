@@ -331,3 +331,39 @@ def test_clear_all_io_survives_unlink_failure(acc_env, monkeypatch):
     # 墓碑在＝旧副本推不回，残留孤儿文件无引用不复活）
     assert not (paths.messages_dir / "sess_r557y.json").exists()
     assert target.exists()
+
+
+# ====== L5-23：清空所有画布保留 Φ 会话与历史，kv/meta 按白名单清理 ======
+
+def test_clear_all_sessions_preserves_phi_and_uses_meta_whitelist(acc_env):
+    paths = _seed_session("sess_clear_canvas")
+    paths.kv_dir.mkdir(parents=True, exist_ok=True)
+    paths.kv_meta_dir.mkdir(parents=True, exist_ok=True)
+
+    # 主文件 kv_store.json：混合 Φ 键与普通画布/全局键
+    storage._write_json(paths.kv_path, {
+        "phi_sessions": [{"id": "phi_abc", "title": "Φ 对话"}],
+        "harness_history:phi_abc": [{"role": "user", "content": "留住我"}],
+        "current_session": "sess_clear_canvas",
+        "node_recipes": [{"id": "r1"}],
+    })
+    # 会话拆分层：Φ 文件与普通画布文件
+    storage._write_json(paths.kv_dir / "phi_abc.json", {"harness_history:phi_abc": [{"role": "assistant", "content": "ok"}]})
+    storage._write_json(paths.kv_dir / "sess_clear_canvas.json", {"graph:sess_clear_canvas": {"customNodes": []}})
+    # meta 层：4 个画布/学习族文件 + 1 个未列入白名单的自有 meta 文件
+    for name in ("socratic.json", "mem.json", "quiz.json", "continent.json"):
+        storage._write_json(paths.kv_meta_dir / name, {"k": "v"})
+    storage._write_json(paths.kv_meta_dir / "phi_custom_meta.json", {"keep": True})
+
+    asyncio.run(session_routes.api_clear_all_sessions(None))
+
+    kv_after = storage._read_json(paths.kv_path, {})
+    assert kv_after == {
+        "phi_sessions": [{"id": "phi_abc", "title": "Φ 对话"}],
+        "harness_history:phi_abc": [{"role": "user", "content": "留住我"}],
+    }
+    assert (paths.kv_dir / "phi_abc.json").exists()
+    assert not (paths.kv_dir / "sess_clear_canvas.json").exists()
+    for name in ("socratic.json", "mem.json", "quiz.json", "continent.json"):
+        assert not (paths.kv_meta_dir / name).exists(), f"{name} 应随清空移除"
+    assert (paths.kv_meta_dir / "phi_custom_meta.json").exists()

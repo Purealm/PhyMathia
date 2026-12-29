@@ -306,7 +306,7 @@
           });
         }
       }
-      if (formulas.length > 0) saveFormulasToServer(formulas);
+      if (formulas.length > 0) saveFormulasToServer(formulas).catch(() => {});
     }
 
     async function requestKnowledgeExtraction(payload) {

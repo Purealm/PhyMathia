@@ -39,7 +39,8 @@ export async function run() {
     if (!merge.base_node_sigs || typeof merge.base_node_sigs !== 'object') {
       throw new Error('base_node_sigs 必须是签名表（服务端只按它判「谁改过」）');
     }
-    const sigs = state.nodeSigs;   // 就地改写
+    if (state.nodeSigs !== prevSigs) throw new Error('L5-01: ack 前不许就地改写 state.nodeSigs');
+    const sigs = merge.next_node_sigs;
     if (Object.keys(sigs).length !== 4) throw new Error('签名表条目数不对：' + Object.keys(sigs).join(','));
     if (!sigs.a || typeof sigs.a !== 'string') return false;
     if (!sigs.c || typeof sigs.c !== 'string') return false;

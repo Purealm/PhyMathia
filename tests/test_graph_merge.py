@@ -292,22 +292,45 @@ def test_route_without_merge_info_stores_as_is():
     assert client.get("/api/kv/other_key").json()["value"] == {"v": 1}
 
 
-def test_route_merge_failure_falls_back_to_plain_store(monkeypatch):
-    """合并抛错不能让保存失败：退回整份照存（旧口径）并留日志。"""
+def test_route_merge_failure_returns_500_without_overwrite(monkeypatch):
+    """L5-01：合并抛错必须返回 500，拒绝把未合并 value 静默覆盖落盘。"""
     from server import session_routes as routes_mod
+    from server import storage as storage_mod
+
+    client = _client()
+    storage_mod.kv_write(
+        "graph:sess_t360",
+        {"customNodes": [node("keep", "旧数据")], "updatedAt": 1000, "nodeSigs": {"keep": "s0"}},
+    )
 
     def boom(*args, **kwargs):
         raise RuntimeError("merge exploded")
 
     monkeypatch.setattr(routes_mod.graph_merge, "merge_graph_states", boom)
-    client = _client()
-    assert client.post("/api/kv/graph:sess_t360", json={
+    resp = client.post("/api/kv/graph:sess_t360", json={
         "value": {"customNodes": [], "updatedAt": 9000,
                   "nodeSigs": {"a": "s"}},
         "graph_merge": {"base_node_sigs": {"a": "x"}},
-    }).status_code == 200
+    })
+    assert resp.status_code == 500
     stored = client.get("/api/kv/graph:sess_t360").json()["value"]
-    assert stored["updatedAt"] == 9000
+    assert stored["updatedAt"] == 1000
+    assert stored["customNodes"][0]["id"] == "keep"
+
+
+def test_route_merge_success_returns_node_sigs_receipt():
+    """L5-01：合并成功响应应回带 nodeSigs，同时兼容 {ok, merged, updatedAt}。"""
+    client = _client()
+    resp = client.post("/api/kv/graph:sess_receipt", json={
+        "value": {"customNodes": [node("a", "内容")], "updatedAt": 2000, "nodeSigs": {"a": "sig1"}},
+        "graph_merge": {"base_node_sigs": {}},
+    })
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert "merged" in body
+    assert body["updatedAt"] == 2000
+    assert body["nodeSigs"] == {"a": "sig1"}
 
 
 def test_route_merge_atomic_against_concurrent_thread_writer(monkeypatch):

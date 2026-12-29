@@ -432,10 +432,10 @@ async function optimizeFormulaMeanings() {
       try {
         const text = await _requestFormulaMeaning(current, model, controller.signal);
         if (!text) { failed++; continue; }
-        current.meaning = text;
-        current.meaningSource = 'model';
+        const updated = { ...current, meaning: text, meaningSource: 'model' };
+        await saveFormulasToServer([updated]);
+        cache[id] = updated;
         setFormulaCache(cache);
-        await saveFormulasToServer([current]);
         ok++;
       } catch (err) {
         if (controller.signal.aborted) { aborted = true; break; } // 用户中断不计为失败

@@ -499,19 +499,18 @@ def _read_rolling_memory(session_id: str, account: str = DEFAULT_ACCOUNT):
 
 # 内存代次不放 KV：清空全部会把 KV 写成 {}，不能随之重置防回写凭据。
 # 单进程服务重启会终止所有旧任务，因此无需跨进程持久化。
-_rolling_memory_epoch = 0
+_rolling_memory_epoch: dict[str, int] = {}
 _rolling_memory_generations = {}
 
 
 def _rolling_memory_generation(session_id: str, account: str = DEFAULT_ACCOUNT) -> tuple:
-    """调度前捕获；会话代次按 (account, session_id) 隔离，全局 epoch 仍覆盖全部账号。
+    """调度前捕获；epoch 与会话代次均按账号隔离（L5-49 / #566）。
 
-    #566：会话代次键带账号维度——A 删同名会话只作废 A 的在途摘要，不误杀 B 的；
     返回二元形状 (epoch, gen) 保持不变，既有 expected_generation 比较逻辑零改动。
     """
     owner = accounts.validate_account_id(account)
     with storage._JSON_LOCK:
-        return (_rolling_memory_epoch, _rolling_memory_generations.get((owner, session_id), 0))
+        return (_rolling_memory_epoch.get(owner, 0), _rolling_memory_generations.get((owner, session_id), 0))
 
 
 def _write_rolling_memory(session_id: str, summary: str, message_count: int,
@@ -596,11 +595,12 @@ def _delete_rolling_memory(session_id: str, account: str = DEFAULT_ACCOUNT) -> N
 
 
 def _clear_all_rolling_memory(account: str = DEFAULT_ACCOUNT) -> None:
-    """全局代次推进，使所有旧任务失效；后续清空整个 KV 也不会重置代次。"""
-    global _rolling_memory_epoch
+    """按账号推进代次，仅使本账号的旧任务失效（L5-49）；不影响其他账号。"""
+    owner = accounts.validate_account_id(account)
     with storage._JSON_LOCK:
-        _rolling_memory_epoch += 1
-        _rolling_memory_generations.clear()
+        _rolling_memory_epoch[owner] = _rolling_memory_epoch.get(owner, 0) + 1
+        for key in [k for k in _rolling_memory_generations if isinstance(k, tuple) and k and k[0] == owner]:
+            _rolling_memory_generations.pop(key, None)
 
         # 族文件里全是 mem: 键，整族清空＝移除文件（无键可留）
         try:
