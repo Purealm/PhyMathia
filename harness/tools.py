@@ -914,7 +914,7 @@ def _graph_stats(nodes: List[Dict[str, Any]], edges: List[Dict[str, Any]], data:
     return result
 
 
-def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional[Dict[str, Any]] = None, semantic_hits: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional[Dict[str, Any]] = None, semantic_hits: Optional[List[Dict[str, Any]]] = None, retrieval_mode: Optional[str] = None) -> Dict[str, Any]:
     """Execute one read-only graph query against the snapshot.
 
     snapshot 必须是归一化后的完整快照（未做焦点收缩/正文压缩的那一份）——
@@ -978,6 +978,7 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
                     "total": len(sem_matches),
                     "truncated": False,
                     "note": "字面无命中，以下为语义近似结果",
+                    "retrieval_mode": "semantic",
                 }
             matches = [
                 {
@@ -989,12 +990,17 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
                 }
                 for item in ranked[:_READONLY_SEARCH_LIMIT]
             ]
-            return {
+            kb_res = {
                 "matches": matches,
                 "count": len(matches),
                 "total": len(ranked),
                 "truncated": len(ranked) > _READONLY_SEARCH_LIMIT,
             }
+            if retrieval_mode:
+                kb_res["retrieval_mode"] = str(retrieval_mode)
+            elif not ranked:
+                kb_res["retrieval_mode"] = "literal"
+            return kb_res
         # search_formulas
         entries = [item for item in (kb.get("formulas") or []) if isinstance(item, dict)]
         if not entries:
@@ -1025,6 +1031,7 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
                 "total": len(sem_matches),
                 "truncated": False,
                 "note": "字面无命中，以下为语义近似结果",
+                "retrieval_mode": "semantic",
             }
         matches = [
             {
@@ -1034,12 +1041,17 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
             }
             for item in ranked[:_READONLY_SEARCH_LIMIT]
         ]
-        return {
+        fm_res = {
             "matches": matches,
             "count": len(matches),
             "total": len(ranked),
             "truncated": len(ranked) > _READONLY_SEARCH_LIMIT,
         }
+        if retrieval_mode:
+            fm_res["retrieval_mode"] = str(retrieval_mode)
+        elif not ranked:
+            fm_res["retrieval_mode"] = "literal"
+        return fm_res
 
     data = snapshot if isinstance(snapshot, dict) else {}
     nodes = [node for node in (data.get("nodes") or []) if isinstance(node, dict)]
@@ -1126,6 +1138,7 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
             "total": len(sem_matches),
             "truncated": False,
             "note": "字面无命中，以下为语义近似结果",
+            "retrieval_mode": "semantic",
         }
     truncated = len(ranked) > _READONLY_SEARCH_LIMIT
     matches = [
@@ -1137,9 +1150,14 @@ def execute_readonly_tool(name: str, arguments: Any, snapshot: Any, kb: Optional
         }
         for node in ranked[:_READONLY_SEARCH_LIMIT]
     ]
-    return {
+    node_res = {
         "matches": matches,
         "count": len(matches),
         "total": len(ranked),
         "truncated": truncated,
     }
+    if retrieval_mode:
+        node_res["retrieval_mode"] = str(retrieval_mode)
+    elif not ranked:
+        node_res["retrieval_mode"] = "literal"
+    return node_res

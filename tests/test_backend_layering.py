@@ -125,12 +125,12 @@ def _route_import_sites():
     for path in _assert_dir_nonempty(SERVER_DIR):
         if path.name.endswith("_routes.py"):
             continue
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             _check_route_import_node(node, rel, sites)
     for path in _assert_dir_nonempty(HARNESS_DIR):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             _check_route_import_node(node, rel, sites)
@@ -158,7 +158,7 @@ def _harness_server_violations():
         violations.append(f"{rel}:{lineno}: 禁止使用非白名单符号 {mod}.{sym}")
 
     for path in _assert_dir_nonempty(HARNESS_DIR):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         # alias -> module name for whole-module imports like `from server import profile as server_profile`
         mod_aliases: dict[str, str] = {}
@@ -220,7 +220,7 @@ def _server_internal_private_imports() -> list[str]:
     """统计 src/server/ 内部跨模块导入 `_` 私有符号（不含 dunder）的条目。"""
     sites = []
     for path in _assert_dir_nonempty(SERVER_DIR):
-        rel = str(path.relative_to(ROOT))
+        rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):

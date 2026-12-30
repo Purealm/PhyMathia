@@ -118,6 +118,10 @@ async function main() {
     await page.waitForFunction(() => typeof window.startQuestionWorkflow === 'function', null, { timeout: 20000 });
     await page.waitForTimeout(1500);
 
+    // ---- 通道①前置守卫：确认页面加载后 Φ 会话自动完成初始化（绝不静默跳过）----
+    await page.waitForFunction(() => window.__phiBooted === true, null, { timeout: 8000 })
+      .catch(() => { throw new Error('页面加载后 window.__phiBooted 未置 true：Φ 会话启动流程被跳过！'); });
+
     // ---- 通道①：旧数据迁移（本地 + 服务端兜底 → phi 会话，旧键清理）----
     try {
       const m = await page.evaluate(async () => {
@@ -171,20 +175,36 @@ async function main() {
       ok('通道② Φ 纯问答真发：经后端真发到 mock 上游（' + model + '），回包入对话（历史 ' + histBefore + '→' + (histBefore + 2) + '）');
     } catch (e) { bad('通道② Φ 纯问答真发', e); }
 
-    // ---- 通道③：改图绑定门槛（解绑后改图指令被拦、纯问答放行）----
+    // ---- 通道③（步骤 07A 取消绑定门槛）：未绑定会话直接对当前画布发改图，请求放行且气泡标注针对画布 ----
     try {
       const sentBefore = harnessReqs.length;
+      const histBefore3 = await page.evaluate(() => harnessHistory.length);
       await page.evaluate(() => toggleHarnessSessionBinding(currentPhiId)); // 解绑
+      // 空画布会走「没有节点」守卫根本发不出去：先种一个节点（同通道④口径）
+      await page.evaluate(() => {
+        const st = getGraphState('sess_leg1');
+        st.customNodes = [{ id: 'seed_note', kind: 'human_note', label: '种子节点', content: '种子内容' }];
+        saveGraphState('sess_leg1', st);
+        renderGraphCanvas();
+      });
+      await page.waitForTimeout(300);
       await page.fill('#graphHarnessInstruction', '帮我新增一个关于「导数」的知识点');
       await page.click('#graphHarnessSendBtn');
-      await page.waitForFunction(() => document.getElementById('graphHarnessStatus').innerText.includes('未绑定画布'), null, { timeout: 8000 });
-      // 拦截语义：改图请求根本没发出去（这才是「门槛」的真判据，不只看提示文案）
-      if (harnessReqs.length !== sentBefore) throw new Error('被拦的改图指令不应发出请求');
-      await page.fill('#graphHarnessInstruction', '什么是傅里叶变换？');
-      await page.click('#graphHarnessSendBtn');
-      await page.waitForFunction(() => document.getElementById('graphHarnessStatus').innerText.startsWith('已回复'), null, { timeout: 20000 });
-      ok('通道③ 未绑定门槛：改图指令被拦（请求零发出），纯问答照常发通');
-    } catch (e) { bad('通道③ 未绑定门槛', e); }
+      // 必须等本轮真正收尾（历史 +2、harnessBusy 复位）再进通道④：换绑在生成中会被正确拒绝
+      await page.waitForFunction(n => harnessHistory.length >= n + 2, histBefore3, { timeout: 20000, polling: 200 })
+        .catch(async () => {
+          const st = await page.evaluate(() => JSON.stringify({
+            status: document.getElementById('graphHarnessStatus').innerText,
+            hist: harnessHistory.length, busy: harnessBusy,
+            bound: _harnessBoundSid(),
+          }));
+          throw new Error('通道③等待回复超时，页面状态：' + st);
+        });
+      if (harnessReqs.length <= sentBefore) throw new Error('步骤 07A 取消绑定门槛后，未绑定会话改图指令应直接发往当前画布');
+      const hasCanvasTag = await page.evaluate(() => document.body.innerText.includes('针对画布：'));
+      if (!hasCanvasTag) throw new Error('气泡未标注「针对画布：」');
+      ok('通道③ 取消绑定门槛：未绑定会话改图直达当前画布，气泡标注针对画布');
+    } catch (e) { bad('通道③ 取消绑定门槛', e); }
 
     // ---- 通道④：绑回当前画布 + 改图真发 + 真实应用路径 ----
     try {
@@ -262,11 +282,28 @@ async function main() {
       const after = await page.evaluate(() => ({ phi: currentPhiId, len: harnessHistory.length, canvas: getCurrentSessionId() }));
       if (after.canvas !== 'sess_leg2') throw new Error('画布未切换');
       if (after.phi !== phiBefore || after.len !== chatLen) throw new Error('切画布重置了 Φ 对话（解耦被破坏）');
-      // 当前 Φ 会话绑定的是 sess_leg1，而当前画布是 sess_leg2 → 改图应被拦
+      // 步骤 07A：切到画布 sess_leg2 后，Φ 会话改图默认直接作用于当前画布 sess_leg2，不再被旧绑定拦截
+      // 空画布会走「没有节点」守卫发不出去：先给 sess_leg2 种一个节点
+      await page.evaluate(() => {
+        const st = getGraphState('sess_leg2');
+        st.customNodes = [{ id: 'seed_note_2', kind: 'human_note', label: '种子节点2', content: '种子内容2' }];
+        saveGraphState('sess_leg2', st);
+        renderGraphCanvas();
+      });
+      await page.waitForTimeout(300);
+      const sentBefore6 = harnessReqs.length;
       await page.fill('#graphHarnessInstruction', '帮我新增一个知识点');
       await page.click('#graphHarnessSendBtn');
-      await page.waitForFunction(() => document.getElementById('graphHarnessStatus').innerText.includes('绑定的是画布'), null, { timeout: 8000 });
-      ok('通道⑥ 切画布 Φ 对话保持 + 绑非当前画布的改图被拦（提示去向）');
+      await page.waitForFunction(n => harnessHistory.length >= n + 2, chatLen, { timeout: 20000, polling: 200 })
+        .catch(async () => {
+          const st = await page.evaluate(() => JSON.stringify({
+            status: document.getElementById('graphHarnessStatus').innerText,
+            hist: harnessHistory.length, busy: harnessBusy, canvas: getCurrentSessionId(),
+          }));
+          throw new Error('通道⑥等待回复超时，页面状态：' + st);
+        });
+      if (harnessReqs.length <= sentBefore6) throw new Error('切到新画布后改图请求应直接发往当前画布');
+      ok('通道⑥ 切画布 Φ 对话保持 + 改图默认作用于当前画布（不再因旧绑定拦截）');
     } catch (e) { bad('通道⑥ 切画布不换茬/跨画布门槛', e); }
 
     // ---- 通道⑦：删单个 Φ 会话（UI + confirm）——画布零触碰 ----

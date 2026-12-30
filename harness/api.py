@@ -40,7 +40,102 @@ from .review import (
 logger = logging.getLogger(__name__)
 
 
+import secrets as _secrets
+
 router = APIRouter()
+phi_router = APIRouter(prefix="/api/phi")
+
+# 步骤 07A（#589 / L5-19 / D-L5-5）：轻量后台 run_id 任务登记表。
+# SSE 断连/切画布/切 Φ 会话/刷新不再 cancel 上游任务，只有显式 stop/cancel 才取消。
+_RUN_REGISTRY: dict = {}
+_RUN_REGISTRY_MAX = 128
+_RUN_TTL_SECONDS = 3600.0
+_RUN_STALE_RUNNING_SECONDS = 7200.0
+
+
+def _prune_run_registry() -> None:
+    now = time.time()
+    stale = [
+        rid for rid, rec in _RUN_REGISTRY.items()
+        if (rec.get("status") != "running" and (now - float(rec.get("updated_at") or 0)) > _RUN_TTL_SECONDS)
+        or (rec.get("status") == "running" and (now - float(rec.get("updated_at") or 0)) > _RUN_STALE_RUNNING_SECONDS)
+    ]
+    for rid in stale:
+        _RUN_REGISTRY.pop(rid, None)
+    if len(_RUN_REGISTRY) >= _RUN_REGISTRY_MAX:
+        # 先按已完成优先淘汰最旧条目；若全为运行中仍超上限，淘汰最老条目防内存无限增长
+        ordered = sorted(
+            _RUN_REGISTRY.items(),
+            key=lambda kv: (0 if kv[1].get("status") != "running" else 1, float(kv[1].get("updated_at") or 0)),
+        )
+        drop_n = len(_RUN_REGISTRY) - _RUN_REGISTRY_MAX + 1
+        for rid, _ in ordered[:drop_n]:
+            _RUN_REGISTRY.pop(rid, None)
+
+
+def _new_run_id() -> str:
+    return "run_%06d%s" % (int(time.time() * 1000) % 10**9, _secrets.token_hex(6))
+
+
+def _serialize_run(rec: dict) -> dict:
+    return {
+        "run_id": rec["run_id"],
+        "account": rec["account"],
+        "phi_session_id": rec["phi_session_id"],
+        "target_canvas_id": rec["target_canvas_id"],
+        "canvas_rev": rec["canvas_rev"],
+        "status": rec["status"],
+        "created_at": rec["created_at"],
+        "updated_at": rec["updated_at"],
+        "canvas_deleted": bool(rec.get("canvas_deleted")),
+        "result": rec.get("result"),
+        "events_count": len(rec.get("events") or []),
+    }
+
+
+def _register_run(payload: dict, account: str) -> dict:
+    """服务端独占生成 run_id，不接受客户端传入任意 run_id 覆盖已有记录。"""
+    _prune_run_registry()
+    run_id = _new_run_id()
+    while run_id in _RUN_REGISTRY:
+        run_id = _new_run_id()
+    now = round(time.time(), 3)
+    rec = {
+        "run_id": run_id,
+        "account": account or "default",
+        "phi_session_id": _payload_session(payload),
+        "target_canvas_id": str(payload.get("target_canvas_id") or payload.get("targetCanvasId") or payload.get("canvas_id") or "")[:80],
+        "canvas_rev": str(payload.get("canvas_rev") or payload.get("canvasRev") or "")[:64],
+        "status": "running",
+        "created_at": now,
+        "updated_at": now,
+        "canvas_deleted": False,
+        "result": None,
+        "events": [],
+        "task": None,
+    }
+    _RUN_REGISTRY[run_id] = rec
+    return rec
+
+
+def mark_canvas_deleted(account: str, canvas_id: Optional[str] = None) -> int:
+    """D5-8①：当目标画布被删除（或清空全部画布）时，标记对应后台 run 为 canvas_deleted=True。"""
+    acc = str(account or "default").strip() or "default"
+    cid = str(canvas_id or "").strip()
+    marked = 0
+    for rec in _RUN_REGISTRY.values():
+        if rec.get("account") != acc:
+            continue
+        target = str(rec.get("target_canvas_id") or "")
+        if not target:
+            continue
+        if not cid or target == cid:
+            rec["canvas_deleted"] = True
+            rec["updated_at"] = round(time.time(), 3)
+            if isinstance(rec.get("result"), dict):
+                rec["result"]["canvas_deleted"] = True
+            marked += 1
+    return marked
 
 
 def _safe_int(value, default: int) -> int:
@@ -281,7 +376,7 @@ def _payload_session(payload: dict) -> str:
     return str(payload.get("session_id") or payload.get("phi_session_id") or "").strip()[:80]
 
 
-def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, journal: list) -> str:
+def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, journal: list, account: str = "") -> str:
     """T96 会话事件日志：一次 review/resolve 请求记一条完整往返。
 
     无论会话 id 是否合法都先给 result 挂 event_id（前端反馈要用它归因）；
@@ -338,7 +433,7 @@ def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, jou
         # T95：本次成功是否走了备用模型（事件体不整体序列化 result，显式带上）
         "fallback_used": result.get("fallback_used") or None,
         "roundtrips": journal or [],
-    })
+    }, account=account or _request_account(None, payload))
     return evt_id
 
 
@@ -402,7 +497,19 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
         "custom_style": str(payload.get("custom_style") or ""),
         "focus_node_ids": payload.get("focus_node_ids") or [],
         "retries": _clamp_retries(payload.get("retries"), 2),
-        "mode": str(payload.get("mode") or "auto"),
+        "mode": (
+            "auto"
+            if str(payload.get("mode") or "auto").strip().lower() in ("edit", "chat", "preset", "forge")
+            else str(payload.get("mode") or "auto")
+        ),
+        "user_mode": (
+            str(payload.get("user_mode") or "").strip().lower()
+            or (
+                str(payload.get("mode") or "").strip().lower()
+                if str(payload.get("mode") or "").strip().lower() in ("edit", "chat", "preset", "forge")
+                else ""
+            )
+        ),
         "self_check": str(payload.get("self_check") or "auto"),
         "history": payload.get("harness_history") or payload.get("history"),
         "previous_ops": payload.get("previous_ops") or payload.get("last_ops"),
@@ -417,6 +524,10 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
         # （≤2 个 {provider, api_key, model, base_url}）；服务端不信形状，
         # 统一经 _sanitize_fallback_models 清洗，None＝不启用备用链
         "fallback_models": llm_runtime._sanitize_fallback_models(payload.get("fallback_models")),
+        "phi_session_id": _payload_session(payload),
+        "target_canvas_id": str(payload.get("target_canvas_id") or payload.get("targetCanvasId") or payload.get("canvas_id") or "")[:80],
+        "canvas_rev": str(payload.get("canvas_rev") or payload.get("canvasRev") or "")[:64],
+        "descriptor_model": payload.get("descriptor_model") if isinstance(payload.get("descriptor_model"), dict) else None,
     }
 
 
@@ -429,9 +540,9 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
 _SSE_QUEUE_MAX = 256
 
 
-async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
+async def _review_event_stream(payload: dict, kwargs: dict, journal: list, run_rec: Optional[dict] = None):
     """SSE 流式评审：stage/delta 事件边跑边发，最终以 result 事件下发与
-    非流式完全一致的结果 JSON。断连时取消后台任务，避免模型调用继续空烧。"""
+    非流式完全一致的结果 JSON。断连时不取消后台任务（#589），仅显式调用 cancel 才取消。"""
     t0 = time.time()
     queue: asyncio.Queue = asyncio.Queue(maxsize=_SSE_QUEUE_MAX)
 
@@ -450,6 +561,11 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
                     pass
 
     def progress(event: dict) -> None:
+        if run_rec is not None:
+            evts = run_rec.setdefault("events", [])
+            if len(evts) < 256:
+                evts.append(event)
+            run_rec["updated_at"] = round(time.time(), 3)
         _put_drop_oldest(event)
 
     async def _run():
@@ -463,38 +579,63 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
                     REVIEW_TIMEOUT_MESSAGE,
                 )
             _attach_view_scope(result, payload)
-            _log_review_event(payload, result, t0, "review", journal)
+            if run_rec is not None:
+                result.setdefault("run_id", run_rec["run_id"])
+                result.setdefault("target_canvas_id", run_rec["target_canvas_id"])
+                result.setdefault("phi_session_id", run_rec["phi_session_id"])
+                result.setdefault("canvas_rev", run_rec["canvas_rev"])
+                if run_rec.get("canvas_deleted"):
+                    result["canvas_deleted"] = True
+                run_rec["result"] = result
+                run_rec["status"] = "completed"
+                run_rec["updated_at"] = round(time.time(), 3)
+            _log_review_event(payload, result, t0, "review", journal, account=kwargs.get("account", ""))
             _log_usage(_usage_entry(payload, result, t0, "review"))
             _put_drop_oldest({"type": "result", "data": result})
+        except asyncio.CancelledError:
+            if run_rec is not None:
+                run_rec["status"] = "cancelled"
+                run_rec["updated_at"] = round(time.time(), 3)
+            raise
         except HarnessError as exc:
             err = _harness_error_result(exc)
-            _log_review_event(payload, err, t0, "review", journal)
+            if run_rec is not None:
+                err.setdefault("run_id", run_rec["run_id"])
+                run_rec["result"] = err
+                run_rec["status"] = "error"
+                run_rec["updated_at"] = round(time.time(), 3)
+            _log_review_event(payload, err, t0, "review", journal, account=kwargs.get("account", ""))
             _log_usage(_usage_entry(payload, err, t0, "review"))
             _put_drop_oldest({"type": "result", "data": err})
         except Exception as exc:
             logger.exception("harness internal error (review stream)")
             err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", default_code="internal_error")
-            _log_review_event(payload, err, t0, "review", journal)
+            if run_rec is not None:
+                err.setdefault("run_id", run_rec["run_id"])
+                run_rec["result"] = err
+                run_rec["status"] = "error"
+                run_rec["updated_at"] = round(time.time(), 3)
+            _log_review_event(payload, err, t0, "review", journal, account=kwargs.get("account", ""))
             _log_usage(_usage_entry(payload, err, t0, "review"))
             _put_drop_oldest({"type": "result", "data": err})
         finally:
             _put_drop_oldest(None)
 
     task = asyncio.create_task(_run())
+    if run_rec is not None:
+        run_rec["task"] = task
     try:
         while True:
             item = await queue.get()
             if item is None:
                 break
             yield "data: " + json.dumps(item, ensure_ascii=False) + "\n\n"
+    except asyncio.CancelledError:
+        # SSE 断连/切画布/切 Φ 会话：绝不取消后台 task（#589 / L5-19）
+        raise
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+        # 消费端断开时不 cancel 后台任务，等待后台跑完写回 _RUN_REGISTRY
+        pass
 
 
 @router.post("/graph/review")
@@ -520,7 +661,8 @@ async def graph_review(request: Request):
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         snap_nodes = len((payload.get("snapshot") or {}).get("nodes") or [])
-        if snap_nodes == 0 and not payload.get("pure_chat") and payload.get("phase") not in ("preset", "chat", "forge"):
+        req_um = str(payload.get("user_mode") or payload.get("mode") or "").strip().lower()
+        if snap_nodes == 0 and not payload.get("pure_chat") and req_um not in ("preset", "chat", "forge") and payload.get("phase") not in ("preset", "chat", "forge"):
             # 空快照防御：模型无法评价/修改不存在的图。纯问答聊天仍放行，
             # 创造模式（preset）也放行——从空画布从零创作正是它的本职；
             # 答疑模式（chat）放行——问问题不需要图上有内容。
@@ -541,18 +683,23 @@ async def graph_review(request: Request):
                     "focus_count": len(payload.get("focus_node_ids") or []),
                 },
             }
-            _log_review_event(payload, empty_hint, t0, "review", [])
+            _log_review_event(payload, empty_hint, t0, "review", [], account=_request_account(request, payload))
             _log_usage(_usage_entry(payload, empty_hint, t0, "review"))
             return empty_hint
         journal: list = []
         kwargs = _review_kwargs(payload, context, journal, account=_request_account(request, payload))
         if payload.get("stream"):
             # 流式通道（前端显式传 stream:true 启用）：SSE 下发进度与最终结果。
-            # 旧非流式协议原样保留，battery 与既有客户端零影响。
+            # 步骤 07A：登记后台 run_id，响应头带 X-Harness-Run-Id；断连不取消上游。
+            run_rec = _register_run(payload, account=kwargs.get("account", "default"))
             return StreamingResponse(
-                _review_event_stream(payload, kwargs, journal),
+                _review_event_stream(payload, kwargs, journal, run_rec=run_rec),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "X-Harness-Run-Id": run_rec["run_id"],
+                },
             )
         # Φ 分桶按会话（2026-10-01）：非流式路径在调用前置桶，_call_model 读取
         with harness_session_bucket(_payload_session(payload)):
@@ -562,18 +709,18 @@ async def graph_review(request: Request):
                 REVIEW_TIMEOUT_MESSAGE,
             )
         _attach_view_scope(result, payload)
-        _log_review_event(payload, result, t0, "review", journal)
+        _log_review_event(payload, result, t0, "review", journal, account=kwargs.get("account", ""))
         _log_usage(_usage_entry(payload, result, t0, "review"))
         return result
     except HarnessError as exc:
         err = _harness_error_result(exc)
-        _log_review_event(payload, err, t0, "review", [])
+        _log_review_event(payload, err, t0, "review", [], account=_request_account(request, payload))
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (review)")
         err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", default_code="internal_error")
-        _log_review_event(payload, err, t0, "review", [])
+        _log_review_event(payload, err, t0, "review", [], account=_request_account(request, payload))
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=500, content=err)
 
@@ -618,7 +765,7 @@ async def graph_apply_report(request: Request):
     recipes_before = payload.get("recipes_before")
     if isinstance(recipes_before, list) and 0 < len(recipes_before) <= 200:
         event["recipes_before"] = recipes_before
-    append_event(session_id, event)
+    append_event(session_id, event, account=_request_account(request, payload))
     return {"status": "ok", "event_id": event["id"]}
 
 
@@ -647,7 +794,7 @@ async def graph_undo_report(request: Request):
         "undone_from_seq": undone_from,
         "note": str(payload.get("note") or "")[:200],
     }
-    append_event(session_id, event)
+    append_event(session_id, event, account=_request_account(request, payload))
     return {"status": "ok", "event_id": event["id"]}
 
 
@@ -667,12 +814,14 @@ async def graph_events(request: Request):
     event_id = str(request.query_params.get("event_id") or "").strip()
     limit = max(1, min(_safe_int(request.query_params.get("limit") or 100, 100), 500))
     include_snapshot = str(request.query_params.get("include_snapshot") or "").lower() in ("1", "true", "yes")
+    req_account = _request_account(request, {})
     events = read_events(
         session_id,
         types=types or None,
         event_id=event_id or None,
         limit=limit,
         include_snapshot=include_snapshot or bool(event_id),
+        account=req_account,
     )
     return {"status": "ok", "session_id": session_id, "events": events}
 
@@ -684,15 +833,16 @@ async def graph_events_delete(request: Request):
     事件日志含完整 prompt、模型原话与整图快照——「删除/清空 Φ 对话」后磁盘
     还留全文，用户以为清了其实没清，是隐私面的洞。前端在删除/清空链路
     fire-and-forget 调用（失败只 console.warn，不打扰主流程）。"""
+    req_account = _request_account(request, {})
     all_flag = str(request.query_params.get("all") or "").lower() in ("1", "true", "yes")
     if all_flag:
-        removed = delete_all_events()
-        return {"status": "ok", "removed": removed}
+        removed = delete_all_events(account=req_account)
+        return {"status": "ok", "removed": removed, "account": req_account}
     session_id = str(request.query_params.get("session_id") or "").strip()
     if not valid_session_id(session_id):
         return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id）")
-    removed = delete_events(session_id)
-    return {"status": "ok", "removed": 1 if removed else 0}
+    removed = delete_events(session_id, account=req_account)
+    return {"status": "ok", "removed": 1 if removed else 0, "account": req_account}
 
 
 @router.post("/graph/health")
@@ -746,18 +896,18 @@ async def graph_resolve(request: Request):
                 RESOLVE_TIMEOUT_SECONDS,
                 RESOLVE_TIMEOUT_MESSAGE,
             )
-        _log_review_event(payload, result, t0, "resolve", [])
+        _log_review_event(payload, result, t0, "resolve", [], account=_request_account(request, payload))
         _log_usage(_usage_entry(payload, result, t0, "resolve"))
         return result
     except HarnessError as exc:
         err = _harness_error_result(exc)
-        _log_review_event(payload, err, t0, "resolve", [])
+        _log_review_event(payload, err, t0, "resolve", [], account=_request_account(request, payload))
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (resolve)")
         err = _harness_error_result(exc, reason_override=f"目标解析失败: {exc}", default_code="resolve_error")
-        _log_review_event(payload, err, t0, "resolve", [])
+        _log_review_event(payload, err, t0, "resolve", [], account=_request_account(request, payload))
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=400, content=err)
 
@@ -896,7 +1046,7 @@ async def graph_feedback(request: Request):
                 "kind": entry["kind"],
                 "note": entry["note"],
                 "model": entry["model"],
-            })
+            }, account=_request_account(request, payload))
         return {"status": "ok", "count": len(items), "archived": archived}
     except Exception as exc:
         return _harness_json_error(500, str(exc), code="internal_error")
@@ -1043,3 +1193,219 @@ async def workshop_critic(request: Request):
         err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", with_say=True, default_code="internal_error")
         _log_usage(_usage_entry(payload, err, t0, "workshop_critic"))
         return JSONResponse(status_code=500, content=err)
+
+
+# ===== 步骤 07A：后台 run_id 寻址与显式取消 =====
+
+@router.get("/runs/{run_id}")
+async def harness_run_status(run_id: str, request: Request):
+    """查询后台 Φ 运行任务状态与结果（按账号隔离，防跨账号探测）。"""
+    rid = str(run_id or "").strip()
+    rec = _RUN_REGISTRY.get(rid)
+    if rec is None:
+        return _harness_json_error(404, "未找到对应的后台运行任务")
+    req_account = _request_account(request, {})
+    if rec.get("account") != req_account:
+        return _harness_json_error(404, "未找到对应的后台运行任务")
+    return {"status": "ok", "run": _serialize_run(rec)}
+
+
+@router.post("/runs/{run_id}/cancel")
+async def harness_run_cancel(run_id: str, request: Request):
+    """显式停止运行中的后台 Φ 任务；对已完成/出错的终态任务不改写状态。"""
+    rid = str(run_id or "").strip()
+    rec = _RUN_REGISTRY.get(rid)
+    if rec is None:
+        return _harness_json_error(404, "未找到对应的后台运行任务")
+    req_account = _request_account(request, {})
+    if rec.get("account") != req_account:
+        return _harness_json_error(404, "未找到对应的后台运行任务")
+    if rec.get("status") != "running":
+        return {"status": "ok", "cancelled": False, "run": _serialize_run(rec)}
+    task = rec.get("task")
+    cancelled = False
+    if task is not None and not task.done():
+        task.cancel()
+        cancelled = True
+    rec["status"] = "cancelled"
+    rec["updated_at"] = round(time.time(), 3)
+    return {"status": "ok", "cancelled": cancelled, "run": _serialize_run(rec)}
+
+
+# ===== 步骤 07B：Φ 独立会话存储统一入口 /api/phi/sessions =====
+
+def _phi_store_for(request: Request, payload: Optional[dict] = None):
+    """返回 (store, err_response)：非法 account_id 时返回 400 JSONResponse 而非 500。"""
+    from .session_store import PhiSessionStore  # noqa: PLC0415
+    account = _request_account(request, payload or {})
+    try:
+        return PhiSessionStore(account), None
+    except ValueError as exc:
+        return None, _harness_json_error(400, str(exc))
+
+
+@phi_router.get("/sessions")
+async def phi_sessions_list(request: Request):
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    data = await asyncio.to_thread(store.get_sessions)
+    return {"ok": True, "account": store.account, **data}
+
+
+@phi_router.post("/sessions")
+async def phi_sessions_save(request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
+    except Exception as exc:
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    store, err = _phi_store_for(request, payload)
+    if err is not None:
+        return err
+    incoming_sessions = payload.get("sessions") if isinstance(payload.get("sessions"), dict) else {}
+    incoming_tombstones = payload.get("tombstones") if isinstance(payload.get("tombstones"), dict) else None
+    merge = bool(payload.get("merge", True))
+    data = await asyncio.to_thread(store.save_sessions, incoming_sessions, incoming_tombstones, merge)
+    return {"ok": True, "account": store.account, **data}
+
+
+@phi_router.delete("/sessions/{phi_id}")
+async def phi_session_delete(phi_id: str, request: Request):
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    try:
+        res = await asyncio.to_thread(
+            store.delete_session,
+            phi_id,
+            lambda sid, acc: delete_events(sid, account=acc),
+        )
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    return {"ok": True, "account": store.account, **res}
+
+
+@phi_router.delete("/sessions")
+async def phi_sessions_clear_all(request: Request):
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    res = await asyncio.to_thread(
+        store.clear_all_sessions,
+        lambda acc: delete_all_events(account=acc),
+    )
+    return {"ok": True, "account": store.account, **res}
+
+
+@phi_router.get("/sessions/orphans")
+async def phi_sessions_orphans(request: Request):
+    """D-L5-13：列出存量 kv/<sid>.json 中孤儿候选历史（绝不静默删除）。"""
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    orphans = await asyncio.to_thread(store.find_orphan_legacy_histories)
+    return {"ok": True, "account": store.account, "orphans": orphans}
+
+
+@phi_router.post("/sessions/migrate")
+async def phi_sessions_migrate(request: Request):
+    """L5-23：显式迁移旧画布 Φ 历史——先写目标并回读验证，成功后才删源。"""
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
+    except Exception as exc:
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    store, err = _phi_store_for(request, payload)
+    if err is not None:
+        return err
+    legacy_sid = str(payload.get("legacy_sid") or "").strip()
+    target_phi_id = str(payload.get("target_phi_id") or "").strip()
+    entries = payload.get("entries")
+    if not legacy_sid or not target_phi_id or not isinstance(entries, list):
+        return _harness_json_error(400, "缺少 legacy_sid、target_phi_id 或 entries 数组")
+    try:
+        res = await asyncio.to_thread(store.migrate_legacy_history, legacy_sid, target_phi_id, entries)
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    if not res.get("ok"):
+        return JSONResponse(status_code=500, content=res)
+    return res
+
+
+@phi_router.get("/sessions/{phi_id}/history")
+async def phi_session_history_get(phi_id: str, request: Request):
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    try:
+        entries = await asyncio.to_thread(store.get_history, phi_id)
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    return {"ok": True, "phi_id": phi_id, "value": entries}
+
+
+@phi_router.post("/sessions/{phi_id}/history")
+async def phi_session_history_save(phi_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
+    except Exception as exc:
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    entries = payload.get("value") if isinstance(payload.get("value"), list) else payload.get("entries")
+    if not isinstance(entries, list):
+        return _harness_json_error(400, "entries/value 必须为数组")
+    store, err = _phi_store_for(request, payload)
+    if err is not None:
+        return err
+    try:
+        res = await asyncio.to_thread(store.save_history, phi_id, entries)
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    return res
+
+
+@phi_router.get("/sessions/{phi_id}/summary")
+async def phi_session_summary_get(phi_id: str, request: Request):
+    store, err = _phi_store_for(request)
+    if err is not None:
+        return err
+    try:
+        rec = await asyncio.to_thread(store.get_rolling_summary, phi_id)
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    return {"ok": True, "summary": rec}
+
+
+@phi_router.post("/sessions/{phi_id}/summary")
+async def phi_session_summary_set(phi_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            return _harness_json_error(400, "请求体必须为 JSON 对象")
+    except Exception as exc:
+        return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    store, err = _phi_store_for(request, payload)
+    if err is not None:
+        return err
+    expected_version = _safe_int(payload.get("expected_version"), 0)
+    summary_text = str(payload.get("summary") or "")
+    covered_count = _safe_int(payload.get("covered_count"), 0)
+    try:
+        res = await asyncio.to_thread(
+            store.compare_and_swap_rolling_summary,
+            phi_id,
+            expected_version,
+            summary_text,
+            covered_count,
+            model_used=str(payload.get("model_used") or ""),
+            fallback_reason=str(payload.get("fallback_reason") or ""),
+        )
+    except ValueError as exc:
+        return _harness_json_error(400, str(exc))
+    if res.get("conflict"):
+        return JSONResponse(status_code=409, content=res)
+    return res

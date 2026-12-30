@@ -274,7 +274,10 @@
       if (typeof window.showGraphHarnessPreview === 'function') {
         const preview = _buildHarnessPreview(harnessResult.operations);
         window.__lastHarnessPreview = preview;
-        window.showGraphHarnessPreview(preview.nodes, preview.edges);
+        const previewOriginSid = (harnessResult && (harnessResult.target_canvas_id || (harnessResult._binding && harnessResult._binding.targetCanvasId))) || _sessionId();
+        if (previewOriginSid === _sessionId()) {
+          window.showGraphHarnessPreview(preview.nodes, preview.edges);
+        }
       }
     }
     _setHarnessStatus('已确认计划：请在清单里勾选要应用的改动，或直接应用全部', 'ok');
@@ -306,8 +309,9 @@
       _setHarnessStatus('草稿配置未通过校验，无法试用。', 'error');
       return;
     }
-    if (!_harnessBoundSid() || _harnessBoundSid() !== _sessionId()) {
-      _setHarnessStatus('请先打开 Φ 绑定的画布，再放置草稿试用。', 'error');
+    const originCanvasId = (entry && entry._binding && (entry._binding.targetCanvasId || entry._binding.sessionId)) || (entry && entry.targetCanvasId) || '';
+    if (originCanvasId && originCanvasId !== _sessionId()) {
+      _setHarnessStatus('该预览属于其他画布，请切回原画布后再放置草稿试用。', 'error');
       return;
     }
     if (!_harnessCanApply(entry._binding)) return;

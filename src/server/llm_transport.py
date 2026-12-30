@@ -61,6 +61,7 @@ TASK_PARAM_POLICY: dict[str, dict[str, Any]] = {
     "quiz_explain": {"model_role": "quiz", "thinking_mode": "slot"},
     "viz": {"model_role": "html", "thinking_mode": "slot"},
     "descriptor": {"model_role": "descriptor", "thinking_mode": "slot"},
+    "knowledge_extract": {"model_role": "descriptor", "thinking_mode": "slot"},
     "fix_formula": {"model_role": "descriptor", "thinking_mode": "slot"},
     "harness": {"model_role": "graph", "thinking_mode": "slot"},
 }

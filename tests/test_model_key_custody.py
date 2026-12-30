@@ -393,8 +393,30 @@ class ModelKeyCustodyTest(RouteTestBase):
             self.assertEqual(r_ext.status_code, 200)
             ext_calls = fake.calls[start_idx:]
             auth_headers = [c["headers"].get("Authorization") for c in ext_calls]
-            self.assertIn("Bearer sk-long-secret-a1b2", auth_headers)
+            # D-L5-7：配置了 descriptor 时，提取与公式描述均走 descriptor 托管密钥
             self.assertIn("Bearer sk-desc-secret-7777", auth_headers)
+            self.assertEqual(r_ext.json().get("extract_meta", {}).get("model_role"), "descriptor")
+
+            # 未配置 descriptor 时，extract_knowledge 回退 agent 槽并注入 agent 托管密钥
+            start_idx_fb = len(fake.calls)
+            r_ext_fb = self.client.post(
+                "/api/extract_knowledge",
+                json={
+                    "sessionId": "s1",
+                    "provider": "deepseek",
+                    "model": "deepseek-chat",
+                    "model_config_id": "m_long",
+                    "api_key": "",
+                    "messages": [
+                        {"role": "user", "content": "解释牛顿第二定律"},
+                        {"role": "assistant", "content": "牛顿第二定律：<formula>F=ma</formula>"},
+                    ],
+                },
+            )
+            self.assertEqual(r_ext_fb.status_code, 200)
+            fb_headers = [c["headers"].get("Authorization") for c in fake.calls[start_idx_fb:]]
+            self.assertIn("Bearer sk-long-secret-a1b2", fb_headers)
+            self.assertEqual(r_ext_fb.json().get("extract_meta", {}).get("model_role"), "agent")
 
     # 7. 恶意 base_url 不外送已存密钥
     def test_07_malicious_base_url_never_receives_saved_key(self):

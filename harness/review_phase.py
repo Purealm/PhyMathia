@@ -298,3 +298,44 @@ def _detect_phase(phase: str, instruction: str, snapshot: dict, focus_node_ids=N
     if phase in auto_phases and has_modify and not has_eval:
         return "normal"
     return "normal"
+
+
+def resolve_locked_mode(
+    user_mode: str,
+    phase: str,
+    instruction: str,
+    snapshot: dict,
+    focus_node_ids=None,
+) -> tuple:
+    """步骤 07（C-3 / L5-17）：显式用户模式硬锁定解析。
+
+    注意：``user_mode`` 是前端三模式/工坊模式（chat / edit / preset / forge / auto），
+    与工具提交协议 ``mode``（auto / tools / json）彻底分离，避免关闭工具表。
+
+    返回 ``(effective_phase, locked)``：
+    - 显式 ``user_mode == "chat"`` 或 ``phase == "chat"`` → 锁定 ``("chat", True)``，
+      后端只给只读工具表并硬拒绝任何 edit ops；
+    - 显式 ``user_mode == "preset"`` 或 ``phase == "preset"`` → 锁定 ``("preset", True)``；
+    - 显式 ``user_mode == "forge"`` 或 ``phase == "forge"`` → 锁定 ``("forge", True)``；
+    - 显式 ``user_mode == "edit"`` → 锁定为编辑族（保留 evaluate/apply/expand/coach
+      意图识别，且绝不退化为 chat 或空快照，默认归 normal），``locked=True``；
+    - ``user_mode`` 为空或 ``"auto"`` → 沿用 ``_detect_phase`` 自动识别，``locked=False``。
+    """
+    um = str(user_mode or "").strip().lower()
+    p = str(phase or "").strip().lower()
+    # 先按显式 user_mode 判定，避免 edit 模式下重试旧 chat 历史条目时被陈旧 phase='chat' 锁死
+    if um == "chat":
+        return "chat", True
+    if um == "preset":
+        return "preset", True
+    if um == "forge":
+        return "forge", True
+    if um == "edit":
+        clean_p = "normal" if p in ("chat", "preset", "forge") else p
+        detected = _detect_phase(clean_p, instruction, snapshot, focus_node_ids=focus_node_ids)
+        if detected in ("chat", "preset", "forge"):
+            detected = "normal"
+        return detected, True
+    if p in ("chat", "preset", "forge"):
+        return p, True
+    return _detect_phase(p, instruction, snapshot, focus_node_ids=focus_node_ids), False

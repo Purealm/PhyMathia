@@ -494,7 +494,7 @@ class EventLogTest(unittest.TestCase):
                 payload = {"instruction": "改一下", "session_id": SID, "model": MODEL}
                 evt_id = api_mod._log_review_event(payload, result, 0.0, "review", [])
                 self.assertTrue(evt_id)
-                lines = (Path(tmp) / f"{SID}.jsonl").read_text(encoding="utf-8").strip().split("\n")
+                lines = (Path(tmp) / "default" / f"{SID}.jsonl").read_text(encoding="utf-8").strip().split("\n")
                 event = json.loads(lines[-1])
                 self.assertEqual(event["fallback_used"], {"provider": "opencode", "model": "backup"})
             finally:

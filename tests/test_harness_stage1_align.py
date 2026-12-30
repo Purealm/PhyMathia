@@ -266,7 +266,7 @@ class HarnessEventEnvTest(unittest.TestCase):
                 set_event_env("test")
                 append_event("phi_env_test", {"id": "e2", "type": "review"})
                 lines = [json.loads(x) for x in
-                         (Path(tmp) / "phi_env_test.jsonl").read_text(encoding="utf-8").splitlines()]
+                         (Path(tmp) / "default" / "phi_env_test.jsonl").read_text(encoding="utf-8").strip().split("\n")]
                 self.assertEqual(lines[0].get("env"), "user")
                 self.assertEqual(lines[1].get("env"), "test")
             finally:

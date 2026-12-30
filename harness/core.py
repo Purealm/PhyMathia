@@ -7,7 +7,9 @@ with a small semantic graph contract so the harness can be reused elsewhere.
 from __future__ import annotations
 
 import copy
+import json
 import logging
+import re
 import time
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -1271,3 +1273,322 @@ def diff_snapshots(before: Any, after: Any) -> List[Dict[str, Any]]:
                 }
             )
     return diff
+
+
+_MODULE_HEADING_PATTERNS = {
+    "physics": re.compile(r"^#{1,6}\s*[^\n]*(物理直觉|物理视角)[^\n]*\n?", re.I),
+    "math": re.compile(r"^#{1,6}\s*[^\n]*(数学本质|数学视角)[^\n]*\n?", re.I),
+    "graph": re.compile(r"^#{1,6}\s*[^\n]*知识图谱[^\n]*\n?", re.I),
+    "viz": re.compile(r"^#{1,6}\s*[^\n]*(交互探索|交互式可视化)[^\n]*\n?", re.I),
+    "extend": re.compile(r"^#{1,6}\s*[^\n]*延伸思考[^\n]*\n?", re.I),
+    "socratic": re.compile(r"^#{1,6}\s*[^\n]*(苏格拉底追问|延伸思考)[^\n]*\n?", re.I),
+    "learn": re.compile(r"^#{1,6}\s*[^\n]*(进阶学习方向|进阶学习)[^\n]*\n?", re.I),
+}
+_CARD_TITLE_RE = re.compile(r"^#{1,6}\s*[^\n]*PhyMathia\s*学习卡片\s*[:：]?\s*[^\n]*\n?", re.I)
+_EXTEND_SOCRATIC_RE = re.compile(r"^#{1,6}\s*[^\n]*苏格拉底追问[^\n]*\n?", re.I | re.M)
+_EXTEND_LEARN_RE = re.compile(r"^#{1,6}\s*[^\n]*进阶学习方向[^\n]*\n?", re.I | re.M)
+_HTML_BLOCK_RE = re.compile(r"```html[\s\S]*?```", re.I)
+_HTML_BLOCK_CAPTURE_RE = re.compile(r"```html\s*([\s\S]*?)```", re.I)
+_FORMULA_TAG_RE = re.compile(r"\${0,2}<formula(?:\s[^>]*)?>([\s\S]*?)</formula>\${0,2}", re.I)
+_PREVIEW_XML_TAG_RE = re.compile(
+    r"</?(?:physics|math|graph|viz|extend|answer|summary|derivation|intuition|example|socratic_meta|viz-spec)(?:\s[^>]*)?>",
+    re.I,
+)
+
+
+def _looks_like_complete_html(html: str) -> bool:
+    s = str(html or "").strip()
+    if len(s) < 100:
+        return False
+    if not re.search(r"<html[\s>]|<!doctype|<body[\s>]", s, re.I):
+        return False
+    return bool(re.search(r"</html|</body", s, re.I))
+
+
+def _find_complete_html_block(text: str) -> str:
+    for m in _HTML_BLOCK_CAPTURE_RE.finditer(str(text or "")):
+        if _looks_like_complete_html(m.group(1)):
+            return "```html\n" + m.group(1).strip() + "\n```"
+    return ""
+
+
+def _preview_plain_text(text: str) -> str:
+    """与前端 _graphAnswerPreview 同口径：公式标签转 $...$、剥常见 XML 标签、折叠空白。"""
+    s = str(text or "")
+    s = _FORMULA_TAG_RE.sub(lambda m: f"${m.group(1).strip()}$", s)
+    s = _PREVIEW_XML_TAG_RE.sub("", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _is_same_origin_prefix(cur_content: str, full_content: str, allow_tail_slack: bool = True) -> bool:
+    cur_prefix = str(cur_content or "").rstrip("….").strip().replace("\r\n", "\n")
+    if not cur_prefix:
+        return True
+    full_norm = str(full_content or "").strip().replace("\r\n", "\n")
+    if full_norm.startswith(cur_prefix):
+        return True
+    cur_plain = _preview_plain_text(cur_prefix)
+    full_plain = _preview_plain_text(full_content)
+    if cur_plain and full_plain.startswith(cur_plain):
+        return True
+    # 兼容空白/公式分隔符微小差异（严格保持字符序一致，不放松同源守卫）
+    cur_compact = re.sub(r"\s+", "", cur_plain)
+    full_compact = re.sub(r"\s+", "", full_plain)
+    if cur_compact and full_compact.startswith(cur_compact):
+        return True
+    # 仅版本一致（服务端真图可信任）时容忍末尾 2 字符的预览截断差异；
+    # 版本不一致（400ms 保存防抖窗口）必须严格前缀，避免旧长文覆盖刚改的尾部
+    if allow_tail_slack and len(cur_compact) >= 16 and full_compact.startswith(cur_compact[:-2]):
+        return True
+    return False
+
+
+def _read_json_file(path: Any, default: Any) -> Any:
+    try:
+        if path and path.exists():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return default
+
+
+def _strip_module_heading(content: str, module_key: str) -> str:
+    text = _CARD_TITLE_RE.sub("", str(content or "").strip()).strip()
+    pat = _MODULE_HEADING_PATTERNS.get(module_key)
+    return pat.sub("", text).strip() if pat else text
+
+
+def _parse_xml_sections(content: str) -> Dict[str, str]:
+    """与前端 render.js:parseXmlSections + graph-data.js:_splitGraphSections 同口径拆分区。"""
+    text = str(content or "")
+    sections: Dict[str, str] = {}
+    for tag in ("physics", "math", "graph", "viz", "extend", "answer", "derivation", "intuition", "example", "summary"):
+        m = re.search(rf"<{tag}(?:\s[^>]*)?>([\s\S]*?)</{tag}>", text, re.I)
+        if m:
+            sections[tag] = m.group(1).strip()
+    spec = re.search(r"<viz-spec(?:\s[^>]*)?>([\s\S]*?)</viz-spec>", text, re.I)
+    if spec:
+        sections["viz-spec"] = spec.group(1).strip()
+    # 与 _splitVizFromGraph 同口径：从 graph 中拆出 html 块到 viz
+    if sections.get("graph"):
+        html_blocks = _HTML_BLOCK_RE.findall(sections["graph"])
+        if html_blocks:
+            if not sections.get("viz"):
+                sections["viz"] = "\n\n".join(html_blocks)
+            sections["graph"] = _HTML_BLOCK_RE.sub("", sections["graph"]).strip()
+    # 与 _splitExtendSections 同口径：把 extend 拆为 socratic / learn
+    ext = sections.get("extend") or ""
+    if ext:
+        found = []
+        for k, pat in (("socratic", _EXTEND_SOCRATIC_RE), ("learn", _EXTEND_LEARN_RE)):
+            mm = pat.search(ext)
+            if mm:
+                found.append((mm.start(), k))
+        if found:
+            found.sort(key=lambda x: x[0])
+            for idx, (start, k) in enumerate(found):
+                end = found[idx + 1][0] if idx + 1 < len(found) else len(ext)
+                sections[k] = ext[start:end].strip()
+            sections.pop("extend", None)
+    return sections
+
+
+def _extract_message_node_text(msg: Dict[str, Any], kind: str, module_key: str) -> str:
+    """从服务端持久化的会话消息中提取消息派生节点（user/answer/module）的完整正文。"""
+    if not isinstance(msg, dict):
+        return ""
+    raw_content = str(msg.get("content") or msg.get("summary") or "")
+    if kind == "user":
+        return raw_content
+    sections = _parse_xml_sections(raw_content)
+    if kind == "module" and module_key:
+        if module_key == "viz":
+            sec = _strip_module_heading(sections.get("viz") or "", "viz")
+            if sec and (_find_complete_html_block(sec) or _HTML_BLOCK_RE.search(sec)):
+                return sec
+            if sections.get("viz-spec"):
+                return "<viz-spec>\n" + sections["viz-spec"] + "\n</viz-spec>"
+            fallback_html = _find_complete_html_block(raw_content)
+            if fallback_html:
+                return fallback_html
+            if sec:
+                return sec
+        elif sections.get(module_key):
+            return _strip_module_heading(sections[module_key], module_key)
+        # 兼容极少数带显式 modules 字段的消息格式；绝不退回整段含其他分区的原始 XML
+        modules = msg.get("modules")
+        if isinstance(modules, dict):
+            mod_val = modules.get(module_key)
+            if isinstance(mod_val, dict):
+                return str(mod_val.get("content") or mod_val.get("text") or mod_val.get("summary") or "")
+            if isinstance(mod_val, str):
+                return mod_val
+        return ""
+    if kind == "answer":
+        if sections.get("summary"):
+            return sections["summary"]
+        if sections.get("answer"):
+            return sections["answer"]
+    return raw_content
+
+
+def _load_server_canvas_truth(target_canvas_id: str, account: str) -> Dict[str, Any]:
+    """读取服务端画布真图数据：customNodes、harnessNodeOverrides、messages 列表及真实落盘版本。"""
+    cid = str(target_canvas_id or "").strip()
+    if not cid:
+        return {"custom_by_id": {}, "overrides_by_id": {}, "messages": [], "server_rev": ""}
+    custom_by_id: Dict[str, Dict[str, Any]] = {}
+    overrides_by_id: Dict[str, Dict[str, Any]] = {}
+    messages: List[Dict[str, Any]] = []
+    server_rev = ""
+    try:
+        from server import accounts as server_accounts  # noqa: PLC0415
+        paths = server_accounts.resolve_paths(account or "default")
+        kv_path = paths.kv_dir / f"{cid}.json"
+        kv_data = _read_json_file(kv_path, {})
+        if isinstance(kv_data, dict):
+            graph = kv_data.get(f"graph:{cid}") or kv_data.get("graph") or {}
+            if isinstance(graph, dict):
+                raw_rev = graph.get("canvasRev") or graph.get("updatedAt") or graph.get("graphVersion") or ""
+                server_rev = str(raw_rev) if raw_rev not in ("", 0, None) else ""
+                for sn in (graph.get("customNodes") or []):
+                    if isinstance(sn, dict) and sn.get("id"):
+                        custom_by_id[str(sn["id"])] = sn
+                ov_map = graph.get("harnessNodeOverrides")
+                if isinstance(ov_map, dict):
+                    for k, v in ov_map.items():
+                        if isinstance(v, dict):
+                            overrides_by_id[str(k)] = v
+        msgs_path = paths.messages_dir / f"{cid}.json"
+        raw_msgs = _read_json_file(msgs_path, [])
+        if isinstance(raw_msgs, list):
+            messages = [m for m in raw_msgs if isinstance(m, dict)]
+    except Exception:
+        pass
+    return {
+        "custom_by_id": custom_by_id,
+        "overrides_by_id": overrides_by_id,
+        "messages": messages,
+        "server_rev": server_rev,
+    }
+
+
+def hydrate_snapshot_from_server_graph(
+    snapshot: Any,
+    target_canvas_id: str = "",
+    account: str = "default",
+    canvas_rev: str = "",
+) -> Dict[str, Any]:
+    """L5-20（P0-1 完整收口）：在服务端真图上补全前端为省 token 截断或降级为目录行的节点全文。
+
+    四重红线保障：
+    1. **绝不复活已删节点**：只遍历前端快照中已存在的节点，绝不把磁盘有但前端已删的节点补回来；
+    2. **覆盖目录行与消息派生节点**：``directory=True`` 的大图非邻域节点与 ``truncated=True`` 节点
+       均会按 ``harnessNodeOverrides`` → ``customNodes`` → ``messages/<sid>.json``（XML 分区解析）补全文；
+    3. **校验真实落盘版本**：服务端读 ``canvasRev``/``updatedAt``，与请求 ``canvas_rev`` 不一致
+       （典型为 400ms 保存防抖窗口内刚编辑过）时，``customNodes``/``harnessNodeOverrides`` 等
+       可变图来源一律跳过回填（防旧版本覆盖刚改的新正文）；仅消息原文派生节点继续按严格前缀补全；
+    4. **前缀同源守卫**：对已有截断正文的节点，仅当当前正文确为服务端正文前缀时才补全，
+       防止用户刚改过长节点尚未落盘就被旧长文覆盖；``truncated=False`` 绝不覆盖。
+    """
+    norm = normalize_snapshot(snapshot)
+    cid = str(target_canvas_id or "").strip()
+    if not cid:
+        return norm
+    raw_nodes_by_id: Dict[str, Dict[str, Any]] = {}
+    if isinstance(snapshot, dict):
+        for rn in (snapshot.get("nodes") or []):
+            if isinstance(rn, dict) and rn.get("id"):
+                raw_nodes_by_id[str(rn["id"])] = rn
+
+    truth = _load_server_canvas_truth(cid, account)
+    server_rev = str(truth.get("server_rev") or "")
+    req_rev = str(canvas_rev or "").strip()
+    rev_mismatch = bool(server_rev and req_rev and server_rev != req_rev)
+
+    custom_by_id = truth["custom_by_id"]
+    overrides_by_id = truth["overrides_by_id"]
+    messages = truth["messages"]
+    if not custom_by_id and not overrides_by_id and not messages:
+        return norm
+
+    msg_by_ts: Dict[str, Dict[str, Any]] = {}
+    for m in messages:
+        ts = m.get("timestamp")
+        if ts is not None and str(ts):
+            msg_by_ts[str(ts)] = m
+
+    hydrated_nodes = []
+    for node in norm.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        nid = str(node.get("id") or "")
+        raw_node = raw_nodes_by_id.get(nid) or {}
+        copy = dict(node)
+
+        is_directory = bool(raw_node.get("directory"))
+        raw_trunc = raw_node.get("truncated")
+        cur_content = str(copy.get("content") or "")
+        is_answer_preview_clipped = (
+            str(copy.get("kind") or "") == "answer"
+            and cur_content.rstrip().endswith("...")
+        )
+        if raw_trunc is False and not is_directory and not is_answer_preview_clipped:
+            hydrated_nodes.append(copy)
+            continue
+        if not is_directory and raw_trunc is None and not is_answer_preview_clipped and len(cur_content) not in (80, 600):
+            hydrated_nodes.append(copy)
+            continue
+
+        full_content = ""
+        from_mutable_graph = False
+        ov = overrides_by_id.get(nid)
+        if isinstance(ov, dict) and ov.get("content") is not None:
+            full_content = str(ov.get("content") or "")
+            from_mutable_graph = True
+        sn = custom_by_id.get(nid)
+        if sn is not None:
+            if not full_content:
+                full_content = str(sn.get("content") or sn.get("summary") or "")
+                from_mutable_graph = True
+            if not rev_mismatch:
+                full_formula = str(sn.get("formula") or "")
+                if len(full_formula) > len(str(copy.get("formula") or "")):
+                    copy["formula"] = full_formula
+                if isinstance(sn.get("items"), list) and len(sn["items"]) > len(copy.get("items") or []):
+                    copy["items"] = sn["items"]
+        elif not full_content:
+            msg_obj = None
+            msg_idx = raw_node.get("message_index")
+            if msg_idx is None:
+                msg_idx = raw_node.get("messageIndex")
+            if isinstance(msg_idx, int) and 0 <= msg_idx < len(messages):
+                msg_obj = messages[msg_idx]
+            else:
+                ts_val = raw_node.get("timestamp")
+                if ts_val is not None and str(ts_val) in msg_by_ts:
+                    msg_obj = msg_by_ts[str(ts_val)]
+            if msg_obj is not None:
+                full_content = _extract_message_node_text(
+                    msg_obj,
+                    str(copy.get("kind") or ""),
+                    str(copy.get("module_key") or raw_node.get("moduleKey") or ""),
+                )
+
+        # 版本防抖竞态保护：若画布 updatedAt 与落盘不一致（如 400ms 防抖窗口内刚编辑了节点），
+        # 服务端可变图（customNodes / harnessNodeOverrides）可能是旧版本，一律跳过补全
+        # （目录行与普通 override/自定义节点都不回填，避免旧正文覆盖刚编辑的新内容）；
+        # 只对由服务端消息原文派生的节点（只增不改）按严格同源前缀守卫补全。
+        if rev_mismatch and from_mutable_graph:
+            hydrated_nodes.append(copy)
+            continue
+
+        if full_content and len(full_content) > len(cur_content):
+            if _is_same_origin_prefix(cur_content, full_content, allow_tail_slack=not rev_mismatch):
+                copy["content"] = full_content
+        hydrated_nodes.append(copy)
+
+    out = dict(norm)
+    out["nodes"] = hydrated_nodes
+    return out

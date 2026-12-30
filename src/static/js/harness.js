@@ -157,9 +157,23 @@ let harnessLastAppliedReport = null;
     return _harnessFingerprint(_harnessRecipeVersionSource());
   }
 
-  function _harnessBinding(mode) {
-    // sessionId = 这条建议所属的画布（绑定 sid，即改图写回目标）；phiId/epoch 守 Φ 会话切换。
-    const binding = { phiId: _phiId(), sessionId: _harnessBoundSid(), graphVersion: _harnessGraphVersion(), epoch: harnessSessionEpoch };
+  function _harnessBinding(mode, explicitCanvasId) {
+    // 步骤 07A（C-2 / L5-18）：绑定目标画布改为发起时打开的画布（targetCanvasId），
+    // 不再依赖旧 boundSid——未绑定会话或跨画布发起改图后均可正确回写与应用。
+    const targetCanvasId = explicitCanvasId !== undefined ? String(explicitCanvasId || '') : (_sessionId() || '');
+    const targetCanvasTitle = (typeof _phiCanvasTitle === 'function' && targetCanvasId)
+      ? (_phiCanvasTitle(targetCanvasId) || '')
+      : '';
+    const accountId = (typeof window.getCurrentAccountId === 'function' ? window.getCurrentAccountId() : 'default') || 'default';
+    const binding = {
+      phiId: _phiId(),
+      sessionId: targetCanvasId,
+      targetCanvasId: targetCanvasId,
+      targetCanvasTitle: targetCanvasTitle,
+      accountId: accountId,
+      graphVersion: targetCanvasId ? _harnessGraphVersion(targetCanvasId) : '',
+      epoch: harnessSessionEpoch,
+    };
     // 创造模式（preset）的建议额外锁配方库指纹：图没变但配方被改/删时也要在应用前拦住。
     // 其他模式不带 recipeVersion（undefined = 不校验），既定冻结契约原样保留。
     if (String(mode || harnessMode) === 'preset') binding.recipeVersion = _harnessRecipeVersion();
@@ -205,9 +219,10 @@ let harnessLastAppliedReport = null;
     // 任何其它改动两个哈希都不匹配，照旧拦截；删掉试用节点后指纹回到 graphVersion，
     // 建议自动恢复可应用。
     // 配方库指纹（recipeVersion，仅 preset 相位携带）：图没变但配方被改/删也要拦。
-    if (binding && binding.sessionId && binding.sessionId === _sessionId()) {
+    const bindingSid = binding && (binding.targetCanvasId || binding.sessionId);
+    if (binding && bindingSid && bindingSid === _sessionId()) {
       const graphNow = (binding.graphVersion || binding.trialGraphVersion)
-        ? _harnessGraphVersion(binding.sessionId) : '';
+        ? _harnessGraphVersion(bindingSid) : '';
       const graphOk = (!binding.graphVersion && !binding.trialGraphVersion)
         || binding.graphVersion === graphNow
         || (!!binding.trialGraphVersion && binding.trialGraphVersion === graphNow
@@ -572,6 +587,16 @@ let harnessLastAppliedReport = null;
   }
 
   function stopGraphHarness() {
+    const activeRunId = window.__currentHarnessRunId || '';
+    if (activeRunId) {
+      window.__currentHarnessRunId = '';
+      try {
+        fetch('/api/harness/runs/' + encodeURIComponent(activeRunId) + '/cancel', { method: 'POST' }).catch(() => {});
+      } catch (e) {}
+      if (typeof window._dropTrackedHarnessRun === 'function') {
+        window._dropTrackedHarnessRun(activeRunId);
+      }
+    }
     if (harnessAbortController) {
       harnessAbortController.abort();
       harnessAbortController = null;
@@ -723,9 +748,20 @@ let harnessLastAppliedReport = null;
         + '</span>';
     }
     actions += '<button type="button" onclick="deleteHarnessHistoryEntry(\'' + safeIdAttr + '\')">删除记录</button>';
-    const meta = entry.role === 'assistant'
-      ? '<div class="graph-harness-meta">' + _escapeHtml(_harnessPhaseLabel(entry.phase)) + '</div>'
+    const canvasTagName = String(
+      entry.targetCanvasTitle
+      || (entry._binding && entry._binding.targetCanvasTitle)
+      || ((entry.targetCanvasId || (entry._binding && entry._binding.targetCanvasId)) && typeof _phiCanvasTitle === 'function'
+        ? _phiCanvasTitle(entry.targetCanvasId || (entry._binding && entry._binding.targetCanvasId))
+        : '')
+      || ''
+    ).trim();
+    const canvasTagHtml = canvasTagName
+      ? '<span class="graph-harness-target-canvas" style="color:var(--text-muted,#888);font-size:11px;margin-left:6px;">针对画布：' + _escapeHtml(canvasTagName) + '</span>'
       : '';
+    const meta = entry.role === 'assistant'
+      ? '<div class="graph-harness-meta">' + _escapeHtml(_harnessPhaseLabel(entry.phase)) + canvasTagHtml + '</div>'
+      : (canvasTagHtml ? '<div class="graph-harness-meta">' + canvasTagHtml + '</div>' : '');
     const role = entry.role || 'system';
     const avatar = role === 'assistant'
       ? '<span class="graph-harness-avatar" aria-hidden="true">Φ</span>'

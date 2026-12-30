@@ -1136,17 +1136,19 @@ check('草稿试用守卫（创造模式优化）：不写库不自动生成、�
     sandbox.trialHarnessRecipe(0);
     if (created.length) throw new Error('非法草稿仍被放置');
     if (!statuses.some(s => s.includes('未通过校验'))) throw new Error('校验守卫提示缺失');
-    // 4. 绑定守卫：未绑定 / 绑了别的画布
+    // 4. 跨画布守卫（步骤 07 C-2）：废除旧 boundSid 门槛，未绑定可直接作用于当前画布；
+    //    仅当预览条目本身归属另一张画布（_binding.sessionId !== 当前画布）时才拦截。
     _harnessStateSet('harnessHistory', [entry]);
     sandbox._harnessBoundSid = () => '';
     statuses.length = 0; created.length = 0;
     sandbox.trialHarnessRecipe(0);
-    if (created.length) throw new Error('未绑定画布仍放置草稿');
-    if (!statuses.some(s => s.includes('先打开 Φ 绑定的画布'))) throw new Error('绑定守卫提示缺失');
-    sandbox._harnessBoundSid = () => 'sess_other';
+    if (created.length !== 1) throw new Error('步骤 07 取消绑定门槛后，未绑定会话应对当前画布放行草稿试用，实际 ' + created.length);
+    const otherCanvasEntry = { ...entry, _binding: { sessionId: 'sess_other', targetCanvasId: 'sess_other' } };
+    _harnessStateSet('harnessHistory', [otherCanvasEntry]);
     statuses.length = 0; created.length = 0;
     sandbox.trialHarnessRecipe(0);
-    if (created.length) throw new Error('绑定别的画布仍放置草稿');
+    if (created.length) throw new Error('属于其他画布的预览仍放置草稿');
+    if (!statuses.some(s => s.includes('属于其他画布'))) throw new Error('跨画布守卫提示缺失：' + JSON.stringify(statuses));
     // 5. 越界索引：静默无动作
     sandbox._harnessBoundSid = () => 'sess_draft';
     statuses.length = 0; created.length = 0;

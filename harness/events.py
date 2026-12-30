@@ -32,6 +32,7 @@ _EVENTS_DIR = Path(__file__).resolve().parent.parent / "logs" / "harness_events"
 # Φ 会话 id 形如 phi_<hex>；白名单同时覆盖画布 sid 等调用方可能传入的形态，
 # 拒绝路径穿越（../、斜杠、空字节等）。
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # T253（2026-10-19 阶段0 A1）：事件环境标记。battery/verify/pytest 的测试流量与
 # 真实使用同住 logs/harness_events，记分牌此前只能靠「模型名 m＋亚毫秒延迟」猜
@@ -68,8 +69,30 @@ def new_event_id() -> str:
     return "evt_%06d%s" % (int(time.time() * 1000) % 10**9, secrets.token_hex(3))
 
 
-def _session_path(session_id: str) -> Path:
-    return _EVENTS_DIR / (session_id + ".jsonl")
+def _safe_account(account: Optional[str]) -> str:
+    raw = str(account or "default").strip()
+    if not raw or not _ACCOUNT_ID_RE.match(raw):
+        return "default"
+    return raw
+
+
+def _account_dir(account: Optional[str] = None) -> Path:
+    return _EVENTS_DIR / _safe_account(account)
+
+
+def _session_path(session_id: str, account: Optional[str] = None) -> Path:
+    return _EVENTS_DIR / _safe_account(account) / (session_id + ".jsonl")
+
+
+def _resolve_read_path(session_id: str, account: Optional[str] = None) -> Path:
+    acc_path = _session_path(session_id, account)
+    if acc_path.exists():
+        return acc_path
+    if _safe_account(account) == "default":
+        legacy = _EVENTS_DIR / (session_id + ".jsonl")
+        if legacy.exists():
+            return legacy
+    return acc_path
 
 
 # ===== 读缓存（T209）：GET /graph/events 过去每次全文件重读重解析（同步 IO 跑在
@@ -138,18 +161,20 @@ def _load_session_lines(path: Path) -> list:
     return lines
 
 
-def append_event(session_id: str, event: dict) -> Optional[str]:
-    """按会话追加一行事件。返回事件 id；会话 id 非法或写盘失败返回 None。"""
+def append_event(session_id: str, event: dict, account: Optional[str] = None) -> Optional[str]:
+    """按账号与会话追加一行事件。返回事件 id；会话 id 非法或写盘失败返回 None。"""
     if not valid_session_id(session_id):
         return None
+    acc = _safe_account(account if account is not None else event.get("account"))
     evt = dict(event)
+    evt.setdefault("account", acc)
     evt.setdefault("ts", round(time.time(), 3))
     # T253：每条事件带环境标记（调用方显式给的优先，缺省用进程级值）
     evt.setdefault("env", _EVENT_ENV)
     try:
         with _EVENTS_LOCK:
-            _EVENTS_DIR.mkdir(parents=True, exist_ok=True)
-            path = _session_path(session_id)
+            path = _session_path(session_id, acc)
+            path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(evt, ensure_ascii=False) + "\n")
             _maybe_compact_session_file(path)   # T209：体量治理（节流＋best-effort）
@@ -164,6 +189,7 @@ def read_events(
     event_id: Optional[str] = None,
     limit: int = 100,
     include_snapshot: bool = False,
+    account: Optional[str] = None,
 ) -> list:
     """读会话事件（追加序 = seq，恒为行号，坏行跳过但不挤占后续 seq）。
 
@@ -175,7 +201,7 @@ def read_events(
     """
     if not valid_session_id(session_id):
         return []
-    path = _session_path(session_id)
+    path = _resolve_read_path(session_id, account)
     if not path.exists():
         _drop_cache(path)
         return []
@@ -290,33 +316,44 @@ def _maybe_compact_session_file(path: Path) -> None:
         pass
 
 
-def delete_events(session_id: str) -> bool:
-    """删除单个 Φ 会话的事件文件（T127：删除 Φ 对话后磁盘不留完整往返）。
-
-    会话 id 非法 / 文件不存在 / 删除失败都返回 False（best-effort，同写侧口径：
-    事件日志是审计副产物，绝不因它失败打断业务）。"""
+def delete_events(session_id: str, account: Optional[str] = None) -> bool:
+    """删除单个 Φ 会话的事件文件（T127＋L5-24：按账号隔离删除，不波及他账号）。"""
     if not valid_session_id(session_id):
         return False
-    try:
-        _session_path(session_id).unlink()
-        _drop_cache(_session_path(session_id))
-        return True
-    except Exception:
-        return False
+    acc = _safe_account(account)
+    removed = False
+    targets = [_session_path(session_id, acc)]
+    if acc == "default":
+        targets.append(_EVENTS_DIR / (session_id + ".jsonl"))
+    for target in targets:
+        try:
+            if target.exists():
+                target.unlink()
+                _drop_cache(target)
+                removed = True
+        except Exception:
+            continue
+    return removed
 
 
-def delete_all_events() -> int:
-    """清空全部事件文件（「清空所有 Φ 对话」时调用），返回删除数。best-effort：
-    单个文件删不掉不影响其余；目录不存在返回 0。"""
+def delete_all_events(account: Optional[str] = None) -> int:
+    """清空指定账号的全部事件文件（L5-24：``all=1`` 只清本账号，绝不误删他账号）。"""
+    acc = _safe_account(account)
     removed = 0
-    try:
-        for path in _EVENTS_DIR.glob("*.jsonl"):
-            try:
-                path.unlink()
-                removed += 1
-            except Exception:
+    targets = [_account_dir(acc)]
+    if acc == "default":
+        targets.append(_EVENTS_DIR)
+    for directory in targets:
+        try:
+            if not directory.exists():
                 continue
-    except Exception:
-        pass
-    _events_cache.clear()
+            for path in directory.glob("*.jsonl"):
+                try:
+                    path.unlink()
+                    _drop_cache(path)
+                    removed += 1
+                except Exception:
+                    continue
+        except Exception:
+            pass
     return removed

@@ -102,6 +102,15 @@ class ResolveApiKeyLastResortTest(unittest.TestCase):
         self.assertEqual(key, "")
         self.assertFalse(used)
 
+    def test_local_keyless_provider_never_gets_deepseek_env_key(self):
+        # 本地无密钥模型不应拿 DEEPSEEK 末位兜底钥（会被目标校验拒绝，导致 ollama 在配了 .env 的机器上失效）
+        with unittest.mock.patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-env"}):
+            for prov in ("ollama", "lmstudio", "llama"):
+                key, used = llm_common.resolve_api_key(
+                    prov, "", "http://127.0.0.1:11434/v1", wide_go=True, deepseek_last_resort=True)
+                self.assertEqual(key, "", prov)
+                self.assertFalse(used, prov)
+
 
 # ====== T97：档位映射（llm_common 层）======
 

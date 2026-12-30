@@ -225,9 +225,9 @@ check('567 余项：Φ 请求在途切画布——忙位归零＋排队消息自
     expect(s1.probeRuns === 1, tag + '排队那条应自动开跑（实际跑 ' + s1.probeRuns + ' 次）');
     expect(s1.queueLeft === 0, tag + '队列应已清空（剩 ' + s1.queueLeft + ' 条）');
     expect(!s1.statusRunning, tag + '状态行不应仍是 running 样式（实际：' + s1.statusText + '）');
-    expect(s1.statusText === '生成时已切走画布，本轮回答未显示', tag + '状态行应落终态说明（实际：' + s1.statusText + '）');
-    expect(s1.inputValue === INSTRUCTION, tag + '指令应还回输入框（实际：' + JSON.stringify(s1.inputValue) + '）');
-    expect(assistantSummaries(s1).length === 0, tag + '切走后的回答不得落进对话（跨画布落笔红线）');
+    expect(/建议已就绪|后台任务已完成|目标画布已删除/.test(s1.statusText), tag + '步骤 07 后台完成后状态行应给出就绪提示（实际：' + s1.statusText + '）');
+    expect(s1.inputValue === '', tag + '步骤 07 后台成功落盘后不应把旧指令回填输入框（实际：' + JSON.stringify(s1.inputValue) + '）');
+    expect(assistantSummaries(s1).length === 1, tag + '步骤 07 切走画布后回答应保留回原 Φ 会话（实际 ' + assistantSummaries(s1).length + ' 条）');
     expect(s1.history.filter(e => e.role === 'user').length === 1, tag + '用户消息应恰好 1 条');
   }
 

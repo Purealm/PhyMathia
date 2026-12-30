@@ -10,7 +10,8 @@
     // 新建/清空也走这里，不该每次都往聊天区插「已切换」横幅。
     harnessSessionEpoch++;
     harnessHistoryLoad++;
-    if (harnessAbortController) harnessAbortController.abort();
+    // 步骤 07A（#589 / L5-19）：切 Φ 会话不再 abort 后台上游任务，仅解除当前视图控制器引用；
+    // 只有用户显式点击「停止」才会调用 stopGraphHarness -> POST /runs/{id}/cancel。
     harnessAbortController = null;
     harnessResult = null;
     harnessSnapshot = null;
@@ -115,10 +116,35 @@
     if (currentPhiId && !phiSessions[currentPhiId]) currentPhiId = '';
   }
 
+  const PHI_TOMBSTONES_KEY = 'phymathia_phi_tombstones';
+  function _loadPhiTombstones() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PHI_TOMBSTONES_KEY) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (e) { return {}; }
+  }
+  function _savePhiTombstones(tombs) {
+    try { localStorage.setItem(PHI_TOMBSTONES_KEY, JSON.stringify(tombs || {})); } catch (e) {}
+  }
+
   async function _savePhiSessions() {
+    const tombstones = _loadPhiTombstones();
     try { localStorage.setItem(STORAGE_KEY_PHI_SESSIONS, JSON.stringify(phiSessions)); } catch (e) {}
     try { localStorage.setItem(STORAGE_KEY_PHI_CURRENT, currentPhiId); } catch (e) {}
-    // 名单镜像服务端 KV 全局键 phi_sessions：换浏览器/清缓存不丢名单（历史本就在服务端）
+    try {
+      const resp = await fetch('/api/phi/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessions: phiSessions, tombstones, merge: true }),
+      });
+      if (resp && resp.ok) {
+        const data = await resp.json();
+        if (data && data.tombstones && typeof data.tombstones === 'object') {
+          _savePhiTombstones(data.tombstones);
+        }
+        return;
+      }
+    } catch (e) {}
     try {
       await fetch('/api/kv/phi_sessions', {
         method: 'POST',
@@ -129,23 +155,61 @@
   }
 
   async function _mergePhiSessionsFromServer() {
+    const tombs = _loadPhiTombstones();
+    let remote = null;
     try {
-      const resp = await fetch('/api/kv/phi_sessions');
-      if (!resp.ok) return;
-      const data = await resp.json();
-      const remote = data && data.value;
-      if (!remote || typeof remote !== 'object' || Array.isArray(remote)) return;
-      let changed = false;
+      const resp = await fetch('/api/phi/sessions');
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.tombstones && typeof data.tombstones === 'object') {
+          Object.assign(tombs, data.tombstones);
+          _savePhiTombstones(tombs);
+        }
+        if (data && data.sessions && typeof data.sessions === 'object' && !Array.isArray(data.sessions)) {
+          remote = data.sessions;
+        }
+      }
+    } catch (e) {}
+    // P0-3：若服务端 sessions 为空对象且本地也为空，回退查一次旧 /api/kv/phi_sessions 兜底老数据
+    const remoteEmpty = !remote || Object.keys(remote).length === 0;
+    const localEmpty = Object.keys(phiSessions).length === 0;
+    if (!remote || (remoteEmpty && localEmpty)) {
+      try {
+        const resp = await fetch('/api/kv/phi_sessions');
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.value && typeof data.value === 'object' && !Array.isArray(data.value)
+              && Object.keys(data.value).length > 0) {
+            remote = data.value;
+          }
+        }
+      } catch (e) {}
+    }
+    // P0-3：按服务端墓碑主动剔除本地残留的已删会话（解决跨设备/跨标签页删除后仍显示旧会话）
+    let changed = false;
+    Object.keys(phiSessions).forEach(id => {
+      if (tombs[id]) {
+        delete phiSessions[id];
+        try { localStorage.removeItem(_phiLocalKey(id)); } catch (e) {}
+        if (currentPhiId === id) currentPhiId = '';
+        changed = true;
+      }
+    });
+    if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
       Object.values(remote).forEach(item => {
-        if (!item || !item.id) return;
+        if (!item || !item.id || tombs[item.id]) return;
         const local = phiSessions[item.id];
         if (!local || (item.updatedAt || 0) > (local.updatedAt || 0)) {
           phiSessions[item.id] = item;
           changed = true;
         }
       });
-      if (changed) await _savePhiSessions();
-    } catch (e) {}
+    }
+    if (changed) {
+      try { localStorage.setItem(STORAGE_KEY_PHI_SESSIONS, JSON.stringify(phiSessions)); } catch (e) {}
+      try { localStorage.setItem(STORAGE_KEY_PHI_CURRENT, currentPhiId); } catch (e) {}
+      await _savePhiSessions();
+    }
   }
 
   function createPhiSession(bindCurrent) {
@@ -171,6 +235,7 @@
     phiSessions[id].updatedAt = Date.now();
     _savePhiSessions();
     resetHarnessSession({ showNotice: true });
+    if (typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns();
   }
 
   function _refreshHarnessSessionMenuIfOpen() {
@@ -188,6 +253,7 @@
     if (recipeTargetEl) recipeTargetEl.value = '';
     _refreshHarnessSessionMenuIfOpen();
     _syncHarnessSessionBtn();
+    if (typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns();
   }
   window.notifyHarnessCanvasChanged = notifyHarnessCanvasChanged;
 
@@ -413,7 +479,11 @@
     // T127：事件日志（logs/harness_events/phi_*.jsonl）存着完整 prompt 与模型原话，
     // 删对话必须连磁盘一起清，否则「以为删了其实还在」
     try { fetch('/api/harness/graph/events?session_id=' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}); } catch (e) {}
+    const _tombs = _loadPhiTombstones();
+    _tombs[id] = Date.now() / 1000;
+    _savePhiTombstones(_tombs);
     delete phiSessions[id];
+    try { fetch('/api/phi/sessions/' + encodeURIComponent(id), { method: 'DELETE' }).catch(() => {}); } catch (e) {}
     if (currentPhiId === id) {
       const rest = _phiList();
       if (rest.length) {
@@ -489,14 +559,30 @@
   }
 
   // 清空主体（T92 从 clearAllHarnessSessions 拆出，供内联确认条复用）
-  function _doClearAllHarnessSessions() {
+  async function _doClearAllHarnessSessions() {
     const ids = Object.keys(phiSessions);
-    ids.forEach(id => { try { localStorage.removeItem(_phiLocalKey(id)); } catch (e) {} });
+    const nowSec = Date.now() / 1000;
+    const tombs = _loadPhiTombstones();
+    ids.forEach(id => {
+      tombs[id] = nowSec;
+      try { localStorage.removeItem(_phiLocalKey(id)); } catch (e) {}
+    });
+    _savePhiTombstones(tombs);
+    // 步骤 07B（L5-23）：必须先走 DELETE /api/phi/sessions 落墓碑＋清历史＋清本账号事件日志，
+    // 再新建默认会话，彻底防止刷新后旧会话复活。
+    try {
+      const resp = await fetch('/api/phi/sessions', { method: 'DELETE' });
+      if (resp && resp.ok) {
+        const data = await resp.json();
+        if (data && data.tombstones && typeof data.tombstones === 'object') {
+          Object.assign(tombs, data.tombstones);
+          _savePhiTombstones(tombs);
+        }
+      }
+    } catch (e) {}
     ids.forEach(id => {
       try { fetch('/api/kv/' + encodeURIComponent(_historyKey(id)), { method: 'DELETE' }).catch(() => {}); } catch (e) {}
     });
-    // T127：事件日志含完整 prompt 与模型原话，清空必须连磁盘一起清；
-    // all=1 顺带扫掉 phiSessions 已丢失的孤儿事件文件（换浏览器/清缓存后的残留）
     try { fetch('/api/harness/graph/events?all=1', { method: 'DELETE' }).catch(() => {}); } catch (e) {}
     phiSessions = {};
     currentPhiId = '';
@@ -584,15 +670,33 @@
       };
       const migrated = _migrateHarnessHistory(entries, sid);
       try { localStorage.setItem(_phiLocalKey(phiId), JSON.stringify(migrated.entries)); } catch (e) {}
+      let writeOk = false;
       try {
-        await fetch('/api/kv/' + encodeURIComponent(_historyKey(phiId)), {
+        const migResp = await fetch('/api/phi/sessions/migrate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: migrated.entries }),
+          body: JSON.stringify({ legacy_sid: sid, target_phi_id: phiId, entries: migrated.entries }),
         });
-      } catch (e) {}
-      try { localStorage.removeItem('phymathia_harness_history_' + sid); } catch (e) {}
-      try { await fetch('/api/kv/' + encodeURIComponent(_historyKey(sid)), { method: 'DELETE' }); } catch (e) {}
+        if (migResp && migResp.ok) {
+          const migData = await migResp.json();
+          writeOk = !!(migData && migData.ok);
+        }
+      } catch (e) { writeOk = false; }
+      if (!writeOk) {
+        try {
+          const writeResp = await fetch('/api/kv/' + encodeURIComponent(_historyKey(phiId)), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ value: migrated.entries }),
+          });
+          writeOk = !!(writeResp && writeResp.ok);
+        } catch (e) { writeOk = false; }
+      }
+      // L5-23：先验写入并回读成功再删源，绝不因迁移失败丢历史
+      if (writeOk) {
+        try { localStorage.removeItem('phymathia_harness_history_' + sid); } catch (e) {}
+        try { await fetch('/api/kv/' + encodeURIComponent(_historyKey(sid)), { method: 'DELETE' }); } catch (e) {}
+      }
     }
     await _savePhiSessions();
     try { localStorage.setItem(PHI_MIGRATION_FLAG, '1'); } catch (e) {}
@@ -617,4 +721,18 @@
     }
     _syncHarnessSessionBtn();
   }
-  _initPhiSessions();
+  // P1-4（修复 defer 打包顺序）：画布由 graph-workflow.js 初始化并置 window.__canvasBooted=true；
+  // 若加载到此处时画布已完成初始化（defer 打包场景），立即衔接启动 Φ 会话；否则由 _bootCanvasAndPhi() 在 DOMContentLoaded 后统一触发。
+  let _phiBooted = false;
+  window.bootPhiSessions = async function () {
+    if (_phiBooted) return;
+    _phiBooted = true;
+    await _initPhiSessions();
+    window.__phiBooted = true;
+    if (typeof window.pollPendingHarnessRuns === 'function') {
+      window.pollPendingHarnessRuns();
+    }
+  };
+  if (window.__canvasBooted) {
+    window.bootPhiSessions();
+  }

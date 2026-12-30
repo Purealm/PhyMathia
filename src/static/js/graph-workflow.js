@@ -144,8 +144,16 @@ window.toggleGraphView = () => {
 
 window.closeGraphView = () => {};
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initGraphCanvas);
-} else {
+function _bootCanvasAndPhi() {
   initGraphCanvas();
+  window.__canvasBooted = true;
+  if (typeof window.bootPhiSessions === 'function') {
+    window.bootPhiSessions();
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', _bootCanvasAndPhi);
+} else {
+  _bootCanvasAndPhi();
 }

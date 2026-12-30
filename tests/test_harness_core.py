@@ -511,7 +511,7 @@ class HarnessSemanticSearchTest(unittest.TestCase):
         self.assertIn("语义近似", miss["note"])
         # 字面 miss＋无召回：与从前逐字一致的空结果
         empty = execute_readonly_tool("search_nodes", {"keyword": "电磁感应"}, snap)
-        self.assertEqual(empty, {"matches": [], "count": 0, "total": 0, "truncated": False})
+        self.assertEqual(empty, {"matches": [], "count": 0, "total": 0, "truncated": False, "retrieval_mode": "literal"})
 
     def test_search_knowledge_semantic_fill(self):
         from harness.tools import execute_readonly_tool

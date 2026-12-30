@@ -308,10 +308,11 @@ app = FastAPI(
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from harness.api import router as harness_router
+from harness.api import router as harness_router, phi_router as phi_sessions_router
 from harness.prompts import PHI_CONTEXT
 
 app.include_router(harness_router, prefix="/api/harness")
+app.include_router(phi_sessions_router)
 app.include_router(context_preview_router)  # 开发调试用，正式版可删
 
 # Φ 默认上下文：2026-10-11 随 src/system prompt.md 退役改为代码内常量

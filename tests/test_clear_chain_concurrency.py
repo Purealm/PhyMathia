@@ -367,3 +367,22 @@ def test_clear_all_sessions_preserves_phi_and_uses_meta_whitelist(acc_env):
     for name in ("socratic.json", "mem.json", "quiz.json", "continent.json"):
         assert not (paths.kv_meta_dir / name).exists(), f"{name} 应随清空移除"
     assert (paths.kv_meta_dir / "phi_custom_meta.json").exists()
+
+
+def test_clear_all_sessions_preserves_phi_session_store(acc_env):
+    """步骤 07B（L5-23）：清空所有画布时绝不得删除 PhiSessionStore 中本账号的 Φ 会话与滚动纪要。"""
+    from harness.session_store import PhiSessionStore
+
+    paths = _seed_session("sess_clear_store")
+    store = PhiSessionStore(paths.account, base_dir=acc_env)
+    store.save_sessions({"phi_keep1": {"id": "phi_keep1", "title": "保留对话", "updatedAt": 1234}})
+    store.save_history("phi_keep1", [{"role": "user", "content": "不要删我"}])
+    store.compare_and_swap_rolling_summary("phi_keep1", 0, "滚动纪要", 1)
+
+    res = asyncio.run(session_routes.api_clear_all_sessions(None))
+    assert res == {"ok": True}
+
+    after_sessions = store.get_sessions()["sessions"]
+    assert "phi_keep1" in after_sessions
+    assert len(store.get_history("phi_keep1")) == 1
+    assert store.get_rolling_summary("phi_keep1")["summary"] == "滚动纪要"

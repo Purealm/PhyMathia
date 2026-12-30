@@ -548,6 +548,22 @@
               showToast('AI 知识增强提取失败，本轮仅保留本地提取结果');
             }
           }
+          const extractMeta = (aiResult && typeof aiResult.extract_meta === 'object') ? aiResult.extract_meta : null;
+          if (extractMeta) {
+            if (typeof window !== 'undefined') window.__lastKnowledgeExtractMeta = extractMeta;
+            if (extractMeta.fallback_reason) {
+              console.info('[knowledge_extract]', extractMeta.model_role || '', extractMeta.model_used || '', extractMeta.fallback_reason);
+              if (!_extractFailToastShown && typeof showToast === 'function') {
+                if (extractMeta.model_role === 'local') {
+                  _extractFailToastShown = true;
+                  showToast('AI 知识增强未成功，已自动回退本地提取');
+                } else if (extractMeta.model_role === 'agent') {
+                  _extractFailToastShown = true;
+                  showToast('描述模型不可用，已用主模型 ' + (extractMeta.model_used || '') + ' 完成知识增强');
+                }
+              }
+            }
+          }
           const aiItems = aiResult.items || [];
           // 后端 AI 提取条目缺 summarySource 时按模型增强来源补标
           // （后端本地兜底条目已自带 'local'，不会被误标）

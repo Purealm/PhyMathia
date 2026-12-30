@@ -399,7 +399,7 @@ def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, mo
     assert items2[1]["phi_session_id"] == "../evil"
     assert items2[1]["model"] == "bare-model"
     assert events_mod.read_events("../evil") == []
-    assert [p.name for p in events_dir.glob("*.jsonl")] == ["phi_feedback_1.jsonl"]
+    assert [p.name for p in (events_dir / "default").glob("*.jsonl")] == ["phi_feedback_1.jsonl"]
 
 
 # ---- 8b. feedback 溢出归档（T109）：超上限不再静默丢弃 ----
@@ -565,8 +565,8 @@ def test_review_stream_progress_queue_bounded(client, events_dir, monkeypatch):
 
 
 def test_bad_jsonl_line_skipped_and_seq_stays_line_number(events_dir):
-    path = events_dir / "phi_badline.jsonl"
-    events_dir.mkdir(parents=True, exist_ok=True)
+    path = events_dir / "default" / "phi_badline.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join([
         json.dumps({"id": "e1", "type": "applied"}),
         "{not json",
@@ -803,7 +803,7 @@ def test_apply_report_recipes_before_stored_and_stripped(client, events_dir):
 
     # 事件文件里确实存了该字段（读原始 JSONL，不经 read_events 的剥字段逻辑）
     raw = [json.loads(line) for line
-           in (events_dir / f"{SID}.jsonl").read_text(encoding="utf-8").splitlines()
+           in (events_dir / "default" / f"{SID}.jsonl").read_text(encoding="utf-8").split("\n")
            if line.strip()]
     assert len(raw) == 1
     assert raw[0]["recipes_before"] == recipes
@@ -858,7 +858,7 @@ def test_apply_report_recipes_before_over_cap_dropped(client, events_dir):
 
 def test_delete_events_removes_file(events_dir):
     events_mod.append_event(SID, {"type": "review", "id": "evt_1"})
-    assert (events_dir / f"{SID}.jsonl").exists()
+    assert (events_dir / "default" / f"{SID}.jsonl").exists()
 
     assert events_mod.delete_events(SID) is True
     assert not (events_dir / f"{SID}.jsonl").exists()

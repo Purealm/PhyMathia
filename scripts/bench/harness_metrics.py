@@ -42,14 +42,19 @@ from harness.selfcheck import check_snapshot_consistency  # noqa: E402
 DEFAULT_EVENTS_DIR = ROOT / "logs" / "harness_events"
 
 
-def load_events(events_dir) -> list:
+def load_events(events_dir, account: str = "") -> list:
     events = []
     directory = Path(events_dir)
     if not directory.exists():
         return events
-    for path in sorted(directory.glob("*.jsonl")):
+    acc = str(account or "").strip()
+    if acc:
+        paths = sorted((directory / acc).glob("*.jsonl")) if (directory / acc).exists() else []
+    else:
+        paths = sorted(list(directory.glob("*.jsonl")) + list(directory.glob("*/*.jsonl")))
+    for path in paths:
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = path.read_text(encoding="utf-8").split("\n")
         except Exception:
             continue
         for line in lines:
@@ -62,6 +67,8 @@ def load_events(events_dir) -> list:
                 continue
             if isinstance(evt, dict):
                 evt["_session"] = path.stem
+                if path.parent != directory:
+                    evt.setdefault("_account", path.parent.name)
                 events.append(evt)
     return events
 
@@ -355,11 +362,13 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Φ 质量记分牌（离线指标，零模型调用）")
     parser.add_argument("--events-dir", default=str(DEFAULT_EVENTS_DIR),
                         help="事件日志目录（默认 logs/harness_events）")
+    parser.add_argument("--account", default="",
+                        help="仅统计指定账号子目录（L5-24：logs/harness_events/<account>）")
     parser.add_argument("--json", default="", help="另存结构化结果到该路径")
     parser.add_argument("--include-test", action="store_true",
                         help="把测试流量含回统计（T253：默认排除 env=test 与遗留 mock 行）")
     args = parser.parse_args(argv)
-    events = load_events(args.events_dir)
+    events = load_events(args.events_dir, account=args.account)
     real_events, test_events = split_test_traffic(events)
     excluded = 0 if args.include_test else len(test_events)
     report = compute_all(real_events if not args.include_test else events)

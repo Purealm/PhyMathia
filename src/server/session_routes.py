@@ -565,6 +565,11 @@ async def api_delete_session(session_id: str, request: Request = None):
     # 原来逐句压在事件循环线程上，删大会话期间全服务请求停摆；整体收拢进
     # _delete_session_sync 离线程，顺序契约在其 docstring 里钉死。
     await asyncio.to_thread(_delete_session_sync, paths, account, session_id, msgs_path)
+    try:
+        from harness.api import mark_canvas_deleted as _mark_harness_canvas_deleted  # noqa: PLC0415
+        _mark_harness_canvas_deleted(account, session_id)
+    except Exception:
+        pass
     return {"ok": True}
 
 
@@ -653,7 +658,7 @@ async def api_clear_all_sessions(request: Request = None):
                 {
                     k: v
                     for k, v in existing_kv.items()
-                    if k == "phi_sessions" or str(k).startswith("harness_history:phi_")
+                    if k in ("phi_sessions", "phi_tombstones") or str(k).startswith(("harness_history:phi_", "phi_summary:"))
                 }
                 if isinstance(existing_kv, dict)
                 else {}
@@ -671,6 +676,11 @@ async def api_clear_all_sessions(request: Request = None):
                         _unlink_quiet(target)
 
     await asyncio.to_thread(_clear_all_io)  # T201：批量写/删文件不压事件循环
+    try:
+        from harness.api import mark_canvas_deleted as _mark_harness_canvas_deleted  # noqa: PLC0415
+        _mark_harness_canvas_deleted(account, None)
+    except Exception:
+        pass
     return {"ok": True}
 
 

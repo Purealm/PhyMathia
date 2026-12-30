@@ -1,3 +1,192 @@
+  // ===== 步骤 07A：后台 run_id 持久化登记、断连回取与跨画布写回 =====
+  const ACTIVE_HARNESS_RUNS_KEY = 'phymathia_active_harness_runs';
+
+  function _readTrackedHarnessRuns() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ACTIVE_HARNESS_RUNS_KEY) || '{}');
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch (e) { return {}; }
+  }
+
+  function _writeTrackedHarnessRuns(map) {
+    try { localStorage.setItem(ACTIVE_HARNESS_RUNS_KEY, JSON.stringify(map || {})); } catch (e) {}
+    window.__activeHarnessRuns = map || {};
+  }
+
+  function _trackHarnessRun(meta) {
+    if (!meta || !meta.runId) return;
+    const map = _readTrackedHarnessRuns();
+    map[meta.runId] = meta;
+    _writeTrackedHarnessRuns(map);
+    window.__currentHarnessRunId = meta.runId;
+  }
+
+  function _dropTrackedHarnessRun(runId) {
+    if (!runId) return;
+    const map = _readTrackedHarnessRuns();
+    if (map[runId]) {
+      delete map[runId];
+      _writeTrackedHarnessRuns(map);
+    }
+    if (window.__currentHarnessRunId === runId) window.__currentHarnessRunId = '';
+  }
+  window._dropTrackedHarnessRun = _dropTrackedHarnessRun;
+
+  function _persistBackgroundHarnessResult(meta, data) {
+    if (!meta || !meta.phiSessionId || !data || typeof data !== 'object') return;
+    const phiId = meta.phiSessionId;
+    const targetDeleted = !!(data.canvas_deleted || (meta.targetCanvasId && typeof _phiCanvasAlive === 'function' && !_phiCanvasAlive(meta.targetCanvasId)));
+    const isFailed = data.status === 'error';
+    const isCancelled = data.status === 'cancelled';
+    const statusTone = isFailed ? 'error' : (isCancelled ? 'idle' : 'ok');
+    const summaryBase = String(data.summary || (data.errors && data.errors[0] && data.errors[0].reason) || (isFailed ? '后台任务执行失败' : (isCancelled ? '后台任务已取消' : '后台任务已完成')));
+    const summaryText = targetDeleted
+      ? summaryBase + '\n\n*（目标画布已删除，未落笔）*'
+      : summaryBase;
+    const entry = {
+      id: _historyId(),
+      role: 'assistant',
+      content: summaryText,
+      phase: data.phase || meta.phase || 'normal',
+      operations: targetDeleted ? [] : (Array.isArray(data.operations) ? data.operations : []),
+      eventId: data.event_id || '',
+      runId: meta.runId || '',
+      targetCanvasId: meta.targetCanvasId || '',
+      targetCanvasTitle: meta.targetCanvasTitle || '',
+      canvasDeleted: targetDeleted,
+      _binding: meta.binding || null,
+      timestamp: Date.now(),
+    };
+    // 若用户此刻正停留在发起该任务的 Φ 会话里，直接追加并渲染（默认绝不自动应用改图）
+    if (typeof _phiId === 'function' && _phiId() === phiId) {
+      _appendHarnessHistory(entry);
+      if (!targetDeleted && meta.targetCanvasId && meta.targetCanvasId === _sessionId() && entry.operations.length) {
+        harnessResult = data;
+        if (typeof renderHarnessResult === 'function') renderHarnessResult(data);
+      }
+      _setHarnessStatus(
+        isFailed
+          ? ('后台任务失败：' + summaryBase.slice(0, 80))
+          : (isCancelled
+            ? '后台任务已取消'
+            : (targetDeleted
+              ? '目标画布已删除，未落笔（结果已保留在 Φ 气泡）'
+              : (meta.targetCanvasTitle ? '针对画布《' + meta.targetCanvasTitle + '》的建议已就绪，可查看或一键应用' : '后台任务已完成'))),
+        statusTone
+      );
+      return;
+    }
+    // 用户在别的 Φ 会话：直接持久化到原 phiId 的本地与服务端历史，切回去就能看到
+    try {
+      const localKey = 'phymathia_harness_history_' + phiId;
+      const list = JSON.parse(localStorage.getItem(localKey) || '[]');
+      const arr = Array.isArray(list) ? list : [];
+      if (!arr.some(item => item && item.runId && item.runId === entry.runId)) {
+        arr.push(entry);
+        localStorage.setItem(localKey, JSON.stringify(arr));
+      }
+      fetch('/api/kv/' + encodeURIComponent('harness_history:' + phiId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: arr }),
+      }).catch(() => {});
+    } catch (e) {}
+    _setHarnessStatus(
+      isFailed
+        ? ('后台任务失败（结果已保留在原 Φ 会话）：' + summaryBase.slice(0, 60))
+        : (isCancelled
+          ? '后台任务已取消（已记录在原 Φ 会话）'
+          : (targetDeleted
+            ? '目标画布已删除，未落笔（结果已保留在原 Φ 会话）'
+            : (meta.targetCanvasTitle ? '针对画布《' + meta.targetCanvasTitle + '》的建议已就绪，切回即可查看或应用' : '后台任务已完成'))),
+      statusTone
+    );
+  }
+
+  let _harnessPollTimer = null;
+  function _scheduleHarnessPoll() {
+    if (_harnessPollTimer) return;
+    _harnessPollTimer = setTimeout(() => {
+      _harnessPollTimer = null;
+      pollPendingHarnessRuns();
+    }, 2500);
+  }
+  function _stopHarnessPoll() {
+    if (_harnessPollTimer) {
+      clearTimeout(_harnessPollTimer);
+      _harnessPollTimer = null;
+    }
+  }
+
+  async function pollPendingHarnessRuns() {
+    const map = _readTrackedHarnessRuns();
+    const runIds = Object.keys(map);
+    if (!runIds.length) {
+      _stopHarnessPoll();
+      return;
+    }
+    let hasStillRunning = false;
+    for (const runId of runIds) {
+      const meta = map[runId];
+      if (!meta) continue;
+      try {
+        const resp = await fetch('/api/harness/runs/' + encodeURIComponent(runId));
+        if (resp.status === 404) {
+          _dropTrackedHarnessRun(runId);
+          continue;
+        }
+        if (!resp.ok) {
+          hasStillRunning = true;
+          continue;
+        }
+        const payload = await resp.json();
+        const run = payload && payload.run;
+        if (!run) {
+          const startedAt = Number(meta.startedAt || meta.createdAt || 0);
+          if (!startedAt || (Date.now() - startedAt) < 30 * 60 * 1000) hasStillRunning = true;
+          else _dropTrackedHarnessRun(runId);
+          continue;
+        }
+        if (run.status === 'running') {
+          hasStillRunning = true;
+          continue;
+        }
+        _dropTrackedHarnessRun(runId);
+        if (run.status === 'completed' && run.result) {
+          if (run.canvas_deleted) run.result.canvas_deleted = true;
+          _persistBackgroundHarnessResult(meta, run.result);
+        } else if (run.status === 'error') {
+          const errRes = (run.result && typeof run.result === 'object') ? run.result : {
+            status: 'error',
+            summary: '后台审阅执行失败，请稍后重试',
+          };
+          _persistBackgroundHarnessResult(meta, errRes);
+        } else if (run.status === 'cancelled') {
+          _persistBackgroundHarnessResult(meta, {
+            status: 'cancelled',
+            summary: '后台审阅已取消',
+          });
+        }
+      } catch (e) {
+        hasStillRunning = true;
+      }
+    }
+    if (hasStillRunning) {
+      _scheduleHarnessPoll();
+    } else {
+      _stopHarnessPoll();
+    }
+  }
+  window.pollPendingHarnessRuns = pollPendingHarnessRuns;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', () => { pollPendingHarnessRuns(); });
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollPendingHarnessRuns();
+    });
+  }
+
 // ===== PhyMathia 图编辑 harness：评审运行与澄清 =====
 
 // 本轮运行序号（2026-11-20）：只用于收尾时判断「忙态还归不归我清」。停止后立刻
@@ -774,11 +963,17 @@ var _harnessRunSeq = 0;
     // 明确不指定目标，与「没传这个字段」区分开。
     const requestMode = _harnessResolveRequestMode(opts);
     const requestRecipeTargetId = _harnessResolveRecipeTargetId(opts);
-    const requestBinding = _harnessBinding(requestMode);
+    const targetCanvasId = _sessionId() || '';
+    const targetCanvasTitle = (typeof _phiCanvasTitle === 'function' && targetCanvasId)
+      ? (_phiCanvasTitle(targetCanvasId) || '')
+      : '';
+    const requestBinding = _harnessBinding(requestMode, targetCanvasId);
     // 并发守卫（解耦后 2026-09-30）：phiId/epoch 只在 Φ 会话切换/清空时变，切画布
     // 不再打断纯问答；改图类请求仍要求「生成时绑定的画布」始终是当前打开的画布
     // （预览与应用都落在实时视图与撤销栈上，跨画布落笔是事故）。
     let requestIsPureChat = false;
+    let backgroundHandled = false;
+    let activeRunMeta = null;
     const stillCurrent = () => requestBinding.phiId === _phiId()
       && requestBinding.epoch === harnessSessionEpoch
       && (!requestBinding.sessionId || requestIsPureChat || requestBinding.sessionId === _sessionId());
@@ -848,11 +1043,8 @@ var _harnessRunSeq = 0;
       restoreInstruction();
       return;
     }
-    // 解耦后（2026-09-30）：改图只在「Φ 会话绑定的画布 = 当前打开画布」时可用。
-    // 未绑定/绑了别的画布时，快照、焦点解析、评价节点全部跳过，只放行纯问答，
-    // 改图类指令拦下并给出去向——绝不能把 A 画布的结果画到 B 画布上。
-    const boundSid = _harnessBoundSid();
-    const canvasReady = !!(boundSid && boundSid === _sessionId());
+    // 步骤 07A（C-2 / L5-18）：废除 boundSid 强制绑定门槛，默认作用于当前打开画布。
+    const canvasReady = !!targetCanvasId;
     // 步骤 2（2026-12-11 计划）：发送时的画布选中集只算一次。零操作且本次没解析
     // 出焦点时，它决定「带选中节点重试」按钮是否出现——不自动重试，点一次发一次。
     const canvasSelectedIds = canvasReady && typeof window.getSelectedGraphNodeIds === 'function'
@@ -869,19 +1061,7 @@ var _harnessRunSeq = 0;
       : requestedPhase;
     harnessLastInstruction = instruction;
     harnessLastPhase = harnessPhase;
-    // 改图门槛（解耦后）：会话未绑定画布、或绑定的不是当前打开的画布时，
-    // 除答疑/纯提问外一律拦下。此时不改历史——消息没发出去，不该留孤气泡。
-    if (!canvasReady && harnessPhase !== 'chat' && !_isHarnessPureQuestion(instruction)) {
-      const boundInfo = _currentPhiSession();
-      const mismatchTitle = boundInfo && boundInfo.boundSid
-        ? ((typeof window.getSessionById === 'function' && window.getSessionById(boundInfo.boundSid) || {}).title || '已删除画布')
-        : '';
-      _setHarnessStatus(boundSid
-        ? '该 Φ 会话绑定的是画布《' + mismatchTitle + '》：请切换到该画布再改图（会话菜单可换绑/解绑）'
-        : '该 Φ 会话未绑定画布，只能问答。可在会话菜单把它绑定到当前画布', 'error');
-      restoreInstruction();
-      return;
-    }
+    // 步骤 07A：不再因未绑定/绑定他画布退回输入框；无打开画布时仅按纯问答放行。
     // 澄清重跑：首轮已记过这条 user 消息（随后被澄清面板打断、没有 assistant 回复跟随），
     // 再记一条会出现连续两条一模一样的用户气泡
     const lastEntry = harnessHistory.length ? harnessHistory[harnessHistory.length - 1] : null;
@@ -892,6 +1072,8 @@ var _harnessRunSeq = 0;
         role: 'user',
         content: instruction,
         phase: harnessPhase,
+        targetCanvasId: targetCanvasId,
+        targetCanvasTitle: targetCanvasTitle,
         timestamp: Date.now(),
       });
     }
@@ -1173,6 +1355,15 @@ var _harnessRunSeq = 0;
           // logs/harness_events/<phiId>.jsonl，并在响应里回一个 event_id；前端把
           // 它存进历史条目，反馈与应用批次据此归因（缺 id 时后端静默跳过不落盘）。
           session_id: (typeof _phiId === 'function' ? _phiId() : '') || '',
+          phi_session_id: requestBinding.phiId || '',
+          target_canvas_id: targetCanvasId,
+          canvas_rev: (function () { try { const st = typeof _harnessGraphState === 'function' ? _harnessGraphState(targetCanvasId) : null; return (st && st.updatedAt) ? String(st.updatedAt) : (requestBinding.graphVersion || ''); } catch (e) { return requestBinding.graphVersion || ''; } })(),
+          account_id: requestBinding.accountId || 'default',
+          mode: 'auto',
+          user_mode: requestMode || 'auto',
+          ...((typeof getActiveModelForRole === 'function' && getActiveModelForRole('descriptor'))
+            ? { descriptor_model: _harnessModelForRequest(getActiveModelForRole('descriptor')) }
+            : {}),
           // 讲解方式两轴（T613）：与主聊天同源，切风格/门槛立即作用于 Φ 评审口径
           level: getCurrentLevelValue(),
           style: getCurrentStyleValue(),
@@ -1189,8 +1380,37 @@ var _harnessRunSeq = 0;
         }),
           signal: harnessAbortController.signal,
       });
+      const serverRunId = (resp.headers && typeof resp.headers.get === 'function')
+        ? (resp.headers.get('X-Harness-Run-Id') || '')
+        : '';
+      const runMeta = serverRunId ? {
+        runId: serverRunId,
+        accountId: requestBinding.accountId || 'default',
+        targetCanvasId: targetCanvasId,
+        targetCanvasTitle: targetCanvasTitle,
+        phiSessionId: requestBinding.phiId || '',
+        phase: harnessPhase,
+        binding: requestBinding,
+        startedAt: Date.now(),
+      } : null;
+      activeRunMeta = runMeta;
+      if (runMeta) _trackHarnessRun(runMeta);
       const data = await _readHarnessStreamResponse(resp, onStreamEvent);
-      if (!stillCurrent()) return;
+      if (serverRunId) _dropTrackedHarnessRun(serverRunId);
+      if (!stillCurrent()) {
+        // 步骤 07A（#589 / L5-19 / D5-8①）：切走画布或切走 Φ 会话绝不丢弃结果，
+        // 写回发起 Φ 会话历史并提示就绪，默认不趁用户不在自动应用改图。
+        backgroundHandled = true;
+        _persistBackgroundHarnessResult(runMeta || {
+          runId: serverRunId || _historyId(),
+          targetCanvasId,
+          targetCanvasTitle,
+          phiSessionId: requestBinding.phiId || '',
+          phase: harnessPhase,
+          binding: requestBinding,
+        }, data);
+        return;
+      }
       resultData = data;
       data._binding = requestBinding;
       if (!resp.ok) {
@@ -1294,7 +1514,25 @@ var _harnessRunSeq = 0;
         }
       }
     } catch (err) {
-      if (!stillCurrent()) return;
+      if (!stillCurrent()) {
+        // P0-2：非当前画布发生异常也不静默丢弃；若服务端仍有后台 run，启动轮询，否则写回失败留痕
+        if (activeRunMeta && activeRunMeta.runId) {
+          backgroundHandled = true;
+          _scheduleHarnessPoll();
+        } else if (!(err && err.name === 'AbortError')) {
+          backgroundHandled = true;
+          const humanBg = _harnessErrorToHuman(err && err.message ? err : String(err));
+          _persistBackgroundHarnessResult({
+            runId: _historyId(),
+            targetCanvasId,
+            targetCanvasTitle,
+            phiSessionId: requestBinding.phiId || '',
+            phase: harnessPhase,
+            binding: requestBinding,
+          }, { status: 'error', summary: '后台审阅失败：' + humanBg });
+        }
+        return;
+      }
       if (err && err.name === 'AbortError') {
         // T99：用户主动停止——半截回答不白生成。有可读正文（非 JSON 方案占位）就
         // 存成一条带「已中断」标记的助手条目（渲染时带「▶ 从中断处继续」出口），
@@ -1369,7 +1607,14 @@ var _harnessRunSeq = 0;
       // 2026-11-24（backlog 567 余项）：本轮结束时人已切到别的画布——回答不落笔，但
       // 队列要放行、状态行要落终态、指令要还回去（见 settleAbandonedRun）。旧实现这里
       // 是裸 return：忙位归零了，等它的排队消息却没人叫，状态行停在「审阅中…」。
-      if (!stillCurrent()) { settleAbandonedRun('生成时已切走画布，本轮回答未显示'); return; }
+      if (!stillCurrent()) {
+        if (backgroundHandled) {
+          if (typeof _flushSendQueue === 'function') { try { _flushSendQueue(); } catch (e) {} }
+          return;
+        }
+        settleAbandonedRun('生成时已切走画布，本轮回答未显示');
+        return;
+      }
       if (!ownsRun) return;
       // T90：本轮结束放行排队消息（排队时收下的 Φ 指令）。放在 busy 归位与状态清理
       // 之后——不 await，与主聊天外层 finally 的用法一致；排队那条在本调用栈返回后的

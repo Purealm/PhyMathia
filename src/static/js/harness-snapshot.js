@@ -209,15 +209,47 @@
       ? new Set(_neighborhoodNodeIds(nodes, _graphEdges(), Array.from(focusSet), degrade ? 1 : 2))
       : null;
 
+    let contentTruncatedCount = 0;
     const snapshot = {
       version: 1,
       nodes: scopeNodes.map(node => {
         const isFocus = focusSet.has(node.id) || node.kind === 'ai_eval';
         if (neighborSet && !isFocus && !neighborSet.has(node.id)) {
-          return { id: node.id, kind: node.kind, module_key: node.moduleKey || '', label: _nodeLabel(node).slice(0, 80), directory: true };
+          return {
+            id: node.id,
+            kind: node.kind,
+            module_key: node.moduleKey || '',
+            label: _nodeLabel(node).slice(0, 80),
+            directory: true,
+            ...(typeof node.messageIndex === 'number' ? { message_index: node.messageIndex } : {}),
+            ...(node.timestamp ? { timestamp: node.timestamp } : {}),
+          };
         }
         // T319：配方节点的具名输入口名随快照下发（按序对应 in-0..k），Φ 据此指名接线——
         // 否则按口分组喂料（T263）只对手动拖线生效；非配方/无声明节点不带该字段。
+        const rawContent = _harnessNodeContent(node);
+        const clippedContent = (isFocus ? rawContent : rawContent.slice(0, 80)).slice(0, 600);
+        let fullContentLen = rawContent.length;
+        if (node.kind === 'answer') {
+          const ov = ((state && state.harnessNodeOverrides) || {})[node.id];
+          const msgs = (node.messageIndex >= 0 && typeof window.getSessionMessages === 'function')
+            ? (window.getSessionMessages(_sessionId()) || []) : [];
+          const msg = msgs[node.messageIndex] || null;
+          // 带 <summary> 的回答卡整段直出摘要（不截断、无展开开关），不能拿整段原文长度误标 truncated
+          const summaryDisplay = !(ov && ov.content != null) && !!(msg && /<summary>[\s\S]*?<\/summary>/i.test(String(msg.content || '')));
+          if (!summaryDisplay) {
+            if (ov && ov.content != null) {
+              fullContentLen = Math.max(fullContentLen, String(ov.content).length);
+            } else if (msg && msg.content) {
+              const expandRaw = typeof _graphAnswerExpandRaw === 'function'
+                ? _graphAnswerExpandRaw(node, msg)
+                : String(msg.content || '');
+              fullContentLen = Math.max(fullContentLen, String(expandRaw || '').length);
+            }
+          }
+        }
+        const isContentTruncated = (clippedContent.length < fullContentLen) || (node.kind === 'answer' && rawContent.endsWith('...'));
+        if (isContentTruncated) contentTruncatedCount += 1;
         const entry = {
           id: node.id,
           kind: node.kind,
@@ -225,7 +257,10 @@
           manual: !!node.manual,
           read_only: node.kind === 'user' && node.isRoot,
           label: _nodeLabel(node).slice(0, 80),
-          content: (isFocus ? _harnessNodeContent(node) : _harnessNodeContent(node).slice(0, 80)).slice(0, 600),
+          content: clippedContent,
+          truncated: isContentTruncated,
+          ...(typeof node.messageIndex === 'number' ? { message_index: node.messageIndex } : {}),
+          ...(node.timestamp ? { timestamp: node.timestamp } : {}),
           formula: isFocus ? String(node.formula || '').slice(0, 200) : '',
           // 素材篮（2026-10-22）：新条目给 {name, kind, chars, text≤600}——Φ 要能
           // 看出「这条叫什么、多长、是不是图片」；旧条目（知识点形状）继续给
@@ -323,7 +358,8 @@
       total_nodes: nodes.length,
       directory_nodes: snapshot.nodes.filter(n => n.directory).length,
       sent_nodes: snapshot.nodes.length,
-      truncated: snapshot.nodes.length < nodes.length,
+      content_truncated: contentTruncatedCount,
+      truncated: snapshot.nodes.length < nodes.length || contentTruncatedCount > 0,
       deleted_filtered: Math.max(0, rawCanvasCount - nodes.length),
       est_tokens: _estimateTokens(serialized),
     };

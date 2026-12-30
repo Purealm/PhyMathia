@@ -55,6 +55,7 @@ from .review_phase import (
     _has_edit_intent,
     _refusal_explained,
     _detect_phase,
+    resolve_locked_mode,
     UNDO_HINTS,
     _detect_undo_intent,
     _is_unambiguous_undo,
@@ -140,6 +141,7 @@ from .core import (
     build_inverse_ops,
     build_next_snapshot,
     diff_snapshots,
+    hydrate_snapshot_from_server_graph,
     normalize_snapshot,
 )
 from .selfcheck import (
@@ -153,6 +155,7 @@ from .selfcheck import (
 from .semantic_recall import (
     rank_recipes_for_instruction,
     semantic_kb_recall,
+    _enabled as semantic_recall_enabled,
     semantic_node_recall,
 )
 from .semantic_checks import find_isolated_created_nodes, find_missing_expansion_chains, rule_selfcheck
@@ -540,18 +543,60 @@ def _render_history_for_summary(older: list) -> str:
     return "\n".join(lines)
 
 
-async def _summarize_history(older: list, model: Dict[str, Any]) -> str:
-    """一次便宜的历史摘要调用，返回 ≤HISTORY_SUMMARY_MAX_CHARS 的摘要正文。
+_KEY_OPTIONAL_PROVIDERS = ("opencode", "opencode-go", "ollama", "lmstudio", "llama")
 
-    失败（HarnessError/空输出）由调用方捕获后降级回既有截断行为，绝不阻断主流程。
-    model 副本清空 thinking——摘要不需要深思考，不该把推理档位的延迟/费用花在
-    这里（档位只经 model dict 透传，_call_model 不加形参）。"""
-    cache_key = _history_summary_cache_key(older, model)
+
+def _resolve_summary_model(
+    model: Dict[str, Any],
+    descriptor_model: Optional[Dict[str, Any]] = None,
+    account: str = "default",
+) -> tuple:
+    """D-L5-7 空槽回退规则（滚动纪要/公式含义）：
+    优先用 ``descriptor`` 槽并经 ``llm_runtime._resolve_model`` 补全服务端托管密钥与 SSRF 校验；
+    空槽或解析失败时回退 ``agent``（或当前可用）模型并强制低思考档，
+    返回 ``(summary_model, model_used, fallback_reason)``。"""
+    if isinstance(descriptor_model, dict) and (descriptor_model.get("model") or descriptor_model.get("model_config_id") or descriptor_model.get("modelConfigId")):
+        try:
+            resolved_desc = llm_runtime._resolve_model(descriptor_model, account=account or "default")
+            if resolved_desc.get("model") and (
+                resolved_desc.get("api_key") or resolved_desc.get("provider") in _KEY_OPTIONAL_PROVIDERS
+            ):
+                resolved_desc["thinking"] = resolved_desc.get("thinking") or "low"
+                return resolved_desc, str(resolved_desc.get("model") or ""), ""
+            fallback_reason = "descriptor_no_key_fallback_agent_low"
+        except Exception:
+            fallback_reason = "descriptor_resolve_failed_fallback_agent_low"
+        sm = dict(model) if isinstance(model, dict) else {}
+        sm["thinking"] = "low"
+        return sm, str(sm.get("model") or ""), fallback_reason
+    sm = dict(model) if isinstance(model, dict) else {}
+    sm["thinking"] = "low"
+    return sm, str(sm.get("model") or ""), "descriptor_empty_fallback_agent_low"
+
+
+async def _summarize_history(
+    older: list,
+    model: Dict[str, Any],
+    *,
+    descriptor_model: Optional[Dict[str, Any]] = None,
+    prev_summary: str = "",
+    account: str = "default",
+    resolved_summary_model: Optional[Dict[str, Any]] = None,
+) -> str:
+    """增量滚动纪要调用（L5-21 / D-L5-7），返回 ≤HISTORY_SUMMARY_MAX_CHARS 的纪要正文。
+
+    优先走 descriptor 槽；空槽回退主模型并强制低思考档（low）。失败由调用方降级，绝不阻断。"""
+    if isinstance(resolved_summary_model, dict) and resolved_summary_model.get("model"):
+        summary_model = resolved_summary_model
+    else:
+        summary_model, _model_used, _fallback_reason = _resolve_summary_model(model, descriptor_model, account=account)
+    cache_key = _history_summary_cache_key(older, summary_model) + ("|" + prev_summary[:80] if prev_summary else "")
     cached = _HISTORY_SUMMARY_CACHE.get(cache_key)
     if cached:
         return cached
-    summary_model = dict(model)
-    summary_model["thinking"] = ""
+    user_body = _render_history_for_summary(older)
+    if prev_summary:
+        user_body = f"【已有滚动纪要】\n{prev_summary}\n\n【新增待合并对话】\n{user_body}"
     messages = [
         {
             "role": "system",
@@ -561,7 +606,7 @@ async def _summarize_history(older: list, model: Dict[str, Any]) -> str:
                 "只输出摘要正文。"
             ),
         },
-        {"role": "user", "content": _render_history_for_summary(older)},
+        {"role": "user", "content": user_body},
     ]
     raw = await llm_runtime._call_model(messages, summary_model, HISTORY_SUMMARY_MAX_TOKENS)
     text = str((raw or {}).get("content") or "").strip()
@@ -575,16 +620,28 @@ async def _summarize_history(older: list, model: Dict[str, Any]) -> str:
     return text
 
 
-def _journal_history_compact(journal: Optional[list], covered: int, summary_chars: int) -> None:
-    """T96 journal：历史压缩事件（覆盖条数与摘要字数），供观测压缩频率与效果。"""
+def _journal_history_compact(
+    journal: Optional[list],
+    covered: int,
+    summary_chars: int,
+    *,
+    model_used: str = "",
+    fallback_reason: str = "",
+) -> None:
+    """T96/L5-21 journal：历史压缩事件（覆盖条数、摘要字数、实际模型与回退原因）。"""
     if journal is None:
         return
     try:
-        journal.append({
+        entry = {
             "stage": "history_compact",
             "covered": int(covered),
             "summary_chars": int(summary_chars),
-        })
+        }
+        if model_used:
+            entry["model_used"] = model_used
+        if fallback_reason:
+            entry["fallback_reason"] = fallback_reason
+        journal.append(entry)
     except Exception:
         logger.debug("harness journal history_compact append failed", exc_info=True)
 
@@ -694,6 +751,9 @@ async def _prepare_review_request(
     focus_node_ids,
     account: str,
     emit,
+    user_mode: str = "",
+    target_canvas_id: str = "",
+    canvas_rev: str = "",
 ) -> tuple:
     """澄清阶段：快照归一/配方排序/焦点收缩/相位识别/coach 统计/评价空图短路。
 
@@ -713,7 +773,7 @@ async def _prepare_review_request(
         if isinstance(ordered, list) and len(ordered) == len(snapshot["user_recipes"]):
             snapshot = dict(snapshot)
             snapshot["user_recipes"] = ordered
-    full_snapshot = normalize_snapshot(snapshot)
+    full_snapshot = hydrate_snapshot_from_server_graph(snapshot, target_canvas_id=target_canvas_id, account=account, canvas_rev=canvas_rev)
     current = normalize_snapshot(snapshot)
     if len(json.dumps(current, ensure_ascii=False)) > MAX_SNAPSHOT_CHARS:
         sub = _focus_subgraph(current, focus_node_ids)
@@ -722,7 +782,7 @@ async def _prepare_review_request(
             context = str(context or "") + f"\n（本次快照过大，已省略 {sub.get('omitted_node_count', 0)} 个非焦点节点，仅保留焦点邻域供审阅。）"
     current = _compact_snapshot(current, focus_node_ids)
     instruction = str(instruction or "").strip() or "请审阅并优化这个知识网络"
-    phase = _detect_phase(str(phase or "normal"), instruction, current, focus_node_ids)
+    phase, _mode_locked = resolve_locked_mode(user_mode, str(phase or "normal"), instruction, current, focus_node_ids)
     # ---- 路径六第 2 档：课程表体检——确定性指标在消息 build 期前算好 ----
     # 「确定性指标＋一次模型调用」：统计由服务端对完整未压缩快照预计算（quiz_weak
     # 覆盖率也在这里出），拼进 user 消息尾部，模型不必（也不应）再调 graph_stats
@@ -936,7 +996,14 @@ def _try_deterministic_undo(
 
 
 async def _compact_history_budget(
-    history, messages_for_attempt, resolved_model: Dict[str, Any], journal: Optional[list]
+    history,
+    messages_for_attempt,
+    resolved_model: Dict[str, Any],
+    journal: Optional[list],
+    *,
+    account: str = "",
+    phi_session_id: str = "",
+    descriptor_model: Optional[Dict[str, Any]] = None,
 ) -> tuple:
     """计划阶段：T94 上下文预算与自动压缩（评审路线 #9）。
 
@@ -972,14 +1039,53 @@ async def _compact_history_budget(
         older = history[:-HISTORY_KEEP_RECENT] if len(history) > HISTORY_KEEP_RECENT else []
         recent = history[-HISTORY_KEEP_RECENT:]
         summary_entry: Optional[Dict[str, Any]] = None
+        model_used = ""
+        fallback_reason = ""
         if older:
-            try:
-                summary_text = await _summarize_history(older, resolved_model)
-            except Exception as exc:
-                # 摘要失败绝不阻断：保持原 history，退回首轮起就有的
-                # 「最近 6 条详细 + 更早一行」截断行为
-                logger.warning("harness: history compact failed, fallback to truncation: %s", exc)
-                summary_text = ""
+            # L5-21：优先读取 (account, phi_session_id) 持久滚动纪要（不删用户完整历史）
+            persisted = None
+            store = None
+            if account and phi_session_id:
+                try:
+                    from .session_store import PhiSessionStore  # noqa: PLC0415
+                    store = PhiSessionStore(account)
+                    persisted = store.get_rolling_summary(phi_session_id)
+                except Exception:
+                    persisted = None
+                    store = None
+            if persisted and persisted.get("summary") and int(persisted.get("covered_count") or 0) >= len(older):
+                summary_text = str(persisted["summary"])
+                model_used = str(persisted.get("model_used") or "")
+                fallback_reason = str(persisted.get("fallback_reason") or "")
+            else:
+                prev_sum = str((persisted or {}).get("summary") or "")
+                _sm, model_used, fallback_reason = _resolve_summary_model(resolved_model, descriptor_model, account=account)
+                try:
+                    summary_text = await _summarize_history(
+                        older,
+                        resolved_model,
+                        descriptor_model=descriptor_model,
+                        prev_summary=prev_sum,
+                        account=account or "default",
+                        resolved_summary_model=_sm,
+                    )
+                except Exception as exc:
+                    # 摘要失败绝不阻断：保持原 history，退回首轮起就有的
+                    # 「最近 6 条详细 + 更早一行」截断行为
+                    logger.warning("harness: history compact failed, fallback to truncation: %s", exc)
+                    summary_text = ""
+                if summary_text and store is not None and persisted is not None:
+                    try:
+                        store.compare_and_swap_rolling_summary(
+                            phi_session_id,
+                            int(persisted.get("version") or 0),
+                            summary_text,
+                            len(older),
+                            model_used=model_used,
+                            fallback_reason=fallback_reason,
+                        )
+                    except Exception:
+                        logger.debug("persist rolling summary CAS skipped", exc_info=True)
             if summary_text:
                 summary_entry = {
                     "role": "compact_summary",
@@ -989,8 +1095,11 @@ async def _compact_history_budget(
         if summary_entry is not None:
             history = [summary_entry] + recent
             history_compacted = True
-            # T96 journal：压缩事件（覆盖条数与摘要字数），观测压缩频率与效果
-            _journal_history_compact(journal, len(older), len(str(summary_entry["summary"])))
+            # T96/L5-21 journal：压缩事件（覆盖条数、摘要字数、实际模型与回退原因）
+            _journal_history_compact(
+                journal, len(older), len(str(summary_entry["summary"])),
+                model_used=model_used, fallback_reason=fallback_reason,
+            )
             context_est = _probe_context_est(history)
             if context_est > HARNESS_CONTEXT_BUDGET_TOKENS and len(history) > _HISTORY_HARD_KEEP + 1:
                 # 压缩后仍超预算（快照/system 本身过大）：硬截到「摘要 + 最近 4 条」
@@ -1138,29 +1247,34 @@ async def _run_readonly_query_loop(
                     name, args, full_snapshot,
                     kb=kb_loader() if name in KB_TOOL_NAMES else None,
                 )
-                # 路径三（2026-10-09）：字面完全 miss 的检索用本地
-                # embedding 补召回（字面命中≥1 条时零变化；语义层
-                # 降级回 [] 时行为与从前逐字一致）
-                if (name in ("search_nodes", "search_knowledge", "search_formulas")
-                        and isinstance(args, dict) and isinstance(output, dict)
-                        and not output.get("total")):
-                    keyword = str(args.get("keyword") or args.get("query")
-                                  or args.get("text") or "").strip()
-                    if keyword:
-                        hits = []
-                        if name == "search_nodes":
-                            hits = await semantic_node_recall(full_snapshot, keyword, account)
-                        else:
-                            hits = await semantic_kb_recall(
-                                "knowledge" if name == "search_knowledge" else "formulas",
-                                kb_loader(), keyword, account,
-                            )
-                        if hits:
-                            output = execute_readonly_tool(
-                                name, args, full_snapshot,
-                                kb=kb_loader() if name in KB_TOOL_NAMES else None,
-                                semantic_hits=hits,
-                            )
+                # 路径三 + L5-22：字面完全 miss 用本地 embedding 补召回；
+                # 向量检索不可用或未走语义召回时，所有检索结果均如实标注 retrieval_mode='literal'。
+                if name in ("search_nodes", "search_knowledge", "search_formulas") and isinstance(output, dict):
+                    used_semantic = False
+                    if isinstance(args, dict) and not output.get("total"):
+                        keyword = str(args.get("keyword") or args.get("query")
+                                      or args.get("text") or "").strip()
+                        if keyword:
+                            hits = []
+                            if name == "search_nodes":
+                                hits = await semantic_node_recall(full_snapshot, keyword, account)
+                            else:
+                                hits = await semantic_kb_recall(
+                                    "knowledge" if name == "search_knowledge" else "formulas",
+                                    kb_loader(), keyword, account,
+                                )
+                            if hits:
+                                output = execute_readonly_tool(
+                                    name, args, full_snapshot,
+                                    kb=kb_loader() if name in KB_TOOL_NAMES else None,
+                                    semantic_hits=hits,
+                                    retrieval_mode="semantic",
+                                )
+                                used_semantic = True
+                    if not used_semantic and "error" not in output:
+                        if not semantic_recall_enabled() or not output.get("total"):
+                            output = dict(output)
+                            output["retrieval_mode"] = "literal"
                 text = json.dumps(output, ensure_ascii=False)
                 ok = not (isinstance(output, dict) and output.get("error"))
                 if len(text) > _TOOL_RESULT_CHARS:
@@ -1918,6 +2032,11 @@ async def review_graph(
     custom_style: str = "",
     focus_node_ids=None,
     mode: str = "auto",
+    user_mode: str = "",
+    phi_session_id: str = "",
+    target_canvas_id: str = "",
+    canvas_rev: str = "",
+    descriptor_model: Optional[Dict[str, Any]] = None,
     self_check: str = "auto",
     history=None,
     previous_ops=None,
@@ -1997,9 +2116,23 @@ async def review_graph(
             reasoning_seen["hit"] = True
         return text, only
 
+    # 步骤 07 兼容映射：mode 仅代表工具提交协议（auto/tools/json）；若调用方误将用户模式
+    # （edit/chat/preset/forge）传进 mode，则提取到 user_mode 并把工具模式保持为 auto。
+    _raw_mode = str(mode or "auto").strip().lower()
+    _effective_user_mode = str(user_mode or "").strip().lower()
+    if _raw_mode in ("edit", "chat", "preset", "forge"):
+        if not _effective_user_mode:
+            _effective_user_mode = _raw_mode
+        mode = "auto"
+    else:
+        mode = _raw_mode or "auto"
+
     # ---- 澄清阶段：快照归一/相位识别/coach 统计/评价空图短路（T396 拆分）----
     prep, early_result = await _prepare_review_request(
         snapshot, instruction, context, phase, focus_node_ids, account, _emit,
+        user_mode=_effective_user_mode,
+        target_canvas_id=target_canvas_id,
+        canvas_rev=canvas_rev,
     )
     if early_result is not None:
         return early_result
@@ -2094,6 +2227,9 @@ async def review_graph(
     # ---- 计划阶段：T94 上下文预算与历史压缩（T396 拆分）----
     history, history_compacted, context_est = await _compact_history_budget(
         history, messages_for_attempt, resolved_model, journal,
+        account=account,
+        phi_session_id=phi_session_id,
+        descriptor_model=descriptor_model,
     )
 
     # ---- T95 上游容错：主模型失败且值得换模型时，依序尝试备用候选 ----

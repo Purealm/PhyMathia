@@ -167,6 +167,10 @@ def resolve_api_key(provider, api_key, base_url="", wide_go=False, deepseek_last
     """
     if api_key:
         return api_key, False
+    if str(provider or "").lower() in ("ollama", "lmstudio", "llama"):
+        # 本地无密钥模型：不需要密钥，绝不拿 DEEPSEEK 末位兜底钥（否则会被目标域名校验拒绝，
+        # 本地模型在配置了 .env DEEPSEEK_API_KEY 的机器上反而不可用）
+        return "", False
     if wide_go:
         p = str(provider or "").lower()
         is_go = p in _OPENCODE_GO_ALIASES or "zen/go" in str(base_url or "").lower()

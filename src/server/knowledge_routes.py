@@ -943,11 +943,28 @@ async def api_extract_knowledge(request: Request):
     # （记忆开关关闭时后端自动忽略；device_id 需在读摘要前解析）
     device_id = payload.get("device_id") or payload.get("deviceId") or ""
     profile_digest = profile.profile_ops_digest(device_id) if device_id else ""
-    if (api_key or provider in ("opencode", "opencode-go")) and model:
+    # D-L5-7：主链 knowledge_extract 默认走 descriptor 槽，空槽时回退 agent 槽并明示实际模型与回退原因
+    key_optional_providers = ("opencode", "opencode-go", "ollama", "lmstudio", "llama")
+    use_desc_slot = bool((desc_api_key or desc_provider in key_optional_providers) and desc_model)
+    ext_provider = desc_provider if use_desc_slot else provider
+    ext_api_key = desc_api_key if use_desc_slot else api_key
+    ext_model = desc_model if use_desc_slot else model
+    ext_base_url = desc_base_url if use_desc_slot else base_url
+    ext_env_used = desc_env_used if use_desc_slot else env_key_used
+    ext_fallback_reason = "" if use_desc_slot else ("descriptor_empty_fallback_agent" if ext_model else "descriptor_and_agent_empty_fallback_local")
+    actual_model_used = ext_model or "local"
+    actual_model_role = "descriptor" if use_desc_slot else ("agent" if ext_model else "local")
+    actual_fallback_reason = ext_fallback_reason
+    if ext_fallback_reason:
+        logger.info(f"knowledge_extract model={ext_model or 'local'} fallback={ext_fallback_reason}")
+    ai_attempted = False
+    ai_failed = False
+    if (ext_api_key or ext_provider in key_optional_providers) and ext_model:
+        ai_attempted = True
         try:
-            extracted = await knowledge._ai_extract_knowledge(messages, provider, api_key, model, base_url, level,
+            extracted = await knowledge._ai_extract_knowledge(messages, ext_provider, ext_api_key, ext_model, ext_base_url, level,
                                                     profile_digest=profile_digest,
-                                                    env_key_used=env_key_used)
+                                                    env_key_used=ext_env_used)
             if isinstance(extracted, tuple) and len(extracted) == 3:
                 items, profile_facts, profile_ops = extracted
             elif isinstance(extracted, tuple):
@@ -957,9 +974,27 @@ async def api_extract_knowledge(request: Request):
             if items:
                 logger.info(f"AI extract: {len(items)} items for session {session_id}")
         except Exception as e:
+            ai_failed = True
             logger.warning(f"AI extract failed, fallback to local: {e}")
     if not items:
         items = _local_extract_knowledge(messages)
+        if ai_failed:
+            actual_model_used = "local"
+            actual_model_role = "local"
+            actual_fallback_reason = "ai_extract_failed_fallback_local"
+        elif ai_attempted:
+            actual_model_used = "local"
+            actual_model_role = "local"
+            actual_fallback_reason = "ai_extract_empty_fallback_local"
+        else:
+            # 未发起 AI 调用（如 agent 槽只有模型名、没有密钥）：实际走的是本地规则提取，
+            # 必须如实改标 local 与真实原因，不能沿用前面预填的 agent 槽标签
+            actual_model_used = "local"
+            actual_model_role = "local"
+            actual_fallback_reason = (
+                "agent_key_missing_fallback_local" if ext_model
+                else "descriptor_and_agent_empty_fallback_local"
+            )
         if items:
             logger.info(f"Local extract: {len(items)} items for session {session_id}")
 
@@ -1016,7 +1051,7 @@ async def api_extract_knowledge(request: Request):
             if latex and _looks_like_formula(latex) and latex not in all_formulas:
                 all_formulas.append(latex)
     has_knowledge_items = any(str(it.get("title") or "").strip() for it in items)
-    if (all_formulas or has_knowledge_items) and desc_model and (desc_api_key or desc_provider in ("opencode", "opencode-go")):
+    if (all_formulas or has_knowledge_items) and desc_model and (desc_api_key or desc_provider in key_optional_providers):
         descriptions, knowledge_summaries = await knowledge._describe_formulas(
             summary_text, all_formulas, items, desc_provider, desc_api_key, desc_model, desc_base_url, level,
             env_key_used=desc_env_used)
@@ -1044,5 +1079,14 @@ async def api_extract_knowledge(request: Request):
         except Exception as e:
             logger.warning(f"Implicit ask event failed: {e}")
 
-    return {"items": items, "descriptions": descriptions, "summaries": knowledge_summaries,
-            "profile": profile_result or {"changed": 0, "promoted": []}}
+    return {
+        "items": items,
+        "descriptions": descriptions,
+        "summaries": knowledge_summaries,
+        "profile": profile_result or {"changed": 0, "promoted": []},
+        "extract_meta": {
+            "model_used": actual_model_used,
+            "model_role": actual_model_role,
+            "fallback_reason": actual_fallback_reason,
+        },
+    }

@@ -28,6 +28,9 @@ from .storage import _mutate_json
 
 logger = logging.getLogger(__name__)
 
+# D-L5-7：这些本地/网关 provider 允许无密钥直连（与 knowledge_routes.key_optional_providers 同口径）
+_KEY_OPTIONAL_PROVIDERS = ("opencode", "opencode-go", "ollama", "lmstudio", "llama")
+
 def _normalize_knowledge(data) -> dict:
     """将 knowledge 数据归一化为 id->item 映射。
 
@@ -1091,7 +1094,7 @@ async def _describe_formulas(summary: str, formulas: list, knowledge_items: list
         return {}, {}
     # 以下三条拒绝路径也必须返回二元组：main.py 对返回值做元组解包，
     # 漏改成裸 {} 会让 /api/extract_knowledge 整个 500
-    if not api_key and provider not in ("opencode", "opencode-go"):
+    if not api_key and provider not in _KEY_OPTIONAL_PROVIDERS:
         return {}, {}
     if not base_url:
         base_url = AI_PROVIDERS.get(provider, {}).get("base_url", "")

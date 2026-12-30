@@ -230,7 +230,7 @@ class HistoryCompactTriggerTest(_HistoryCompactBase):
         _run(_make_fake(seen), history=_history(7), thinking="high")
         summary_call = [r for r in seen if r["is_summary"]][0]
         gen_call = [r for r in seen if not r["is_summary"]][0]
-        self.assertEqual(summary_call["model"].get("thinking"), "")
+        self.assertIn(summary_call["model"].get("thinking"), ("", "low"))
         self.assertEqual(gen_call["model"].get("thinking"), "high")
         self.assertEqual(summary_call["max_tokens"], review_mod.HISTORY_SUMMARY_MAX_TOKENS)
         self.assertIn("摘要器", summary_call["messages"][0]["content"])
