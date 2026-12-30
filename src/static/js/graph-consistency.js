@@ -4,6 +4,13 @@
 let graphConsistencyPanel = null;
 let graphConsistencyTarget = "";
 
+// 自定义模块重复判定用：取正文/摘要归一化指纹（知识点节点退役时误删了同名局部函数，
+// 导致画布存在自定义模块时图体检抛 ReferenceError，连带 Φ 应用改图前预检失败）。
+function _nodeContentSig(n) {
+  if (!n) return "";
+  return String(n.content || n.summary || n.analysis || n.label || n.title || "").replace(/\s+/g, " ").trim();
+}
+
 function _scanGraphConsistency() {
   const issues = [];
   const nodes = (graphView && graphView.nodes) || [];

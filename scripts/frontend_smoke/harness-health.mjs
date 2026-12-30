@@ -9,6 +9,30 @@ import { readCss, check, drain, sandbox, vm, fs, localStorage , readJs } from '.
 
 export async function run() {
 
+check('图体检扫描：自定义模块重复判定不抛 ReferenceError（_nodeContentSig 同文件定义）', () => {
+  const src = fs.readFileSync('src/static/js/graph-consistency.js', 'utf8');
+  if (!/function\s+_nodeContentSig\s*\(/.test(src)) throw new Error('graph-consistency.js 缺 _nodeContentSig 定义');
+  const issues = vm.runInContext(`(function () {
+    const pn = graphView.nodes, pe = graphView.edges;
+    try {
+      graphView.nodes = [
+        { id: 'm1', kind: 'module', moduleKey: 'physics', content: '同一段模块正文', messageIndex: -1 },
+        { id: 'm2', kind: 'module', moduleKey: 'physics', content: '同一段模块正文', messageIndex: -1 },
+        { id: 'm3', kind: 'module', moduleKey: 'physics', content: '另一段模块正文', messageIndex: -1 },
+      ];
+      graphView.edges = [];
+      return _scanGraphConsistency();
+    } finally {
+      graphView.nodes = pn;
+      graphView.edges = pe;
+    }
+  })()`, sandbox);
+  const dup = issues.filter(i => i.type === 'duplicate_module');
+  if (dup.length !== 1) throw new Error('自定义模块重复判定结果异常：' + JSON.stringify(issues));
+  if (dup[0].nodeId !== 'm1') throw new Error('重复模块定位节点不对：' + dup[0].nodeId);
+  return true;
+});
+
 check('体检芯片接线契约：开面板触发＋渲染挂顶＋应用后复检＋键走 config.js＋走 /graph/health', () => {
   const hSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
   const openIdx = hSrc.indexOf('async function openGraphHarness()');
