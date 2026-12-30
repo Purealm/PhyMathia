@@ -522,6 +522,45 @@
 .graph-harness-op-diff-new {
   color: var(--success-fg);
 }
+/* P1-3：完整原文/建议文对照（第二层折叠，展开前不占行高） */
+.graph-harness-op-full-diff {
+  margin-top: 4px;
+}
+.graph-harness-op-full-diff > summary {
+  cursor: pointer;
+  font-size: var(--fs-xs);
+  color: var(--accent);
+  user-select: none;
+}
+.graph-harness-op-full-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  max-height: 240px;
+  overflow: auto;
+}
+.graph-harness-op-full-item {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--input-bg);
+}
+.graph-harness-op-full-label {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  margin: 2px 0;
+}
+.graph-harness-op-full-old {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--danger-fg);
+}
+.graph-harness-op-full-new {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--success-fg);
+}
 
 /* T102：流式光标（与正文同行的闪烁竖线）与聊天区实时气泡 */
 .graph-harness-stream-cursor {

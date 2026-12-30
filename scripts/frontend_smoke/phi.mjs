@@ -237,6 +237,25 @@ check('_isHarnessPureQuestion 分类边界', () => {
   // 分类器只影响状态文案与焦点解析跳过，不再决定快照空实。
   return sandbox._isHarnessPureQuestion('什么是牛顿第二定律') === true;
 });
+check('P1-5 空画布纯创建判定与 P2-6 短追问分类边界（与后端同口径）', () => {
+  const c = sandbox._isHarnessCreationInstruction;
+  if (typeof c !== 'function') throw new Error('缺 _isHarnessCreationInstruction');
+  if (!c('帮我在画布上新建三个知识点节点')) throw new Error('新建指令应识别为纯创建');
+  if (!c('在空画布上画一张受力分析图')) throw new Error('画一张图应识别为纯创建');
+  if (c('怎么新建一个节点？')) throw new Error('疑问句「怎么新建」不是纯创建执行指令');
+  if (c('把导数内容改掉') || c('看看这张图')) throw new Error('修改/查看现有图不能误判为纯创建');
+  if (c('不要新建节点，只整理一下')) throw new Error('否定创建不能放行');
+  const f = sandbox._isHarnessShortFollowup;
+  if (typeof f !== 'function') throw new Error('缺 _isHarnessShortFollowup');
+  if (!sandbox._isHarnessPureQuestion('为什么？')) throw new Error('「为什么？」本身已是纯问答关键词');
+  for (const yes of ['举个例子', '那它呢', '然后呢']) {
+    if (!f(yes)) throw new Error('短追问应命中：' + yes);
+  }
+  for (const no of ['新建一个节点', '评价一下我的理解', '删除这个节点然后重画']) {
+    if (f(no)) throw new Error('改图指令不应按短追问处理：' + no);
+  }
+  return true;
+});
 check('纯问答也携带真实快照（回归：拒绝建议后全空事故）', () => {
   // 模拟用户有 35 节点画布：即便分类为纯问答，快照也应包含真实节点而非空数组
   sandbox.window.getGraphState = () => ({ harnessDeleted: {} });

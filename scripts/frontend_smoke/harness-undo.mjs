@@ -8,7 +8,10 @@
 //      批次上报；全批都没生效时不覆盖上一批的撤销点、不落盘
 // 纯同步域（无 await）：只调 _applyOneHarnessOpForTest（沙箱内真函数），
 // 不换 fetch/localStorage/setTimeout 桩，不与异步用例混排。
-import { check, sandbox, bundleChunk, withStubs, drain } from './_runner.mjs';
+import { check, sandbox, vm, bundleChunk, withStubs, drain } from './_runner.mjs';
+
+const runCtx = (code) => vm.runInContext(code, sandbox, { filename: 'harness-undo.mjs' });
+const drainMicrotasks = () => new Promise(resolve => setTimeout(resolve, 20));
 
 function _state(extra) {
   return Object.assign({
@@ -310,6 +313,304 @@ export async function run() {
     }
     return true;
   });
+
+  check('P0-1 add_edge 端点悬空预校验零副作用；本批先建节点再连线可生效', () => {
+    const state = _state({ customNodes: [{ id: 'a', kind: 'human_note', label: 'A' }] });
+    const badTo = applyOp({ op: 'add_edge', from: 'a', to: 'ghost' }, state);
+    const badFrom = applyOp({ op: 'add_edge', from: 'ghost', to: 'a' }, state);
+    if (badTo.status !== 'skipped' || badFrom.status !== 'skipped') throw new Error('悬空端点未标 skipped');
+    if (state.connections.length !== 0 || Object.keys(state.inputPortCounts).length !== 0) {
+      throw new Error('悬空 add_edge 产生了副作用');
+    }
+    const c = applyOp({ op: 'create_node', id: 'new_b', label: '新建 B' }, state);
+    const edge = applyOp({ op: 'add_edge', from: 'a', to: 'new_b' }, state);
+    if (c.status !== 'applied' || edge.status !== 'applied' || state.connections.length !== 1) {
+      throw new Error('本批新建节点后连线未生效：' + JSON.stringify({ c, edge }));
+    }
+    return true;
+  });
+
+  check('P0-1 create_eval_node 幽灵 from 在落节点前拦截；缺 from 仍允许独立建评价节点', () => {
+    const s1 = _state();
+    const bad = applyOp({ op: 'create_eval_node', id: 'ev1', target_node_id: 'ghost', suggestion: '改' }, s1);
+    if (bad.status !== 'skipped' || s1.customNodes.length !== 0 || s1.connections.length !== 0) {
+      throw new Error('幽灵 from 的 create_eval_node 有副作用：' + JSON.stringify({ bad, s1 }));
+    }
+    const s2 = _state();
+    const standalone = applyOp({ op: 'create_eval_node', id: 'ev2', suggestion: '独立建议' }, s2);
+    if (standalone.status !== 'applied' || s2.customNodes.length !== 1 || s2.connections.length !== 0) {
+      throw new Error('无 from 的独立评价节点未按既有语义创建：' + JSON.stringify({ standalone, s2 }));
+    }
+    return true;
+  });
+
+  // 异步行为检查：每个 check 后紧跟 await drain()，保证逐个串行执行不互踩全局桩
+  check('P0-1 分段应用：skipped 下标不进 entry.appliedOps；跨段 create_recipe 拉入本段且排在实例前', async () => {
+    const validRec = {
+      id: 'r_seg_ext', name: '跨段配方', desc: 'd', base: { kind: 'module' },
+      appearance: { palette: 'amber' }, generate: { prompt: 'p' },
+      ports: { static: [{ label: '推导', drag_form: 'draft' }] }, content_kind: 'markdown',
+    };
+    const ops = [
+      { op: 'create_node', id: 'n0', label: '用配方实例', recipe_id: 'r_seg_ext' }, // 0 在 seg0，配方在 idx 9
+      { op: 'add_edge', from: 'n0', to: 'ghost_node' }, // 1 依赖 n0（与 0 同簇）且目标悬空必 skipped
+      ...Array.from({ length: 7 }, (_, i) => ({ op: 'create_node', id: 'extra_' + i, label: '普通' + i })), // 2..8
+      { op: 'create_recipe', recipe_id: 'r_seg_ext', recipe: validRec }, // 9 create_recipe 在未应用的后段
+    ];
+    const liveState = _state({ customNodes: [{ id: 'ext', kind: 'human_note', label: '既有节点' }] });
+    const prevRecipes = sandbox.getUserRecipes ? sandbox.getUserRecipes().slice() : [];
+    sandbox.setUserRecipes([]);
+    let undoPushes = [];
+    const winStubs = {
+      getGraphState: () => liveState,
+      saveGraphState: () => {},
+      flushGraphStateServerSave: () => {},
+      pushGraphUndo: (_withMsgs, meta) => { undoPushes.push(meta || {}); },
+      renderGraphCanvas: () => {},
+      clearGraphHarnessPreview: () => {},
+      clearGraphDiffHighlights: () => {},
+      scanGraphConsistency: () => [],
+      setTimeout: () => 0,
+      getGraphViewNodes: () => liveState.customNodes,
+      getGraphViewEdges: () => [],
+    };
+    sandbox.__segLiveState = liveState;
+    sandbox.__segOps = ops;
+    runCtx(`
+      globalThis.__segOrig = {
+        state: _harnessGraphState, nodes: _graphNodes, status: _setHarnessStatus,
+        canApply: _harnessCanApply, health: runHarnessHealthCheck,
+      };
+      _harnessGraphState = function () { return globalThis.__segLiveState; };
+      _graphNodes = function () { return globalThis.__segLiveState.customNodes.slice(); };
+      _setHarnessStatus = function () {};
+      _harnessCanApply = function () { return true; };
+      if (typeof runHarnessHealthCheck === 'function') runHarnessHealthCheck = function () {};
+      harnessHistory = [{ id: 'h_seg_p0', role: 'assistant', decision: 'pending', operations: globalThis.__segOps }];
+      harnessResult = { summary: 'seg', operations: globalThis.__segOps };
+      harnessResultApplied = false;
+      harnessBusy = false;
+    `);
+    try {
+      await withStubs(sandbox.window, winStubs, async () => {
+        sandbox.applyHarnessSegment(0);
+        await drainMicrotasks();
+        const appliedIdx = runCtx('JSON.stringify(harnessHistory[0].appliedOps || [])');
+        const list = JSON.parse(appliedIdx);
+        if (!list.includes(0) || !list.includes(9)) {
+          throw new Error('本段 create_node 或拉入的 create_recipe 未记入 appliedOps：' + appliedIdx);
+        }
+        if (list.includes(1)) throw new Error('被 skipped 的 add_edge(1) 被误记进 entry.appliedOps：' + appliedIdx);
+        if (!list.includes(2) || list.includes(10)) throw new Error('段边界不符预期：' + appliedIdx);
+        if (runCtx('harnessHistory[0].decision') !== 'pending') throw new Error('剩余未应用时批次不应提前置 keep');
+        const recipeNow = sandbox.getUserRecipes().find(r => r.id === 'r_seg_ext');
+        if (!recipeNow) throw new Error('跨段拉入的 create_recipe 未落库');
+        if (undoPushes.length !== 1 || !Array.isArray(undoPushes[0].recipesSnapshot)) {
+          throw new Error('分段应用未写统一撤销点或缺配方前态快照');
+        }
+        // 重复点已应用的部分不重复入账
+        const beforeCount = runCtx('harnessHistory[0].appliedOps.length');
+        sandbox.applyHarnessSegment(0);
+        await drainMicrotasks();
+        if (runCtx('harnessHistory[0].appliedOps.length') !== beforeCount) throw new Error('重复应用改变了已应用下标');
+      });
+      return true;
+    } finally {
+      runCtx(`
+        _harnessGraphState = globalThis.__segOrig.state;
+        _graphNodes = globalThis.__segOrig.nodes;
+        _setHarnessStatus = globalThis.__segOrig.status;
+        _harnessCanApply = globalThis.__segOrig.canApply;
+        if (globalThis.__segOrig.health) runHarnessHealthCheck = globalThis.__segOrig.health;
+        delete globalThis.__segOrig; delete globalThis.__segLiveState; delete globalThis.__segOps;
+        harnessHistory = []; harnessResult = null; harnessResultApplied = false;
+      `);
+      sandbox.setUserRecipes(prevRecipes);
+    }
+  });
+  await drain();
+
+  check('P0-2 undoGraphHarness：栈顶非 Φ 归属拒绝撤销且不清撤销点；失败保留撤销点、成功才清', async () => {
+    runCtx('globalThis.__origPeek = _peekGraphUndoMeta; globalThis.__origBoundSid = _harnessBoundSid; _harnessBoundSid = function () { return ""; };');
+    let undoCalls = [];
+    try {
+      // 场景 1：栈顶是用户手改（isPhi=false）
+      sandbox.__peekFake = { isPhi: false, entryId: '', phiSessionId: '' };
+      runCtx('_peekGraphUndoMeta = function () { return globalThis.__peekFake; };');
+      runCtx('harnessLastAppliedOps = [{ op: "create_node", id: "x" }];');
+      let a1 = 0;
+      await withStubs(sandbox.window, {
+        undoGraphAction: () => { a1++; return Promise.resolve(true); },
+      }, async () => {
+        runCtx('undoGraphHarness();');
+        await drainMicrotasks();
+      });
+      if (a1 !== 0) throw new Error('栈顶为用户手改时仍调用了 undoGraphAction');
+      if (runCtx('harnessLastAppliedOps.length') !== 1) throw new Error('拒绝撤销时丢了 harnessLastAppliedOps');
+
+      // 场景 2：栈顶是本批 Φ，但时间线 undo 返回 false —— 撤销点仍要保留
+      sandbox.__peekFake = { isPhi: true, entryId: 'e_top', phiSessionId: '' };
+      let received = null;
+      await withStubs(sandbox.window, {
+        undoGraphAction: (arg) => { received = arg; undoCalls.push(arg); return Promise.resolve(false); },
+      }, async () => {
+        runCtx('undoGraphHarness();');
+        await drainMicrotasks();
+      });
+      if (!received || received.phiOnly !== true || received.entryId !== 'e_top') {
+        throw new Error('undoGraphAction 未带归属约束参数：' + JSON.stringify(received));
+      }
+      if (runCtx('harnessLastAppliedOps.length') !== 1) throw new Error('撤销失败（didUndo=false）却清了撤销点');
+
+      // 场景 3：成功才清撤销点
+      await withStubs(sandbox.window, {
+        undoGraphAction: () => Promise.resolve(true),
+      }, async () => {
+        runCtx('undoGraphHarness();');
+        await drainMicrotasks();
+      });
+      if (runCtx('harnessLastAppliedOps.length') !== 0) throw new Error('撤销成功后未清撤销点');
+
+      // 场景 4：_undoGraphAction 自身的 entryId 复核（防 TOCTOU 换栈顶）
+      const tl = await runCtx(`(async () => {
+        const savedStack = graphUndoStack, savedCur = graphHistoryCursor, savedSess = graphHistorySession;
+        const savedRestore = _restoreGraphVersion, savedPersist = _persistGraphHistory, savedRefresh = _refreshGraphHistoryPanel;
+        try {
+          graphHistorySession = _currentSessionId();
+          graphUndoStack = [{ sessionId: graphHistorySession, entryId: 'REAL', meta: { source: 'phi' } }];
+          graphHistoryCursor = 1;
+          _restoreGraphVersion = async () => {};
+          _persistGraphHistory = () => {};
+          _refreshGraphHistoryPanel = () => {};
+          const bad = await _undoGraphAction({ phiOnly: true, entryId: 'OTHER' });
+          const curAfterBad = graphHistoryCursor;
+          const ok = await _undoGraphAction({ phiOnly: true, entryId: 'REAL' });
+          return { bad, curAfterBad, ok, curAfterOk: graphHistoryCursor };
+        } finally {
+          graphUndoStack = savedStack; graphHistoryCursor = savedCur; graphHistorySession = savedSess;
+          _restoreGraphVersion = savedRestore; _persistGraphHistory = savedPersist; _refreshGraphHistoryPanel = savedRefresh;
+        }
+      })()`);
+      if (tl.bad !== false || tl.curAfterBad !== 1 || tl.ok !== true || tl.curAfterOk !== 0) {
+        throw new Error('_undoGraphAction 归属复核异常：' + JSON.stringify(tl));
+      }
+      return true;
+    } finally {
+      runCtx('_peekGraphUndoMeta = globalThis.__origPeek; _harnessBoundSid = globalThis.__origBoundSid; delete globalThis.__origPeek; delete globalThis.__origBoundSid; harnessLastAppliedOps = [];');
+    }
+  });
+  await drain();
+
+  check('P1-5/P2-6 runGraphHarness：前置拦截不留孤立用户气泡、空画布纯创建真发出、短追问继承纯问答', async () => {
+    const liveState = _state({ customNodes: [] });
+    sandbox.__p15State = liveState;
+    const sentBodies = [];
+    const inputEl = { value: '' };
+    const statusEl = {
+      textContent: '', className: 'graph-harness-status',
+      classList: { contains: (c) => statusEl.className.indexOf(c) >= 0 },
+    };
+    const savedGEBI = sandbox.document.getElementById;
+    const savedFetch = sandbox.fetch;
+    sandbox.document.getElementById = (id) => {
+      if (id === 'graphHarnessInstruction') return inputEl;
+      if (id === 'graphHarnessStatus') return statusEl;
+      if (id === 'graphHarnessChat') return null;
+      return null;
+    };
+    sandbox.fetch = async (url, opts) => {
+      if (String(url).indexOf('/api/harness/graph/review') >= 0) {
+        sentBodies.push(JSON.parse(String(opts && opts.body || '{}')));
+      }
+      return {
+        ok: true, status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ status: 'ok', summary: '好的', operations: [], model_calls: 1 }),
+        text: async () => '{"status":"ok","summary":"好的","operations":[]}',
+      };
+    };
+    runCtx(`
+      globalThis.__p15Orig = {
+        state: _harnessGraphState, nodes: _graphNodes, snap: buildHarnessSnapshot,
+        focus: _resolveHarnessFocus, continent: _harnessFetchContinent,
+      };
+      _harnessGraphState = function () { return globalThis.__p15State; };
+      _graphNodes = function () { return globalThis.__p15State.customNodes.slice(); };
+      buildHarnessSnapshot = function () {
+        return { version: 1, nodes: globalThis.__p15State.customNodes.map(function (n) { return { id: n.id, kind: n.kind, label: n.label, content: n.content || '' }; }), edges: [], snapshot_meta: {} };
+      };
+      _resolveHarnessFocus = async function () { return { focus_node_ids: [] }; };
+      _harnessFetchContinent = async function () { return null; };
+      harnessMode = 'edit';
+    `);
+    const prevHistory = runCtx('JSON.stringify(harnessHistory)');
+    const prevBinding = runCtx('JSON.stringify(_currentPhiSession() && _currentPhiSession().boundSid || "")');
+    void prevBinding;
+    const winStubs = {
+      getCurrentSessionId: () => 'sess_p15_test',
+      getGraphState: () => liveState,
+      getGraphViewNodes: () => liveState.customNodes,
+      getGraphViewEdges: () => [],
+      getActiveModelForRole: () => ({ provider: 'opencode', model: 'm-test', base_url: 'https://x', id: 'mt1' }),
+      getSelectedGraphNodeIds: () => [],
+      clearGraphDiffHighlights: () => {},
+      clearGraphHarnessPreview: () => {},
+      showGraphHarnessPreview: () => {},
+      applyGraphDiffHighlights: () => {},
+      getChatHistory: () => [],
+    };
+    try {
+      await withStubs(sandbox.window, winStubs, async () => {
+        // 1. 空画布非创建指令：同步拦截，不发请求、不留孤立 user 气泡
+        runCtx('harnessHistory = []; harnessSingleEvalId = null;');
+        inputEl.value = '看看这张图';
+        await sandbox.runGraphHarness('normal');
+        if (sentBodies.length !== 0) throw new Error('空画布非创建指令不应发出 review 请求');
+        if (runCtx('harnessHistory.length') !== 0) throw new Error('前置拦截留下了孤立用户气泡');
+        if (inputEl.value !== '看看这张图') throw new Error('拦截后指令未回填输入框');
+
+        // 2. 空画布纯创建指令：放行并携带 empty_create=true、pure_chat=false
+        inputEl.value = '帮我在画布上新建两个导数节点';
+        await sandbox.runGraphHarness('normal');
+        if (sentBodies.length !== 1) throw new Error('空画布纯创建指令未发出请求');
+        if (sentBodies[0].empty_create !== true || sentBodies[0].pure_chat !== false) {
+          throw new Error('纯创建载荷标志不对：' + JSON.stringify({ empty_create: sentBodies[0].empty_create, pure_chat: sentBodies[0].pure_chat }));
+        }
+        const userBubbles = runCtx('JSON.stringify(harnessHistory.filter(function (e) { return e.role === "user"; }).map(function (e) { return e.content; }))');
+        if (JSON.parse(userBubbles).length !== 1) throw new Error('正常发出的纯创建应记录 1 条用户气泡：' + userBubbles);
+
+        // 3. 短追问继承上一轮 pureChat：'举个例子' 单独不命中问答词，结合上文判纯问答
+        liveState.customNodes = [{ id: 'k1', kind: 'human_note', label: '导数', content: 'x' }];
+        runCtx('harnessHistory = [{ role: "user", content: "什么是导数" }, { role: "assistant", summary: "导数是瞬时变化率", phase: "normal", pureChat: true, decision: "keep" }];');
+        inputEl.value = '举个例子';
+        await sandbox.runGraphHarness('normal');
+        const bFollow = sentBodies[sentBodies.length - 1];
+        if (bFollow.pure_chat !== true) throw new Error('纯问答后的短追问未继承 pure_chat=true');
+
+        // 对照：上一轮是改图（pureChat=false）时，同一短追问不强行转纯问答
+        runCtx('harnessHistory[harnessHistory.length - 1].pureChat = false; harnessHistory[harnessHistory.length - 1].phase = "normal";');
+        inputEl.value = '举个例子';
+        await sandbox.runGraphHarness('normal');
+        const bAfterEdit = sentBodies[sentBodies.length - 1];
+        if (bAfterEdit.pure_chat !== false) throw new Error('改图轮之后的短追问不应误判 pure_chat=true');
+      });
+      return true;
+    } finally {
+      sandbox.document.getElementById = savedGEBI;
+      sandbox.fetch = savedFetch;
+      delete sandbox.__p15State;
+      runCtx(`
+        _harnessGraphState = globalThis.__p15Orig.state;
+        _graphNodes = globalThis.__p15Orig.nodes;
+        buildHarnessSnapshot = globalThis.__p15Orig.snap;
+        _resolveHarnessFocus = globalThis.__p15Orig.focus;
+        _harnessFetchContinent = globalThis.__p15Orig.continent;
+        delete globalThis.__p15Orig;
+      `);
+      runCtx('harnessHistory = ' + (prevHistory || '[]') + '; harnessSingleEvalId = null; harnessBusy = false;');
+    }
+  });
+  await drain();
 
   check('P2-4 统一时间线撤销：无可撤记录返回 false，调用方不误报成功', () => {
     const diffSrc = bundleChunk('graph-history-diff.js');

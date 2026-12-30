@@ -10,8 +10,6 @@ import { readCss, check, drain, sandbox, vm, fs, localStorage , readJs } from '.
 export async function run() {
 
 check('图体检扫描：自定义模块重复判定不抛 ReferenceError（_nodeContentSig 同文件定义）', () => {
-  const src = fs.readFileSync('src/static/js/graph-consistency.js', 'utf8');
-  if (!/function\s+_nodeContentSig\s*\(/.test(src)) throw new Error('graph-consistency.js 缺 _nodeContentSig 定义');
   const issues = vm.runInContext(`(function () {
     const pn = graphView.nodes, pe = graphView.edges;
     try {

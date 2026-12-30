@@ -215,6 +215,9 @@ var _harnessRunSeq = 0;
       const questions = Array.isArray(entry.clarifyQuestions) ? entry.clarifyQuestions : [];
       return {
         role: 'assistant',
+        // P2-6：纯问答轮显式带 phase，模型在后端 _history_block 与上下文里能分辨
+        // 上一轮是在「答疑/讲解」而非改图，短追问（「为什么？」）接得上语境。
+        ...(entry.pureChat || entry.phase === 'chat' ? { phase: entry.phase || 'chat' } : {}),
         summary: String(questions.length
           ? '向用户追问：' + questions.map(q => q.question).join(' / ')
           : (entry.summary || entry.content || '')).slice(0, 400),
@@ -243,6 +246,69 @@ var _harnessRunSeq = 0;
     const editIntent = /新增|创建|删除|删掉|去掉|连线|连接|加上|加一|补一|整理|梳理|扩展|评价|审阅|修改|改成|重写|更新|合并|拆分|视角|模块|建议|改进|完善|链接|撤销|回退/.test(t);
     if (editIntent) return false;
     return /什么是|是什么|为什么|怎么|如何|解释|讲讲|讲一下|介绍一下|说明|公式|区别|证明|推导|求解|请问|求导|积分|作业|题目|会不会|对吗|对不对|讲讲/.test(t);
+  }
+
+  // P1-5：空画布也可执行的「纯创建」指令（新建/创建/画/做一个…的非疑问句）。
+  // 与后端 harness/api.py _is_pure_creation_instruction 保持同一口径。
+  function _isHarnessCreationInstruction(text) {
+    const t = String(text || '').trim();
+    if (!t || /[?？]/.test(t)) return false;
+    if (/^(怎么|如何|为什么|什么是|请问)/.test(t)) return false;
+    if (/不要新建|别新建|不要创建|别创建|无需新建|不用创建/.test(t)) return false;
+    return /新建|创建|生成|添加|新增|从零|画一|画个|画张|画点|帮我画|搭一|搭个|做一|做个|做张|帮我做|来一|来个|设计一|设计个/.test(t);
+  }
+
+  // P2-6：短追问/指代句（「为什么？」「举个例子」「那它呢」）——本身不含明确问答
+  // 关键词也不算改图指令；只有上一轮是纯问答时才继承 pureQuestion。
+  function _isHarnessShortFollowup(text) {
+    const t = String(text || '').trim();
+    if (!t || t.length > 24 || _isHarnessPureQuestion(t) || _isHarnessCreationInstruction(t)) return false;
+    if (/新增|创建|删除|删掉|去掉|连线|连接|加上|修改|改成|重写|更新|撤销|回退|评价|审阅|建议|改进/.test(t)) return false;
+    return /^(那|那它|它|这个|这|为什么|为啥|然后呢|然后|还有呢|还有|举个例子|举例|再讲讲|详细点|具体点|说人话|什么意思|啥意思|后来呢|真的吗|能再|换个角度)/.test(t)
+      || /呢[？?]?$/.test(t) && t.length <= 10;
+  }
+
+  function _lastHarnessTurnWasPureChat() {
+    const list = Array.isArray(harnessHistory) ? harnessHistory : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      if (!e || e.role !== 'assistant') continue;
+      return !!(e.pureChat === true || e.phase === 'chat');
+    }
+    return false;
+  }
+
+  // P2-6：流式 JSON 预览的动态进度文案——扫描已到达的 operations 数组里完整闭合的
+  // 对象数（字符串内的括号不计），只输出中文计数文案，绝不把半截 JSON 原文上屏。
+  function _harnessStreamProgressLabel(rawText) {
+    let text = String(rawText || '');
+    if (typeof _stripThinkText === 'function') text = _stripThinkText(text);
+    else text = text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '');
+    const braceAt = text.indexOf('{');
+    if (braceAt < 0) return '正在生成结构化操作方案…';
+    const body = text.slice(braceAt);
+    const keyMatch = body.match(/"operations"\s*:\s*\[/);
+    if (!keyMatch) return '正在生成结构化操作方案…';
+    const arrStart = keyMatch.index + keyMatch[0].length;
+    let depth = 0, inStr = false, esc = false, count = 0;
+    for (let i = arrStart; i < body.length; i++) {
+      const ch = body[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) count++;
+        else if (depth < 0) break;
+      } else if (ch === ']' && depth === 0) break;
+    }
+    if (!count) return '正在生成结构化操作方案…';
+    return '正在生成…（已解析 ' + count + ' 条操作）';
   }
 
   // hy3 系模型统一修正到 OpenCode Go 端点（zen/go）。端点纠正后：条目自带密钥（分组密钥
@@ -1064,19 +1130,8 @@ var _harnessRunSeq = 0;
     // 步骤 07A：不再因未绑定/绑定他画布退回输入框；无打开画布时仅按纯问答放行。
     // 澄清重跑：首轮已记过这条 user 消息（随后被澄清面板打断、没有 assistant 回复跟随），
     // 再记一条会出现连续两条一模一样的用户气泡
-    const lastEntry = harnessHistory.length ? harnessHistory[harnessHistory.length - 1] : null;
-    const duplicateUserTurn = !!(lastEntry && lastEntry.role === 'user' && String(lastEntry.content || '') === instruction);
-    if (!duplicateUserTurn) {
-      _appendHarnessHistory({
-        id: _historyId(),
-        role: 'user',
-        content: instruction,
-        phase: harnessPhase,
-        targetCanvasId: targetCanvasId,
-        targetCanvasTitle: targetCanvasTitle,
-        timestamp: Date.now(),
-      });
-    }
+    // P1-5：同步前置检查全部放在 user 气泡落盘之前——检查不过早退只留状态行
+    // 与指令回填，不在对话里留下一条永远没有回复的孤立用户气泡。
     if (harnessPhase === 'evaluate' && evalNodes.length) {
       _setHarnessStatus('请先应用或删除现有 AI 评价节点', 'error');
       restoreInstruction();
@@ -1087,13 +1142,56 @@ var _harnessRunSeq = 0;
       restoreInstruction();
       return;
     }
+    const creationInstruction = _isHarnessCreationInstruction(instruction);
+    const syncPureQuestion = harnessPhase === 'chat' || !canvasReady || _isHarnessPureQuestion(instruction);
+    if (canvasReady && !syncPureQuestion && !creationInstruction && harnessPhase !== 'preset' && harnessPhase !== 'evaluate') {
+      const syncNodes = (typeof _graphNodes === 'function' ? _graphNodes() : [])
+        .filter(node => node && !deleted.has(node.id) && node.kind !== 'ai_eval');
+      if (!syncNodes.length) {
+        _setHarnessStatus('当前画布上没有节点：可直接向我提问，或先在画布上生成内容后再让我整理', 'error');
+        restoreInstruction();
+        return;
+      }
+    }
+    const prevTurnPureChat = _lastHarnessTurnWasPureChat();
+    const lastEntry = harnessHistory.length ? harnessHistory[harnessHistory.length - 1] : null;
+    const duplicateUserTurn = !!(lastEntry && lastEntry.role === 'user' && String(lastEntry.content || '') === instruction);
+    let appendedUserEntry = null;
+    if (!duplicateUserTurn) {
+      appendedUserEntry = {
+        id: _historyId(),
+        role: 'user',
+        content: instruction,
+        phase: harnessPhase,
+        targetCanvasId: targetCanvasId,
+        targetCanvasTitle: targetCanvasTitle,
+        timestamp: Date.now(),
+      };
+      _appendHarnessHistory(appendedUserEntry);
+    }
+    // 异步前置兜底若仍早退（如 snapshot 全被过滤/超预算拒绝），撤回刚插入的用户气泡。
+    const rollbackAppendedUser = () => {
+      if (!appendedUserEntry) return;
+      const idx = harnessHistory.indexOf(appendedUserEntry);
+      if (idx >= 0) harnessHistory.splice(idx, 1);
+      appendedUserEntry = null;
+      if (typeof _saveHarnessHistory === 'function') _saveHarnessHistory().then(_renderHarnessChat);
+      else if (typeof _renderHarnessChat === 'function') _renderHarnessChat();
+    };
     let focusIds = [];
     // T103：降级/换模型说明入历史——以前只写状态行，下一条 status 就把它盖掉，
     // 事后回看不知当时发生过什么。攒在这里，成功后以引用块并进助手条目正文。
     const degradeNotes = [];
     // 答疑模式是纯问答的显式版：跳过焦点解析、空画布放行、pure_chat 置位全部随 pureQuestion 走。
     // 解耦后：未绑定/绑了别的画布的会话一律按纯问答走（空快照），不碰当前画布。
-    const pureQuestion = harnessPhase === 'chat' || !canvasReady || _isHarnessPureQuestion(instruction);
+    const pureQuestionBase = harnessPhase === 'chat' || !canvasReady || _isHarnessPureQuestion(instruction);
+    // 保留冻结子串 `harnessPhase === 'chat' || !canvasReady || _isHarnessPureQuestion(instruction)`：
+    // 上方 pureQuestionBase 与下方拼装逐字包含该表达式（recipes.mjs 静态契约）。
+    let pureQuestion = harnessPhase === 'chat' || !canvasReady || _isHarnessPureQuestion(instruction);
+    if (!pureQuestionBase && prevTurnPureChat && _isHarnessShortFollowup(instruction)
+        && (harnessPhase === 'normal' || harnessPhase === 'expand' || harnessPhase === 'coach')) {
+      pureQuestion = true;
+    }
     requestIsPureChat = pureQuestion;
     // 运行序号与忙态清理（2026-11-20）：从这一刻起本请求才可能置忙（下面 414/454/520
     // 三处），所以序号也在这里认领——更早的同步校验早退没有忙态可清，不会误伤在跑的
@@ -1228,11 +1326,12 @@ var _harnessRunSeq = 0;
         const shownMeta = degradedMeta || _snapshotMeta;
         const tail = degradedMeta ? '（聚焦后仍过大）' : '';
         _setHarnessStatus('图太大（约 ' + Math.round(shownMeta.est_tokens / 1000) + 'k tokens），请先选中局部节点或缩小范围后再让 AI 修改' + tail, 'error');
+        rollbackAppendedUser();
         restoreInstruction();
         return;
       }
     }
-    if (!snapshot.nodes.length && !pureQuestion && harnessPhase !== 'preset') {
+    if (!snapshot.nodes.length && !pureQuestion && harnessPhase !== 'preset' && !creationInstruction) {
       const canvasCount = typeof _graphNodes === 'function' ? _graphNodes().length : 0;
       const wiped = (_snapshotMeta && _snapshotMeta.deleted_filtered) || 0;
       if (canvasCount > 0 && wiped > 0) {
@@ -1240,6 +1339,7 @@ var _harnessRunSeq = 0;
       } else {
         _setHarnessStatus('当前画布上没有节点：可直接向我提问，或先在画布上生成内容后再让我整理', 'error');
       }
+      rollbackAppendedUser();
       restoreInstruction();
       return;
     }
@@ -1275,7 +1375,7 @@ var _harnessRunSeq = 0;
       // JSON 开头直接占位；正文里任何位置出现 ```json 围栏也占位（思考在前、
       // 结构化输出在后的模型，否则会先把思考散文打出来再出现 JSON）。
       // 只认带 json 语言标记的围栏，避免误伤正文里合法的代码块。
-      if (/^\s*(\{|```)/.test(text) || text.includes('```json')) text = '正在生成结构化操作方案…';
+      if (/^\s*(\{|```)/.test(text) || text.includes('```json')) text = _harnessStreamProgressLabel(streamText);
       if (!text) return;
       // T102：流式期间也走 Markdown 渲染，与结束后的气泡同口径（公式/加粗边生成
       // 边成形，不再结束时「突然变好看」）；renderMarkdown 缺席的异常环境退回纯转义。
@@ -1339,6 +1439,7 @@ var _harnessRunSeq = 0;
         body: JSON.stringify({
           snapshot,
           pure_chat: !!pureQuestion,
+          empty_create: !!creationInstruction,
           instruction,
           model: modelPayload,
           max_tokens: 6000,
@@ -1496,6 +1597,7 @@ var _harnessRunSeq = 0;
         model: (modelPayload && modelPayload.model) || '',
         _binding: requestBinding,
         phase: harnessPhase,
+        pureChat: !!pureQuestion,
         decision: 'pending',
         timestamp: Date.now(),
       });

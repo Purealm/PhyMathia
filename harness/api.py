@@ -638,6 +638,27 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list, run_r
         pass
 
 
+# P1-5：空画布下的「纯创建」指令放行口径（与前端 _isHarnessCreationInstruction 同规则）。
+# 只对明确要新建/画/做内容的非疑问句放行；「看看这张图」、修改/评价现有图仍走空快照拦截。
+_EMPTY_CREATE_KEYWORDS = (
+    "新建", "创建", "生成", "添加", "新增", "从零",
+    "画一", "画个", "画张", "画点", "帮我画",
+    "搭一", "搭个", "做一", "做个", "做张", "帮我做",
+    "来一", "来个", "设计一", "设计个",
+)
+
+
+def _is_pure_creation_instruction(instruction) -> bool:
+    t = str(instruction or "").strip()
+    if not t or "?" in t or "？" in t:
+        return False
+    if t.startswith(("怎么", "如何", "为什么", "什么是", "请问")):
+        return False
+    if any(neg in t for neg in ("不要新建", "别新建", "不要创建", "别创建", "无需新建", "不用创建")):
+        return False
+    return any(k in t for k in _EMPTY_CREATE_KEYWORDS)
+
+
 @router.post("/graph/review")
 async def graph_review(request: Request):
     t0 = time.time()
@@ -662,7 +683,11 @@ async def graph_review(request: Request):
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         snap_nodes = len((payload.get("snapshot") or {}).get("nodes") or [])
         req_um = str(payload.get("user_mode") or payload.get("mode") or "").strip().lower()
-        if snap_nodes == 0 and not payload.get("pure_chat") and req_um not in ("preset", "chat", "forge") and payload.get("phase") not in ("preset", "chat", "forge"):
+        allow_empty_create = (
+            payload.get("empty_create") is True
+            or _is_pure_creation_instruction(payload.get("instruction"))
+        )
+        if snap_nodes == 0 and not payload.get("pure_chat") and not allow_empty_create and req_um not in ("preset", "chat", "forge") and payload.get("phase") not in ("preset", "chat", "forge"):
             # 空快照防御：模型无法评价/修改不存在的图。纯问答聊天仍放行，
             # 创造模式（preset）也放行——从空画布从零创作正是它的本职；
             # 答疑模式（chat）放行——问问题不需要图上有内容。

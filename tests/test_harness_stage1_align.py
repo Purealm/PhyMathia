@@ -227,6 +227,77 @@ class ConfirmBeatTest(unittest.TestCase):
         self.assertNotIn("confirm", result)
 
 
+class FocusGateGeneralizationTest(unittest.TestCase):
+    """P1-4：normal 焦点重试覆盖非 update_node 操作；焦点连新节点的连线不误重试。"""
+
+    def test_delete_node_miss_retries_then_hits_focus(self):
+        payload_miss = _ops_payload([{"op": "delete_node", "id": "B", "reason": "r"}])
+        payload_hit = _ops_payload([{"op": "delete_node", "id": "A", "reason": "r"}])
+        stub = _StubModel([payload_miss, payload_hit])
+        result = _run_review(stub, dict(TWO_NODE_SNAPSHOT), focus_node_ids=["A"], retries=1)
+        self.assertEqual(len(stub.calls), 2)
+        self.assertTrue(any(op.get("id") == "A" for op in result["operations"]))
+
+    def test_add_edge_from_focus_to_new_node_counts_as_hit(self):
+        payload = _ops_payload([
+            _op_create("N1", "新概念"),
+            {"op": "add_edge", "from": "A", "to": "N1", "relation": "延伸", "reason": "r"},
+        ])
+        stub = _StubModel([payload])
+        result = _run_review(stub, dict(TWO_NODE_SNAPSHOT), focus_node_ids=["A"], retries=1)
+        self.assertEqual(len(stub.calls), 1)
+        self.assertTrue(any(op.get("op") == "add_edge" for op in result["operations"]))
+
+    def test_unrelated_edge_between_outside_nodes_misses_focus(self):
+        snap = dict(TWO_NODE_SNAPSHOT)
+        snap["nodes"] = list(snap["nodes"]) + [{"id": "C", "kind": "human_note", "label": "第三节点"}]
+        miss = _ops_payload([{"op": "add_edge", "from": "B", "to": "C", "relation": "r", "reason": "r"}])
+        hit = _ops_payload([{"op": "add_edge", "from": "A", "to": "B", "relation": "r", "reason": "r"}])
+        stub = _StubModel([miss, hit])
+        result = _run_review(stub, snap, focus_node_ids=["A"], retries=1)
+        self.assertEqual(len(stub.calls), 2)
+        self.assertTrue(any(op.get("from") == "A" for op in result["operations"]))
+
+
+class ConfirmRestatementValidationTest(unittest.TestCase):
+    """P1-4：复述确认文本校验——机器文本/JSON/超长/schema/伪造节点名静默降级。"""
+
+    def _run_with_confirm_text(self, restatement):
+        payload = _ops_payload([
+            _op_update("A"), _op_update("A", "r2"),
+            _op_create("N1", "新1"), _op_create("N2", "新2"),
+        ])
+        stub = _StubModel([payload, restatement])
+        return _run_review(stub, dict(TWO_NODE_SNAPSHOT), retries=0)
+
+    def test_exact_valid_restatement_kept(self):
+        text = "我打算把「电磁感应」改成 x，并新增「新1」「新2」。"
+        result = self._run_with_confirm_text(text)
+        self.assertEqual(result.get("confirm", {}).get("text"), text)
+
+    def test_json_shell_rejected(self):
+        result = self._run_with_confirm_text('{"summary": "我打算改「电磁感应」", "operations": []}')
+        self.assertNotIn("confirm", result)
+        self.assertEqual(result["status"], "ok")
+
+    def test_schema_op_name_rejected(self):
+        result = self._run_with_confirm_text("我打算用 update_node 修改「电磁感应」。")
+        self.assertNotIn("confirm", result)
+
+    def test_overlong_restatement_rejected_not_truncated(self):
+        result = self._run_with_confirm_text("我打算调整「电磁感应」的内容。" * 20)
+        self.assertNotIn("confirm", result)
+
+    def test_fabricated_quoted_node_title_rejected(self):
+        result = self._run_with_confirm_text("我打算修改「快照里没有的标题」并新增「新1」。")
+        self.assertNotIn("confirm", result)
+
+    def test_short_count_only_restatement_accepted(self):
+        text = "我打算新建两个节点并更新原有内容。"
+        result = self._run_with_confirm_text(text)
+        self.assertEqual(result.get("confirm", {}).get("text"), text)
+
+
 class BatchSegmentTest(unittest.TestCase):
     """大批拆段：超 BATCH_SEGMENT_OPS 条的批次带 batch_segments 元数据与警告。"""
 

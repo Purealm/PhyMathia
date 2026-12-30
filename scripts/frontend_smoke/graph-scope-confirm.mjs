@@ -10,7 +10,7 @@
 //     _selectedOps/应用全部把 appliedOps 索引剔掉（防二次应用）
 // 纯同步域（无 await），不与异步用例混排（2026-10-17 实踩教训）。
 import fs from 'node:fs';
-import { readCss, check, code, sandbox, vm , readJs } from './_runner.mjs';
+import { readCss, check, code, sandbox, vm, withStubs, readJs } from './_runner.mjs';
 
 const runCtx = code => vm.runInContext(code, sandbox, { filename: 'graph-scope-confirm.mjs' });
 
@@ -163,6 +163,161 @@ export function run() {
       sandbox.window.getCurrentSessionId = prevSid;
       runCtx('harnessResult = null;');
     }
+    return true;
+  });
+
+  // ===== P0-2：待处理批次只出「放弃本批」，真应用过才出「撤销本次」 =====
+  check('P0-2 待处理未应用卡不含撤销入口、显示「放弃本批」；应用后才显示「撤销本次」', () => {
+    const entry = _opsEntry(['甲', '乙']);
+    try {
+      runCtx('harnessResultApplied = false;');
+      const pendingHtml = sandbox._harnessOpsCardHtml(entry, true);
+      if (!pendingHtml.includes('放弃本批') || !pendingHtml.includes('discardPendingHarnessBatch()')) {
+        throw new Error('未应用待处理卡缺「放弃本批」按钮');
+      }
+      if (pendingHtml.includes('undoGraphHarness()') || pendingHtml.includes('id="graphHarnessUndoBtn"')) {
+        throw new Error('未应用待处理卡仍渲染撤销本次入口');
+      }
+      runCtx('harnessResultApplied = true;');
+      const appliedHtml = sandbox._harnessOpsCardHtml(entry, true);
+      if (!appliedHtml.includes('撤销本次') || !appliedHtml.includes('undoGraphHarness()')) {
+        throw new Error('已应用批次缺撤销入口');
+      }
+      return true;
+    } finally {
+      runCtx('harnessResultApplied = false;');
+    }
+  });
+
+  check('P0-2 放弃本批：置 decision=discard、清预览与 diff 高亮，绝不调用画布撤销', () => {
+    const entry = _opsEntry(['甲']);
+    _withHistory(entry);
+    let hlClears = 0, pvClears = 0, undoCalls = 0;
+    sandbox.window.clearGraphDiffHighlights = () => { hlClears++; };
+    sandbox.window.clearGraphHarnessPreview = () => { pvClears++; };
+    sandbox.window.undoGraphAction = () => { undoCalls++; return Promise.resolve(true); };
+    try {
+      sandbox.discardPendingHarnessBatch();
+      const e = JSON.parse(runCtx('JSON.stringify(harnessHistory[0])'));
+      if (e.decision !== 'discard' || !(e.discardedAt > 0)) throw new Error('decision 未置 discard');
+      if (hlClears < 1 || pvClears < 1) throw new Error('放弃本批未清 diff 高亮/预览');
+      if (undoCalls !== 0) throw new Error('放弃本批误触发了画布撤销');
+      return true;
+    } finally {
+      delete sandbox.window.clearGraphDiffHighlights;
+      delete sandbox.window.clearGraphHarnessPreview;
+      delete sandbox.window.undoGraphAction;
+      runCtx('harnessHistory = [];');
+    }
+  });
+
+  // ===== P0-1：共享分段 helper 与依赖簇不拆 =====
+  check('P0-1 分段聚簇：跨 8 边界的新建节点与其依赖操作同段，且与渲染同源', () => {
+    const ops = [];
+    for (let i = 0; i < 7; i++) ops.push({ op: 'create_node', id: 'n' + i, label: 'N' + i });
+    ops.push({ op: 'create_node', id: 'n_bound', label: '边界节点' }); // idx 7
+    ops.push({ op: 'add_edge', from: 'n_bound', to: 'n0' }); // idx 8 依赖 idx 7 新建节点
+    ops.push({ op: 'create_node', id: 'n9', label: 'N9' }); // idx 9
+    const segs = sandbox._harnessComputeSegments(ops);
+    const segOf = (idx) => segs.findIndex(arr => arr.indexOf(idx) >= 0);
+    if (segOf(7) < 0 || segOf(7) !== segOf(8)) throw new Error('新建节点与依赖连线被拆到不同段：' + JSON.stringify(segs));
+    const flat = segs.flat().slice().sort((a, b) => a - b);
+    if (JSON.stringify(flat) !== JSON.stringify([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])) {
+      throw new Error('分段未覆盖全部原始下标：' + JSON.stringify(segs));
+    }
+    // 渲染 HTML 的下标顺序与分段函数逐段一致
+    const html = sandbox._harnessOpsCardHtml(_opsEntry(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], {
+      operations: ops,
+    }), true);
+    const domOrder = (html.match(/data-op-index="(\d+)"/g) || []).map(s => Number(s.match(/\d+/)[0]));
+    if (JSON.stringify(domOrder) !== JSON.stringify(segs.flat())) {
+      throw new Error('渲染顺序与执行分段函数不一致：' + JSON.stringify({ domOrder, segs }));
+    }
+    return true;
+  });
+
+  // ===== P1-3：依赖感知勾选 + 预览/diff 联动 + _selectedOps 无序配方 =====
+  check('P1-3 取消关键 op 级联取消依赖项；勾选节点自动补勾前置配方；同步刷新预览与高亮', () => {
+    const ops = [
+      { op: 'create_recipe', recipe_id: 'r_dep', recipe: { id: 'r_dep', name: 'R' } },
+      { op: 'create_node', id: 'c1', label: '实例', recipe_id: 'r_dep' },
+      { op: 'add_edge', from: 'c1', to: 'ext' },
+      { op: 'create_node', id: 'c2', label: '独立节点' },
+    ];
+    _withHistory(_opsEntry(['a', 'b', 'c', 'd'], { operations: ops }));
+    const prevRecipes = sandbox.getUserRecipes ? sandbox.getUserRecipes() : [];
+    sandbox.setUserRecipes([]);
+    let hlCalls = 0, pvCalls = 0;
+    sandbox.window.applyGraphDiffHighlights = () => { hlCalls++; };
+    sandbox.window.showGraphHarnessPreview = () => { pvCalls++; };
+    runCtx('window.__skipRender = 1; globalThis.__origRenderChat = _renderHarnessChat; _renderHarnessChat = function () {};');
+    try {
+      sandbox.toggleHarnessOpSelected({ checked: false, dataset: { opIndex: '0' } });
+      let sel = runCtx('JSON.stringify(harnessHistory[0].selectedOps)');
+      if (sel !== '[3]') throw new Error('取消 create_recipe 未级联取消依赖节点/边：' + sel);
+
+      sandbox.toggleHarnessOpSelected({ checked: true, dataset: { opIndex: '1' } });
+      sel = runCtx('JSON.stringify(harnessHistory[0].selectedOps)');
+      if (sel !== '[0,1,3]') throw new Error('勾选 create_node 未自动补勾其新建配方（保留已勾 3）：' + sel);
+      if (hlCalls < 2 || pvCalls < 2) throw new Error('勾选后未同步刷新 diff 高亮与画布预览');
+
+      sandbox.toggleHarnessOpSelected({ checked: false, dataset: { opIndex: '2' } });
+      return true;
+    } finally {
+      runCtx('_renderHarnessChat = globalThis.__origRenderChat; delete globalThis.__origRenderChat; delete globalThis.__skipRender;');
+      delete sandbox.window.applyGraphDiffHighlights;
+      delete sandbox.window.showGraphHarnessPreview;
+      sandbox.setUserRecipes(prevRecipes || []);
+      runCtx('harnessHistory = [];');
+    }
+  });
+
+  check('P1-3 _selectedOps 预收集全部选中配方（create_node 在 create_recipe 前也不误报）', () => {
+    const prevRecipes = sandbox.getUserRecipes ? sandbox.getUserRecipes() : [];
+    sandbox.setUserRecipes([]);
+    const ops = [
+      { op: 'create_node', label: '先放实例', recipe_id: 'r_order' },
+      { op: 'create_recipe', recipe_id: 'r_order', recipe: { id: 'r_order', name: '顺序配方' } },
+    ];
+    _withHistory(_opsEntry(['a', 'b'], { operations: ops, selectedOps: [0, 1] }));
+    try {
+      const sel = sandbox._selectedOps();
+      if (!Array.isArray(sel) || sel.length !== 2) throw new Error('乱序配方依赖被误拒：' + JSON.stringify(sel));
+      return true;
+    } finally {
+      sandbox.setUserRecipes(prevRecipes || []);
+      runCtx('harnessHistory = [];');
+    }
+  });
+
+  check('P1-3 完整 diff：保留截断对照类，同时提供「展开全文」完整原文与建议文', () => {
+    const longOld = '旧正文开头' + '甲'.repeat(80) + '旧文结尾标记XYZ';
+    const longNew = '新正文开头' + '乙'.repeat(90) + '新文结尾标记ABC';
+    return withStubs(sandbox.window, {
+      getGraphViewNodes: () => [{ id: 'n_diff', label: '原题', content: longOld }],
+    }, () => {
+      const html = sandbox._harnessOpDiffHtml({ op: 'update_node', id: 'n_diff', patch: { content: longNew } });
+      if (!html.includes('graph-harness-op-diff-old') || !html.includes('graph-harness-op-diff-new')) {
+        throw new Error('截断对照类丢失');
+      }
+      if (!html.includes('展开全文') || !html.includes('graph-harness-op-full-new')) throw new Error('缺展开全文结构');
+      if (!html.includes('旧文结尾标记XYZ') || !html.includes('新文结尾标记ABC')) throw new Error('完整原文/建议文未渲染');
+      if (html.includes('旧文结尾标记XYZ') && html.indexOf('旧文结尾标记XYZ') < html.indexOf('展开全文')) {
+        throw new Error('展开前截断预览不应已含全文尾部');
+      }
+      return true;
+    });
+  });
+
+  check('P2-6 流式结构化输出动态状态：按已到达完整 op 计数且不泄漏 JSON 原文', () => {
+    const label = sandbox._harnessStreamProgressLabel;
+    if (typeof label !== 'function') throw new Error('缺 _harnessStreamProgressLabel');
+    const partial = '<think>思考中</think>{"summary":"整理","operations":[{"op":"create_node","label":"A"},{"op":"update_node","id":"n1","patch":{"content":"含 { 花括号"}}],';
+    const txt = label(partial);
+    if (!txt.includes('已解析 2 条操作')) throw new Error('未按完整闭合对象计数：' + txt);
+    if (txt.includes('花括号') || txt.includes('"op"')) throw new Error('流式占位泄漏了 JSON 原文：' + txt);
+    const zero = label('```json\n{"summary":"x","operations":[{"op":"create_no');
+    if (zero !== '正在生成结构化操作方案…') throw new Error('0 条完整对象应回退原占位文案：' + zero);
     return true;
   });
 

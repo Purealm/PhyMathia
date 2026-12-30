@@ -1338,6 +1338,64 @@ class HarnessStreamReviewTest(RouteTestBase):
         self.assertEqual(result.get("model_calls"), 0)
         self.assertIn("empty snapshot", result["warnings"][0]["reason"])
 
+    def test_empty_snapshot_pure_creation_passes_defense(self):
+        # P1-5：空画布＋纯创建指令（无 preset/chat 模式）放行，模型真实被调用
+        from harness import api as harness_api
+        from harness import llm_runtime as llm_rt
+
+        async def fake_call(messages, model, max_tokens, **kwargs):
+            return {
+                "content": '{"summary":"已新建","operations":[{"op":"create_node","temp_id":"n1","kind":"human_note","label":"导数","content":"瞬时变化率","reason":"新建"}]}',
+                "tool_calls": [],
+            }
+
+        body = self._base_body(
+            stream=False,
+            instruction="帮我在画布上新建一个导数节点",
+            snapshot={"version": 1, "nodes": [], "edges": []},
+        )
+        with mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)), \
+             mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"), \
+             mock.patch.object(llm_rt, "_call_model", new=fake_call):
+            resp = self.client.post("/api/harness/graph/review", json=body)
+        self.assertEqual(resp.status_code, 200)
+        result = resp.json()
+        self.assertGreaterEqual(result.get("model_calls", 0), 1)
+        self.assertTrue(any(op.get("op") == "create_node" for op in result.get("operations", [])), result)
+
+    def test_empty_snapshot_explicit_flag_and_question_still_guarded(self):
+        from harness import api as harness_api
+        from harness import llm_runtime as llm_rt
+
+        calls = {"n": 0}
+
+        async def fake_call(messages, model, max_tokens, **kwargs):
+            calls["n"] += 1
+            return {"content": '{"summary":"ok","operations":[]}', "tool_calls": []}
+
+        # 显式 empty_create=True（前端标志）放行；疑问句「怎么新建」仍走空快照拦截
+        ok_body = self._base_body(
+            stream=False,
+            instruction="在空白画布从零开始",
+            empty_create=True,
+            snapshot={"version": 1, "nodes": [], "edges": []},
+        )
+        blocked_body = self._base_body(
+            stream=False,
+            instruction="怎么新建一个节点？",
+            snapshot={"version": 1, "nodes": [], "edges": []},
+        )
+        with mock.patch.object(harness_api, "_LOG_DIR", Path(self._td.name)), \
+             mock.patch.object(harness_api, "_USAGE_LOG", Path(self._td.name) / "usage.jsonl"), \
+             mock.patch.object(llm_rt, "_call_model", new=fake_call):
+            ok_res = self.client.post("/api/harness/graph/review", json=ok_body).json()
+            blocked_res = self.client.post("/api/harness/graph/review", json=blocked_body).json()
+        self.assertNotEqual(ok_res["summary"], "")
+        self.assertGreaterEqual(calls["n"], 1)
+        self.assertEqual(blocked_res["status"], "no_ops")
+        self.assertEqual(blocked_res["model_calls"], 0)
+        self.assertIn("快照为空", blocked_res["summary"])
+
 
 class SessionDeleteCleanupTest(RouteTestBase):
     """删除会话的完整清理 + 知识入库孤儿闸门（09-23「已删除的画布」孤岛修复）。

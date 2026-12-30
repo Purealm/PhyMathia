@@ -67,6 +67,63 @@
   // 阶段1-3：ops 超过 8 条 → 清单按 8 条一段分段渲染，每段带「应用本段」。
   const HARNESS_SEGMENT_OPS = 8;
 
+  // P0-1：分段渲染与分段应用共用的同源分段计算。
+  // 规则：以「新建节点（create_node / create_eval_node）」为锚，凡引用本批新建节点
+  // 的操作（add_edge/update_node/delete_node/后续 create_eval_node 等）与它并成同一簇，
+  // 打包时簇不拆散；10 个互不依赖的 create_node 仍按 8+2 切成两段。
+  function _harnessComputeSegments(ops) {
+    const list = Array.isArray(ops) ? ops : [];
+    if (!list.length) return [];
+    const creatorById = new Map();
+    list.forEach((op, i) => {
+      if (!op) return;
+      const name = op.op || op.type || '';
+      if (name !== 'create_node' && name !== 'create_eval_node') return;
+      [op.assigned_id, op.id, op.temp_id].forEach(id => {
+        const key = String(id || '');
+        if (key && !creatorById.has(key)) creatorById.set(key, i);
+      });
+    });
+    const parent = list.map((_, i) => i);
+    const find = (x) => { let r = x; while (parent[r] !== r) r = parent[r]; return r; };
+    const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb); };
+    list.forEach((op, i) => {
+      if (!op) return;
+      const name = op.op || op.type || '';
+      const refIds = [];
+      const parts = typeof _edgeParts === 'function' ? _edgeParts(op.edge_key || op.key) : null;
+      if (name === 'add_edge' || name === 'remove_edge' || name === 'update_edge') {
+        refIds.push(parts ? parts.from : op.from, parts ? parts.to : op.to);
+      } else if (name === 'create_eval_node') {
+        refIds.push(parts ? parts.from : (op.target_node_id || op.target || op.from));
+      } else if (name === 'update_node' || name === 'delete_node' || name === 'restore_node') {
+        refIds.push(op.id || op.node_id);
+      }
+      refIds.forEach(id => {
+        const anchor = creatorById.get(String(id || ''));
+        if (anchor !== undefined && anchor !== i) union(i, anchor);
+      });
+    });
+    const groupsByRoot = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const r = find(i);
+      if (!groupsByRoot.has(r)) groupsByRoot.set(r, []);
+      groupsByRoot.get(r).push(i);
+    }
+    const groups = Array.from(groupsByRoot.values()).sort((a, b) => a[0] - b[0]);
+    const segments = [];
+    let cur = [];
+    for (const group of groups) {
+      if (cur.length && cur.length + group.length > HARNESS_SEGMENT_OPS) {
+        segments.push(cur);
+        cur = [];
+      }
+      cur = cur.concat(group);
+    }
+    if (cur.length) segments.push(cur);
+    return segments;
+  }
+
   function _harnessOpsCardHtml(entry, isCurrent) {
     const ops = Array.isArray(entry.operations) ? entry.operations : [];
     if (!ops.length) return '';
@@ -109,17 +166,17 @@
     // 阶段1-3：超过 HARNESS_SEGMENT_OPS 条 → 分段渲染（段内平铺，不再按类型分组；
     // ≤8 条的批次保持 T100 的类型分组渲染不变——冻结契约不惊动既有冒烟）
     if (ops.length > HARNESS_SEGMENT_OPS) {
-      const segTotal = Math.ceil(ops.length / HARNESS_SEGMENT_OPS);
+      const segments = _harnessComputeSegments(ops);
+      const segTotal = segments.length;
       html += '<div class="graph-harness-oplist graph-harness-oplist-segmented">'
-        + Array.from({ length: segTotal }, (_, seg) => {
-          const start = seg * HARNESS_SEGMENT_OPS;
-          const segOps = ops.slice(start, start + HARNESS_SEGMENT_OPS);
-          const segApplied = segOps.every((_, k) => appliedSet.has(start + k));
-          const segPending = segOps.some((_, k) => !appliedSet.has(start + k));
+        + segments.map((segIndices, seg) => {
+          const segOps = segIndices.map(i => ops[i]);
+          const segApplied = segIndices.every(i => appliedSet.has(i));
+          const segPending = segIndices.some(i => !appliedSet.has(i));
           return '<div class="graph-harness-segment">'
             + '<div class="graph-harness-op-group-title">第 ' + (seg + 1) + '/' + segTotal
             + ' 段（' + segOps.length + ' 条' + (segApplied ? '，已应用' : '') + '）</div>'
-            + segOps.map((op, k) => _harnessOpRowHtml(op, start + k, ops, isCurrent, picked, recipeActionsLive, appliedSet)).join('')
+            + segIndices.map(i => _harnessOpRowHtml(ops[i], i, ops, isCurrent, picked, recipeActionsLive, appliedSet)).join('')
             + (isCurrent && entry.decision === 'pending' && segPending
               ? '<div class="graph-harness-segment-actions">'
                 + '<button type="button" onclick="applyHarnessSegment(' + seg + ')"'
@@ -144,10 +201,16 @@
         + '</div>';
     }
     if (isCurrent && entry.decision === 'pending') {
+      // P0-2：未应用的待确认批次绝不给「撤销本次」（点了会撤到上一批或用户手改），
+      // 只给「放弃本批」；只有本批确实应用过（或部分段已生效）才出现撤销入口。
+      const batchHasApplied = harnessResultApplied || (Array.isArray(entry.appliedOps) && entry.appliedOps.length > 0);
+      const thirdBtn = batchHasApplied
+        ? '<button type="button" id="graphHarnessUndoBtn" onclick="undoGraphHarness()" title="撤销本次全部修改">撤销本次</button>'
+        : '<button type="button" id="graphHarnessDiscardBatchBtn" onclick="discardPendingHarnessBatch()" title="放弃这批建议，不改画布">放弃本批</button>';
       html += '<div class="graph-harness-apply-actions" id="graphHarnessApplyActions">'
         + '<button type="button" id="graphHarnessApplySelectedBtn" onclick="applySelectedGraphHarness()" title="应用勾选的操作">应用所选</button>'
         + '<button type="button" id="graphHarnessApplyAllBtn" onclick="applyGraphHarness()" title="应用全部操作">应用全部</button>'
-        + '<button type="button" id="graphHarnessUndoBtn" onclick="undoGraphHarness()" title="撤销本次全部修改">撤销本次</button>'
+        + thirdBtn
         + '</div>';
     } else if (!isCurrent) {
       // T124：标注放「应用所选」在当前批次的位置——两相对照，为何这批没有按钮一目了然
@@ -182,6 +245,7 @@
     }
     const patch = (op.patch && typeof op.patch === 'object') ? op.patch : {};
     const lines = [];
+    const fullLines = [];
     const fields = [['label', '标题'], ['content', '正文'], ['formula', '公式']];
     for (const pair of fields) {
       const k = pair[0];
@@ -194,9 +258,17 @@
       if (String(prev) === String(next)) continue;
       lines.push('<span class="graph-harness-op-diff-old">' + label + '：' + _escapeHtml(clip(prev, 50)) + '</span>'
         + '<span class="graph-harness-op-diff-new">' + label + ' → ' + _escapeHtml(clip(next, 50)) + '</span>');
+      fullLines.push('<div class="graph-harness-op-full-item"><div class="graph-harness-op-full-label">'
+        + _escapeHtml(label) + ' · 原文</div><div class="graph-harness-op-full-old">'
+        + _escapeHtml(String(prev || '（空）')) + '</div><div class="graph-harness-op-full-label">'
+        + _escapeHtml(label) + ' · 建议文</div><div class="graph-harness-op-full-new">'
+        + _escapeHtml(String(next)) + '</div></div>');
     }
     if (!lines.length) return '';
-    return '<span class="graph-harness-op-diff">' + lines.join('') + '</span>';
+    // P1-3：保留 50 字截断速览，另附第二层 <details> 展开完整原文→建议文（不占额外行高）。
+    return '<span class="graph-harness-op-diff">' + lines.join('') + '</span>'
+      + '<details class="graph-harness-op-full-diff"><summary>展开全文</summary>'
+      + '<div class="graph-harness-op-full-body">' + fullLines.join('') + '</div></details>';
   }
 
   // T242 配套：已落库的配方操作行内联「✎ 微调」「＋ 放上画布」直达入口——
@@ -337,17 +409,104 @@
   // 勾选写回历史条目（而不是留在 DOM 里）：_renderHarnessChat 是整块 innerHTML 重写，
   // 勾选状态只存 DOM 的话，任何一次后台落盘（提交反馈、保留/删除建议）都会把用户
   // 精心取消的条目重新勾回全选。同时也顺带修掉多批次共存时 data-op-index 跨卡串味。
+  // P1-3：操作在批次内的「前置依赖」下标（create_node 被后续 add_edge/update_node 等引用；
+  // create_node/update_recipe 引用的 recipe_id 对应本批 create_recipe）。
+  function _harnessOpBatchDeps(index, ops) {
+    const op = ops[index];
+    if (!op) return [];
+    const deps = new Set();
+    const name = op.op || op.type || '';
+    const refIds = new Set();
+    const parts = typeof _edgeParts === 'function' ? _edgeParts(op.edge_key || op.key) : null;
+    if (name === 'add_edge' || name === 'remove_edge' || name === 'update_edge') {
+      [parts ? parts.from : op.from, parts ? parts.to : op.to].forEach(v => { if (v) refIds.add(String(v)); });
+    } else if (name === 'create_eval_node') {
+      const from = parts ? parts.from : (op.target_node_id || op.target || op.from);
+      if (from) refIds.add(String(from));
+    } else if (name === 'update_node' || name === 'delete_node') {
+      if (op.id) refIds.add(String(op.id));
+    }
+    if (refIds.size) {
+      ops.forEach((other, j) => {
+        if (j === index || !other) return;
+        const otherName = other.op || other.type || '';
+        if (otherName !== 'create_node' && otherName !== 'create_eval_node') return;
+        const ids = [other.assigned_id, other.id, other.temp_id].filter(Boolean).map(String);
+        if (ids.some(id => refIds.has(id))) deps.add(j);
+      });
+    }
+    const rid = String(op.recipe_id || op.recipeId || '');
+    if (rid && (name === 'create_node' || name === 'update_recipe')) {
+      ops.forEach((other, j) => {
+        if (j === index || !other || (other.op || other.type) !== 'create_recipe') return;
+        const otherRid = String(other.recipe_id || (other.recipe && other.recipe.id) || '');
+        if (otherRid === rid) deps.add(j);
+      });
+    }
+    return Array.from(deps).sort((a, b) => a - b);
+  }
+
   function toggleHarnessOpSelected(box) {
     const entry = _harnessCurrentOpsEntry();
     if (!entry || !box) return;
     const ops = Array.isArray(entry.operations) ? entry.operations : [];
-    const picked = [];
-    ops.forEach((op, index) => {
-      const node = document.querySelector('.graph-harness-oplist input[data-op-index="' + index + '"]');
-      if (node && node.checked) picked.push(index);
-    });
-    entry.selectedOps = picked;
+    const rawIdx = (box.dataset && box.dataset.opIndex !== undefined) ? box.dataset.opIndex
+      : (typeof box.getAttribute === 'function' ? box.getAttribute('data-op-index') : NaN);
+    const changedIdx = Number(rawIdx);
+    if (!Number.isInteger(changedIdx) || changedIdx < 0 || changedIdx >= ops.length) return;
+    const appliedSet = new Set(Array.isArray(entry.appliedOps) ? entry.appliedOps : []);
+    const pickedSet = new Set(Array.isArray(entry.selectedOps)
+      ? entry.selectedOps
+      : ops.map((_, i) => i));
+    appliedSet.forEach(i => pickedSet.delete(i));
+
+    if (box.checked) {
+      // 勾上：沿依赖闭包自动补勾前置 create_node / create_recipe（跳过已应用下标）
+      const queue = [changedIdx];
+      pickedSet.add(changedIdx);
+      while (queue.length) {
+        const cur = queue.shift();
+        for (const dep of _harnessOpBatchDeps(cur, ops)) {
+          if (appliedSet.has(dep) || pickedSet.has(dep)) continue;
+          pickedSet.add(dep);
+          queue.push(dep);
+        }
+      }
+    } else {
+      // 取消：反向级联取消所有（传递）依赖它的操作
+      const removed = new Set([changedIdx]);
+      pickedSet.delete(changedIdx);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        ops.forEach((_, j) => {
+          if (!pickedSet.has(j) || removed.has(j)) return;
+          if (_harnessOpBatchDeps(j, ops).some(d => removed.has(d))) {
+            removed.add(j);
+            pickedSet.delete(j);
+            changed = true;
+          }
+        });
+      }
+    }
+    entry.selectedOps = Array.from(pickedSet).sort((a, b) => a - b);
+
+    // P1-3：勾选变化同步刷新 diff 高亮、画布预览与勾选框状态（仅限绑定画布一致且为当前批次）。
+    const previewOps = entry.selectedOps.filter(i => i >= 0 && i < ops.length).map(i => ops[i]).filter(Boolean);
+    const originCanvasId = (entry._binding && (entry._binding.targetCanvasId || entry._binding.sessionId)) || entry.targetCanvasId || '';
+    const canvasOk = !originCanvasId || originCanvasId === _sessionId();
+    if (entry === _harnessCurrentOpsEntry() && canvasOk) {
+      if (typeof window.applyGraphDiffHighlights === 'function') {
+        window.applyGraphDiffHighlights(previewOps);
+      }
+      if (typeof window.showGraphHarnessPreview === 'function' && !(entry.confirmText && !entry.confirmed)) {
+        const preview = _buildHarnessPreview(previewOps);
+        window.__lastHarnessPreview = preview;
+        window.showGraphHarnessPreview(preview.nodes, preview.edges);
+      }
+    }
     if (typeof _saveHarnessHistory === 'function') _saveHarnessHistory();
+    if (typeof _renderHarnessChat === 'function') _renderHarnessChat();
   }
 
   // 最新一条「待处理且带操作」的助手条目——勾选与应用都锚在它身上
@@ -372,8 +531,12 @@
     const applied = Array.isArray(entry.appliedOps) ? entry.appliedOps : [];
     const selected = indices.filter(i => applied.indexOf(i) < 0).map(i => ops[i]).filter(Boolean);
     const availableRecipes = new Set(typeof getUserRecipes === 'function' ? getUserRecipes().map(recipe => recipe.id) : []);
+    // P1-3：先预收集本次选中里全部 create_recipe（与遍历顺序无关，不修改配方库），
+    // 再校验 create_node 的 recipe_id——create_node 排在 create_recipe 前面也不再误报缺配方。
     for (const op of selected) {
       if ((op.op || op.type) === 'create_recipe') availableRecipes.add(op.recipe_id || (op.recipe && op.recipe.id));
+    }
+    for (const op of selected) {
       if ((op.op || op.type) === 'create_node' && op.recipe_id && !availableRecipes.has(op.recipe_id)) {
         _setHarnessStatus('请同时勾选这个节点依赖的新建配方，或先保存配方后再放置节点。', 'error');
         return null;
@@ -594,6 +757,15 @@
       }
     });
 
+    // P0-1：预览连线同样只画端点可解析的边（已有节点或本批新建节点），不画悬空连线。
+    const previewableIds = new Set(existingIds);
+    (ops || []).forEach(op => {
+      const name = op && (op.op || op.type || '');
+      if (name === 'create_node' || name === 'create_eval_node') {
+        const id = op.assigned_id || op.id || op.temp_id;
+        if (id) previewableIds.add(id);
+      }
+    });
     (ops || []).forEach(op => {
       const name = op.op || op.type || '';
       if (name === 'create_eval_node') {
@@ -601,6 +773,7 @@
         const parts = _edgeParts(op.edge_key || op.key);
         const from = parts ? parts.from : (op.target_node_id || op.target || op.from);
         const to = parts ? parts.to : id;
+        if (!from || !previewableIds.has(from) || !previewableIds.has(to)) return;
         const fromPort = (parts ? parts.fromPort : op.fromPort) || 'out-0';
         const toPort = (parts ? parts.toPort : op.toPort) || 'in-0';
         addEdge(from, to, fromPort, toPort, '评价', '评价');
@@ -608,6 +781,7 @@
         const parts = _edgeParts(op.edge_key || op.key);
         const from = parts ? parts.from : op.from;
         const to = parts ? parts.to : op.to;
+        if (!from || !to || !previewableIds.has(from) || !previewableIds.has(to)) return;
         const fromPort = (parts ? parts.fromPort : op.fromPort) || 'out-0';
         const toPort = (parts ? parts.toPort : op.toPort) || 'in-0';
         addEdge(from, to, fromPort, toPort, op.relation, op.label);

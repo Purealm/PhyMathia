@@ -1502,6 +1502,51 @@ def _parse_plan_output(
     }
 
 
+def _normal_op_hits_focus(op: Dict[str, Any], focus_set: set) -> bool:
+    """P1-4：normal 阶段单条 op 是否触碰/命中 focus 节点（按 op 类型取真实目标与端点）。"""
+    if not isinstance(op, dict):
+        return False
+    name = str(op.get("op") or op.get("type") or "")
+    refs = []
+    if name in ("update_node", "delete_node", "restore_node"):
+        refs.append(op.get("id") or op.get("node_id"))
+    elif name in ("add_edge", "remove_edge", "update_edge"):
+        refs.extend([op.get("from"), op.get("to")])
+    elif name == "create_eval_node":
+        refs.append(op.get("target_node_id") or op.get("target") or op.get("from"))
+    edge_key = str(op.get("edge_key") or op.get("key") or "")
+    if edge_key and "->" in edge_key:
+        left, right = edge_key.split("->", 1)
+        refs.extend([left.rsplit(":", 1)[0] if ":" in left else left,
+                     right.rsplit(":", 1)[0] if ":" in right else right])
+    return any(r and str(r) in focus_set for r in refs)
+
+
+def _is_valid_confirm_restatement(text: Any, allowed_names=None) -> bool:
+    """P1-4：复述确认文本校验——非空、限长（拒绝 800 字长篇/思考泄漏）、非机器文本、
+    无 JSON/代码/schema 键名；若带「…」引用节点名，不得出现快照/方案外的伪造标题。
+    静默降级策略不变：校验不过就不带 confirm 字段，直接出操作清单。"""
+    t = str(text or "").strip()
+    if not t or len(t) > 160:
+        return False
+    if _looks_like_machine_text(t):
+        return False
+    # JSON 括号/代码围栏/键值结构或内部 op/schema 键名
+    if re.search(r"[{}\[\]`]|\"\s*\w+\s*\"\s*:", t):
+        return False
+    if re.search(r"\b(?:create_node|update_node|delete_node|add_edge|remove_edge|update_edge|temp_id|recipe_id|edge_key|operations|summary)\b", t):
+        return False
+    names = {str(n).strip() for n in (allowed_names or []) if str(n or "").strip()}
+    if names:
+        for quoted in re.findall(r"「([^」]+)」", t):
+            q = quoted.strip()
+            if not q:
+                return False
+            if q not in names and not any(q in n or n in q for n in names if len(n) >= 2):
+                return False
+    return True
+
+
 def _enforce_phase_gates(
     raw_ops: list, phase: str, instruction: str, summary: str,
     current: Dict[str, Any], full_snapshot: Dict[str, Any], focus_node_ids,
@@ -1636,16 +1681,19 @@ def _enforce_phase_gates(
             }], []
 
     if phase == "normal" and raw_ops and focus_set and attempt < retries:
-        upd = [op for op in raw_ops if op.get("op") == "update_node"]
-        if upd and not any(str(op.get("id")) in focus_set for op in upd):
+        # P1-4：不再只盯 update_node——delete_node/边类端点/create_eval_node 等任一
+        # 命中 focus（含「新建节点 add_edge from focus」）即算遵从；全批零命中才重试。
+        if not any(_normal_op_hits_focus(op, focus_set) for op in raw_ops):
             focus_labels = [
                 str(n.get("label") or n.get("id"))
                 for n in current.get("nodes") or []
                 if str(n.get("id")) in focus_set
             ]
+            has_upd = any(isinstance(op, dict) and op.get("op") == "update_node" for op in raw_ops)
+            first_op = next((str(op.get("op")) for op in raw_ops if isinstance(op, dict) and op.get("op")), "operation")
             return raw_ops, summary, [{
                 "index": "normal",
-                "op": "update_node",
+                "op": "update_node" if has_upd else first_op,
                 "reason": "修改目标未命中用户指定的重点节点（"
                           + "、".join(focus_labels) + "）。请改为修改这些节点",
             }], []
@@ -1989,9 +2037,17 @@ async def _finalize_review_result(
                 resolved_model, 400,
             )
             text_confirm, _only = consume_model_output(raw_confirm)
-            text_confirm = _clamp_display_summary(text_confirm)
-            if text_confirm and not _looks_like_machine_text(text_confirm):
-                confirm_text = text_confirm
+            # P1-4：不做 800 字截断后硬塞——超长按不合格静默降级；同时校验机器文本/
+            # JSON schema/伪造「节点名」，通过校验才出确认卡。
+            allowed_names = [v for v in label_map.values() if v]
+            for op in final_ops:
+                if isinstance(op, dict):
+                    for k in ("label", "title"):
+                        if op.get(k):
+                            allowed_names.append(str(op.get(k)))
+            allowed_names.extend(re.findall(r"「([^」]+)」", str(instruction or "")))
+            if _is_valid_confirm_restatement(text_confirm, allowed_names):
+                confirm_text = str(text_confirm).strip()
         except Exception:
             confirm_text = ""
         if confirm_text:

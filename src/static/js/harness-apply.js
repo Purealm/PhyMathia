@@ -13,6 +13,15 @@
   function _harnessOpSkipped(op) { return { status: 'skipped', op: op }; }
   function _harnessOpFailed(op) { return { status: 'failed', op: op }; }
 
+  // P0-1：端点存在性判定（已有图节点 nodeById 或本批前面已建进 state.customNodes 的节点）。
+  // 供 add_edge / create_eval_node 在任何副作用发生前预校验。
+  function _harnessNodeKnown(id, state, nodeById) {
+    if (!id) return false;
+    if (state && state.harnessDeleted && state.harnessDeleted[id]) return false;
+    if (nodeById && typeof nodeById.has === 'function' && nodeById.has(id)) return true;
+    return !!(state && Array.isArray(state.customNodes) && state.customNodes.some(node => node && node.id === id));
+  }
+
   function _applyOneHarnessOp(op, state, nodeById) {
     const opName = op.op || op.type || '';
     // ---- 配方库操作（P3 创造模式）：落前端配方库（localStorage＋服务端镜像），不动图 ----
@@ -69,11 +78,15 @@
     }
     if (name === 'create_eval_node') {
       const id = op.assigned_id || op.id || op.temp_id;
+      if (!id) return _harnessOpSkipped(op);
+      const parts = _edgeParts(op.edge_key || op.key);
+      const from = parts ? parts.from : (op.target_node_id || op.target || op.from);
+      // P0-1：from 指定了就必须真实存在，且在 _prepareHarnessNodeReuse / push 之前判定；
+      // from 留空仍允许独立创建评价节点（from 可选的既有语义不变）。
+      if (from && !_harnessNodeKnown(from, state, nodeById)) return _harnessOpSkipped(op);
       if (!_prepareHarnessNodeReuse(id, state)) return _harnessOpSkipped(op);
       const pos = _previewNodePosition(id) || _nextNodePosition(state.customNodes.length);
       state.customNodes.push(_newAiEvalNode(id, op, pos));
-      const parts = _edgeParts(op.edge_key || op.key);
-      const from = parts ? parts.from : (op.target_node_id || op.target || op.from);
       const to = parts ? parts.to : id;
       if (from && to) {
         const fromPort = (parts ? parts.fromPort : op.fromPort) || 'out-0';
@@ -174,6 +187,13 @@
       const from = parts ? parts.from : op.from;
       const to = parts ? parts.to : op.to;
       if (!from || !to) return _harnessOpSkipped(op);
+      // P0-1：两端都必须存在（含本批前面刚建的节点），在模块输入口顺延/端口计数改动之前拦截。
+      if (!_harnessNodeKnown(from, state, nodeById) || !_harnessNodeKnown(to, state, nodeById)) {
+        const fp0 = (parts ? parts.fromPort : op.fromPort) || 'out-0';
+        const tp0 = (parts ? parts.toPort : op.toPort) || 'in-0';
+        const key0 = _edgeKey({ from, fromPort: fp0, to, toPort: tp0 });
+        return _harnessOpSkipped(Object.assign({}, op, { from, to, edge_key: key0, key: key0 }));
+      }
       const fromPort = (parts ? parts.fromPort : op.fromPort) || 'out-0';
       let toPort = (parts ? parts.toPort : op.toPort) || 'in-0';
       const targetNode = nodeById.get(to) || (state.customNodes || []).find(item => item.id === to);
@@ -402,6 +422,12 @@
     const recipesBefore = hasRecipeOps && typeof getUserRecipes === 'function' ? getUserRecipes().slice() : null;
     const results = ops.map(op => _applyOneHarnessOp(op, work, nodeById));
     const appliedOps = results.filter(item => item && item.status === 'applied').map(item => item.op);
+    // P0-1：与 appliedOps 一一对应的「本次传入数组下标」，分段时经 batchOpts.indices
+    // 换算回 entry.operations 的原始下标——被 skipped 的 op 绝不记进 entry.appliedOps。
+    const appliedPositions = [];
+    results.forEach((item, idx) => {
+      if (item && item.status === 'applied') appliedPositions.push(idx);
+    });
     const skippedCount = results.length - appliedOps.length;
     if (!appliedOps.length) {
       // 一条都没生效：画布一字未动（skipped/failed 分支保证零副作用），不动撤销点、
@@ -502,8 +528,11 @@
     if (batchOpts && batchOpts.segment) {
       const entry = batchOpts.entry;
       if (entry) {
-        entry.appliedOps = (Array.isArray(entry.appliedOps) ? entry.appliedOps : [])
-          .concat(batchOpts.indices || []);
+        const passedIndices = Array.isArray(batchOpts.indices) ? batchOpts.indices : [];
+        const realIndices = appliedPositions.map(p => passedIndices[p]).filter(i => typeof i === 'number' && i >= 0);
+        entry.appliedOps = Array.from(new Set(
+          (Array.isArray(entry.appliedOps) ? entry.appliedOps : []).concat(realIndices)
+        )).sort((a, b) => a - b);
         const freshVersion = _harnessGraphVersion(_harnessBoundSid());
         if (harnessResult && harnessResult._binding) harnessResult._binding.graphVersion = freshVersion;
         if (harnessResult && harnessResult._binding) entry._binding = harnessResult._binding;
@@ -586,9 +615,8 @@
     _applyOps(selected, false, 'selected');
   }
 
-  // 阶段1-3（2026-10-19）大批拆段：只应用第 segIndex 段（HARNESS_SEGMENT_OPS 条一段，
-  // 与 harness-preview.js 的分段渲染同口径）。段内引用的配方若建在别的段，自动把
-  // 那条 create_recipe 并进本段（配方落库幂等，不并会过不了实时库预检）。
+  // 阶段1-3（2026-10-19）大批拆段：只应用第 segIndex 段。分段边界与预览渲染同源，
+  // 统一走 _harnessComputeSegments（不把新建节点与依赖它的操作拆到两段）。
   function applyHarnessSegment(segIndex) {
     if (phyIsReadonly()) { phyReadonlyBlock('应用本段'); return; }
     if (harnessBusy) { _setHarnessStatus('请等当前生成结束再应用。', 'ok'); return; }
@@ -596,43 +624,48 @@
     const entry = _harnessCurrentOpsEntry();
     const ops = entry && Array.isArray(entry.operations) ? entry.operations : [];
     if (!ops.length) return;
-    const SEG = 8;
+    const segments = typeof _harnessComputeSegments === 'function'
+      ? _harnessComputeSegments(ops)
+      : [ops.map((_, i) => i)];
     const segIndexSafe = Math.max(0, Math.floor(Number(segIndex) || 0));
-    const start = segIndexSafe * SEG;
-    const segIdx = [];
-    for (let i = start; i < Math.min(start + SEG, ops.length); i++) segIdx.push(i);
+    const segIdx = segments[segIndexSafe] || [];
+    if (!segIdx.length) return;
     const applied = Array.isArray(entry.appliedOps) ? entry.appliedOps : [];
     const fresh = segIdx.filter(i => applied.indexOf(i) < 0);
     if (!fresh.length) {
       _setHarnessStatus('这一段已经应用过了。', 'ok');
       return;
     }
-    // 配方依赖并段：本段 create_node 引用的 recipe_id 若其 create_recipe 在别的
-    // 未应用段里，把那条一起带上（放实例离不开配方落库）
+    // 配方依赖并段：available 只以实时配方库（加本段/已应用段即将或已经落库的
+    // create_recipe）为基准；本段引用、实时库没有、且 create_recipe 在未应用段的，
+    // 把那条 create_recipe 拉进本段并排在 fresh 之前（保证预检按序先见配方）。
     const needRecipeIds = new Set();
     fresh.forEach(i => {
       const op = ops[i] || {};
-      if ((op.op || op.type) === 'create_node' && op.recipe_id) needRecipeIds.add(op.recipe_id);
+      const rid = op.recipe_id || op.recipeId;
+      if ((op.op || op.type) === 'create_node' && rid) needRecipeIds.add(String(rid));
     });
-    const available = new Set(typeof getUserRecipes === 'function' ? getUserRecipes().map(r => r.id) : []);
-    ops.forEach((op, i) => {
-      if ((op.op || op.type) === 'create_recipe') {
-        available.add(op.recipe_id || (op.recipe && op.recipe.id));
-      }
-    });
-    fresh.forEach(i => {
-      const op = ops[i] || {};
-      if ((op.op || op.type) !== 'create_recipe') return;
+    const available = new Set(typeof getUserRecipes === 'function'
+      ? getUserRecipes().map(r => String((r && r.id) || '')).filter(Boolean) : []);
+    const addRecipeId = (op) => {
       const rid = op.recipe_id || (op.recipe && op.recipe.id);
-      if (rid) available.add(rid);
+      if (rid) available.add(String(rid));
+    };
+    fresh.forEach(i => { if ((ops[i] || {}).op === 'create_recipe' || (ops[i] || {}).type === 'create_recipe') addRecipeId(ops[i]); });
+    applied.forEach(i => {
+      const op = ops[i];
+      if (op && (op.op || op.type) === 'create_recipe') addRecipeId(op);
     });
     const extraIdx = [];
     ops.forEach((op, i) => {
       if ((op.op || op.type) !== 'create_recipe' || applied.indexOf(i) >= 0 || fresh.indexOf(i) >= 0) return;
       const rid = op.recipe_id || (op.recipe && op.recipe.id);
-      if (rid && needRecipeIds.has(rid) && !available.has(rid)) extraIdx.push(i);
+      if (rid && needRecipeIds.has(String(rid)) && !available.has(String(rid))) {
+        extraIdx.push(i);
+        available.add(String(rid));
+      }
     });
-    const finalIdx = fresh.concat(extraIdx);
+    const finalIdx = extraIdx.concat(fresh);
     _applyOps(finalIdx.map(i => ops[i]).filter(Boolean), false, 'selected', '',
       { segment: true, entry, indices: finalIdx });
   }
@@ -646,39 +679,75 @@
       if (typeof showToast === 'function') showToast(msg);
       return;
     }
-    harnessLastAppliedOps = [];
-    harnessLastAppliedBeforeSnapshot = null;
+    // P0-2：先核对统一时间线栈顶归属——栈顶是用户手改/无归属动作时不静默撤掉，
+    // 也不提前清空 harnessLastAppliedOps（撤销失败/被拒时原撤销点必须保住）。
+    if (typeof _peekGraphUndoMeta === 'function') {
+      const peek = _peekGraphUndoMeta();
+      if (!peek) {
+        _setHarnessStatus('当前没有可撤销的历史记录', 'error');
+        return;
+      }
+      if (!peek.isPhi) {
+        const msg = '画布最新一步不是 Φ 已应用的修改（可能是手动编辑或其它操作），本次未撤销；请到「修改历史」手动回滚';
+        _setHarnessStatus(msg, 'warning');
+        if (typeof showToast === 'function') showToast('最新一步非 Φ 修改，未撤销');
+        return;
+      }
+      const curPhiId = (typeof _phiId === 'function' ? _phiId() : '') || '';
+      if (peek.phiSessionId && curPhiId && peek.phiSessionId !== curPhiId) {
+        _setHarnessStatus('最新可撤销记录属于另一个 Φ 会话，本次未撤销', 'error');
+        return;
+      }
+      Promise.resolve(window.undoGraphAction({ phiOnly: true, entryId: peek.entryId || '' })).then((didUndo) => {
+        if (didUndo === false) {
+          _setHarnessStatus('当前没有可撤销的历史记录（或栈顶已变化）', 'error');
+          return;
+        }
+        harnessLastAppliedOps = [];
+        harnessLastAppliedBeforeSnapshot = null;
+        _afterPhiTimelineUndo();
+      }).catch(() => {
+        _setHarnessStatus('撤销失败，请从画布「修改历史」面板手动回滚', 'error');
+      });
+      return;
+    }
     if (typeof window.undoGraphAction === 'function') {
       // A-5：退役 harnessCheckpoint 撤销源，统一走 T365 时间线撤销。
-      Promise.resolve(window.undoGraphAction()).then((didUndo) => {
+      Promise.resolve(window.undoGraphAction({ phiOnly: true })).then((didUndo) => {
         if (didUndo === false) {
           _setHarnessStatus('当前没有可撤销的历史记录', 'error');
           return;
         }
-        if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
-        if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
-        _setHarnessStatus('已通过统一时间线撤销上一步修改', 'ok');
-        harnessPhiCelebrate = true;
-        _setPhiMode('celebrate');
-        window.setTimeout(() => {
-          if (!harnessBusy) _setPhiMode(harnessPhiError ? 'error' : 'idle');
-        }, 2600);
-        harnessResultApplied = false;
-        const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
-        if (applySelectedBtn) applySelectedBtn.disabled = false;
-        const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
-        if (applyAllBtn) applyAllBtn.disabled = false;
-        _harnessEffectiveAppliedBatches().then(batches => {
-          const last = batches.length ? batches[batches.length - 1] : null;
-          if (last && Number(last.seq) > 0) return _reportHarnessUndo(Number(last.seq));
-          return null;
-        }).catch(() => {});
+        harnessLastAppliedOps = [];
+        harnessLastAppliedBeforeSnapshot = null;
+        _afterPhiTimelineUndo();
       }).catch(() => {
         _setHarnessStatus('撤销失败，请从画布「修改历史」面板手动回滚', 'error');
       });
       return;
     }
     _setHarnessStatus('没有可撤销的统一时间线记录', 'error');
+  }
+
+  function _afterPhiTimelineUndo() {
+    if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
+    if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
+    _setHarnessStatus('已通过统一时间线撤销上一步修改', 'ok');
+    harnessPhiCelebrate = true;
+    _setPhiMode('celebrate');
+    window.setTimeout(() => {
+      if (!harnessBusy) _setPhiMode(harnessPhiError ? 'error' : 'idle');
+    }, 2600);
+    harnessResultApplied = false;
+    const applySelectedBtn = document.getElementById('graphHarnessApplySelectedBtn');
+    if (applySelectedBtn) applySelectedBtn.disabled = false;
+    const applyAllBtn = document.getElementById('graphHarnessApplyAllBtn');
+    if (applyAllBtn) applyAllBtn.disabled = false;
+    _harnessEffectiveAppliedBatches().then(batches => {
+      const last = batches.length ? batches[batches.length - 1] : null;
+      if (last && Number(last.seq) > 0) return _reportHarnessUndo(Number(last.seq));
+      return null;
+    }).catch(() => {});
   }
 
   // ===== T96 会话事件日志：应用/撤销上报与撤销时间线（2026-09-30）=====
@@ -950,9 +1019,23 @@
       _removeEvalNodesByIds(alive);
     }
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
+    if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
     entry.decision = 'discard';
     entry.discardedAt = Date.now();
     _saveHarnessHistory().then(_renderHarnessChat);
+  }
+
+  // P0-2：待处理操作卡的「放弃本批」——只丢弃建议与画布预览/高亮，绝不碰撤销栈。
+  function discardPendingHarnessBatch() {
+    const entry = typeof _harnessCurrentOpsEntry === 'function' ? _harnessCurrentOpsEntry() : null;
+    if (!entry) {
+      if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
+      if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
+      _setHarnessStatus('没有待处理的建议批次', 'ok');
+      return;
+    }
+    discardHarnessSuggestion(entry.id);
+    _setHarnessStatus('已放弃本批建议，画布未改动', 'ok');
   }
 
   function reapplyHarnessSuggestion(entryId) {
@@ -1049,6 +1132,7 @@ window.undoLastHarnessEdit = undoLastHarnessEdit;
   window.ignoreAiEvalNode = ignoreAiEvalNode;
   window.keepHarnessSuggestion = keepHarnessSuggestion;
   window.discardHarnessSuggestion = discardHarnessSuggestion;
+  window.discardPendingHarnessBatch = discardPendingHarnessBatch;
   window.reapplyHarnessSuggestion = reapplyHarnessSuggestion;
   window.previewHarnessSuggestion = previewHarnessSuggestion;
   window.restoreHarnessSuggestion = restoreHarnessSuggestion;

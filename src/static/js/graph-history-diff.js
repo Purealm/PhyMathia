@@ -605,13 +605,42 @@ function _captureGraphLive(sid) {
   };
 }
 
-async function _undoGraphAction() {
+function _isPhiOwnedTimelineEntry(entry) {
+  if (!entry) return false;
+  if (entry.entryId || entry.phiSessionId || Array.isArray(entry.appliedOps)) return true;
+  const src = (entry.meta && entry.meta.source) || "";
+  return src === "phi" || src === "harness";
+}
+
+function _peekGraphUndoMeta() {
+  _ensureGraphHistory();
+  if (graphHistoryCursor <= 0 || graphHistoryCursor > graphUndoStack.length) return null;
+  const top = graphUndoStack[graphHistoryCursor - 1];
+  if (!top) return null;
+  return {
+    entryId: top.entryId ? String(top.entryId) : "",
+    phiSessionId: top.phiSessionId ? String(top.phiSessionId) : "",
+    source: (top.meta && top.meta.source) || "",
+    hasAppliedOps: Array.isArray(top.appliedOps) && top.appliedOps.length > 0,
+    isPhi: _isPhiOwnedTimelineEntry(top),
+  };
+}
+
+if (typeof window !== "undefined") window._peekGraphUndoMeta = _peekGraphUndoMeta;
+
+async function _undoGraphAction(expected) {
   _ensureGraphHistory();
   const currentSessionId = _currentSessionId();
   if (graphHistoryCursor <= 0) return false;
   const target = graphUndoStack[graphHistoryCursor - 1];
   if (!target) return false;
   if (target.sessionId && currentSessionId && target.sessionId !== currentSessionId) return false;
+  // P0-2：可选预期归属校验（Φ 的「撤销本次」传入 phiOnly/entryId）。不传参的
+  // 普通撤销、重做、时间旅行完全不经过这两道闸，既有行为不变。
+  if (expected && typeof expected === "object") {
+    if (expected.phiOnly && !_isPhiOwnedTimelineEntry(target)) return false;
+    if (expected.entryId && String(target.entryId || "") !== String(expected.entryId)) return false;
+  }
   if (graphHistoryCursor >= graphUndoStack.length) _captureGraphLive(currentSessionId);
   graphHistoryCursor--;
   _graphPendingLiveMetaSet(graphHistorySession, null);
