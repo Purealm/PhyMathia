@@ -32,6 +32,58 @@
   }
   window._dropTrackedHarnessRun = _dropTrackedHarnessRun;
 
+  // 结果 → 历史助手条目（前台流式结束与后台 run 轮询回收共用同一形状）。
+  // decision:'pending' 必须带上：气泡操作与「应用所选/应用全部」按钮都靠它
+  // （2026-12-31 用户验收：后台回收入口漏了该字段，刷新后编辑模式没有应用按钮）。
+  function _harnessHistoryEntryFromResult(data, opts) {
+    const o = opts || {};
+    const src = (data && typeof data === 'object') ? data : {};
+    const phase = o.phase || 'normal';
+    const pureQuestion = !!o.pureQuestion;
+    const degradeNotes = Array.isArray(o.degradeNotes) ? o.degradeNotes : [];
+    const focusIds = Array.isArray(o.focusIds) ? o.focusIds : [];
+    const canvasSelectedIds = Array.isArray(o.canvasSelectedIds) ? o.canvasSelectedIds : [];
+    const degradeNoteBlock = degradeNotes.length
+      ? degradeNotes.map(n => '> ⚠️ ' + n).join('\n') + '\n\n'
+      : '';
+    const critic = (src.self_check && src.self_check.critic) || {};
+    return {
+      id: o.id || _historyId(),
+      role: 'assistant',
+      content: degradeNoteBlock + _harnessAssistantContent(src, { pureQuestion }),
+      instruction: o.instruction || '',
+      summary: src.summary || '',
+      // T242：配方操作的差异文本/回查名随操作存盘（应用后旧配方被顶掉就补不回来了）
+      operations: _attachRecipeOpPreviews(Array.isArray(src.operations) ? src.operations : []),
+      // T122：以下字段供 _harnessOpsCardHtml 渲染气泡内的可勾选清单。
+      errors: (Array.isArray(src.errors) ? src.errors : []).map(item => (item && item.reason) || '').filter(Boolean),
+      warnings: (Array.isArray(src.warnings) ? src.warnings : []).map(item => (item && item.reason) || '').filter(Boolean),
+      noOpsScope: (src.status === 'no_ops' && !pureQuestion && typeof _harnessNoOpsScopePhase === 'function' && _harnessNoOpsScopePhase(phase))
+        ? Object.assign((typeof _harnessNoOpsViewInfo === 'function' ? _harnessNoOpsViewInfo(src) : null) || { nodes: 0, focus: 0 }, {
+          retryFocusIds: focusIds.length ? [] : canvasSelectedIds.slice(0, 40),
+        })
+        : null,
+      selfCheckOk: critic
+        ? (critic.ok === true ? true : (critic.ok === false ? false : null))
+        : null,
+      selfCheckIssues: (critic.issues || []).concat((critic.missing || []).map(item => '缺少：' + item)),
+      clarifyOptions: _harnessClarifyOptionList(src.clarify),
+      clarifyQuestions: _harnessClarifyQuestions(src.clarify),
+      ...(src.confirm ? {
+        confirmText: String(src.confirm.text || ''),
+        confirmReason: String(src.confirm.reason || ''),
+        confirmed: false,
+      } : {}),
+      eventId: src.event_id || '',
+      model: o.model || '',
+      _binding: o.binding || null,
+      phase,
+      pureChat: pureQuestion,
+      decision: 'pending',
+      timestamp: o.timestamp || Date.now(),
+    };
+  }
+
   function _persistBackgroundHarnessResult(meta, data) {
     if (!meta || !meta.phiSessionId || !data || typeof data !== 'object') return;
     const phiId = meta.phiSessionId;
@@ -43,26 +95,39 @@
     const summaryText = targetDeleted
       ? summaryBase + '\n\n*（目标画布已删除，未落笔）*'
       : summaryBase;
-    const entry = {
-      id: _historyId(),
-      role: 'assistant',
-      content: summaryText,
+    const entry = _harnessHistoryEntryFromResult(data, {
       phase: data.phase || meta.phase || 'normal',
-      operations: targetDeleted ? [] : (Array.isArray(data.operations) ? data.operations : []),
-      eventId: data.event_id || '',
-      runId: meta.runId || '',
-      targetCanvasId: meta.targetCanvasId || '',
-      targetCanvasTitle: meta.targetCanvasTitle || '',
-      canvasDeleted: targetDeleted,
-      _binding: meta.binding || null,
+      pureQuestion: !!meta.pureQuestion,
+      degradeNotes: Array.isArray(meta.degradeNotes) ? meta.degradeNotes : [],
+      focusIds: Array.isArray(meta.focusIds) ? meta.focusIds : [],
+      canvasSelectedIds: Array.isArray(meta.canvasSelectedIds) ? meta.canvasSelectedIds : [],
+      instruction: meta.instruction || '',
+      model: meta.model || '',
+      binding: meta.binding || null,
       timestamp: Date.now(),
-    };
+    });
+    if (targetDeleted) entry.operations = [];
+    if (isFailed || isCancelled) {
+      entry.content = summaryText;
+      entry.summary = data.summary || summaryBase;
+      // 失败/取消批次不可应用，也不该占据「最新待处理」锚点
+      entry.operations = [];
+    } else if (targetDeleted) {
+      entry.content = summaryText;
+    }
+    entry.runId = meta.runId || '';
+    entry.targetCanvasId = meta.targetCanvasId || '';
+    entry.targetCanvasTitle = meta.targetCanvasTitle || '';
+    entry.canvasDeleted = targetDeleted;
     // 若用户此刻正停留在发起该任务的 Φ 会话里，直接追加并渲染（默认绝不自动应用改图）
     if (typeof _phiId === 'function' && _phiId() === phiId) {
-      _appendHarnessHistory(entry);
+      const already = !!(entry.runId && harnessHistory.some(item => item && item.runId === entry.runId));
+      if (!already) _appendHarnessHistory(entry);
       if (!targetDeleted && meta.targetCanvasId && meta.targetCanvasId === _sessionId() && entry.operations.length) {
-        harnessResult = data;
-        if (typeof renderHarnessResult === 'function') renderHarnessResult(data);
+        const uiData = Object.assign({}, data);
+        if (!uiData._binding) uiData._binding = meta.binding || null;
+        harnessResult = uiData;
+        if (typeof renderHarnessResult === 'function') renderHarnessResult(uiData);
       }
       _setHarnessStatus(
         isFailed
@@ -1492,6 +1557,12 @@ var _harnessRunSeq = 0;
         phiSessionId: requestBinding.phiId || '',
         phase: harnessPhase,
         binding: requestBinding,
+        instruction,
+        model: (modelPayload && modelPayload.model) || '',
+        pureQuestion: !!pureQuestion,
+        degradeNotes: degradeNotes.slice(),
+        focusIds: focusIds.slice(),
+        canvasSelectedIds: canvasSelectedIds.slice(),
         startedAt: Date.now(),
       } : null;
       activeRunMeta = runMeta;
@@ -1509,6 +1580,12 @@ var _harnessRunSeq = 0;
           phiSessionId: requestBinding.phiId || '',
           phase: harnessPhase,
           binding: requestBinding,
+          instruction,
+          model: (modelPayload && modelPayload.model) || '',
+          pureQuestion: !!pureQuestion,
+          degradeNotes: degradeNotes.slice(),
+          focusIds: focusIds.slice(),
+          canvasSelectedIds: canvasSelectedIds.slice(),
         }, data);
         return;
       }
@@ -1547,60 +1624,19 @@ var _harnessRunSeq = 0;
         }
       }
       // T103：本轮攒下的降级/换模型说明以引用块并进助手条目正文——状态行会被
-      // 下一条消息盖掉，历史才是「事后回看」的唯一载体
-      const degradeNoteBlock = degradeNotes.length
-        ? degradeNotes.map(n => '> ⚠️ ' + n).join('\n') + '\n\n'
-        : '';
-      _appendHarnessHistory({
-        id: _historyId(),
-        role: 'assistant',
-        content: degradeNoteBlock + _harnessAssistantContent(data, { pureQuestion }),
-        instruction,
-        summary: data.summary || '',
-        // T242：配方操作的差异文本/回查名随操作存盘（应用后旧配方被顶掉就补不回来了）
-        operations: _attachRecipeOpPreviews(data.operations || []),
-        // T122：以下四项供 _harnessOpsCardHtml 渲染气泡内的可勾选清单（过去写在
-        // 独立结果区里，随结果区取消一并搬进条目）。随条目存盘 → 切 Φ 会话能回来、
-        // 不被整块重渲染吃掉、T96 事件日志也能归因。
-        errors: (data.errors || []).map(item => item.reason || '').filter(Boolean),
-        warnings: (data.warnings || []).map(item => item.reason || '').filter(Boolean),
-        // 步骤 2：零操作透明化——把「本次看到几个节点/几个焦点」与发送时的选中集
-        // 随条目存盘（气泡正文的范围行由 data.view_scope 渲染）。步骤 4 起选中已
-        // 并入 focusIds（上面），新请求正常不会再出现「有选中但 focus=0」；这里
-        // 保留条件，兼容未合并路径与旧历史条目。
-        noOpsScope: (data.status === 'no_ops' && !pureQuestion && _harnessNoOpsScopePhase(harnessPhase))
-          ? Object.assign(_harnessNoOpsViewInfo(data) || { nodes: 0, focus: 0 }, {
-            retryFocusIds: focusIds.length ? [] : canvasSelectedIds.slice(0, 40),
-          })
-          : null,
-        selfCheckOk: (data.self_check && data.self_check.critic)
-          ? (data.self_check.critic.ok === true ? true : (data.self_check.critic.ok === false ? false : null))
-          : null,
-        selfCheckIssues: (() => {
-          const c = (data.self_check && data.self_check.critic) || {};
-          return (c.issues || []).concat((c.missing || []).map(item => '缺少：' + item));
-        })(),
-        // 澄清分支：选项按钮渲染在气泡里（旧版写结果区）；T263 问题文本随条目存盘
-        // （渲染进气泡正文＋写进结构化历史，多轮访谈不失忆）
-        clarifyOptions: _harnessClarifyOptionList(data.clarify),
-        clarifyQuestions: _harnessClarifyQuestions(data.clarify),
-        // 阶段1-1（2026-10-19）复述确认：后端规则触发（≥4 op 或越界企图）时带
-        // confirm 字段——前端先出确认卡，用户点「就这么改」才渲染操作清单
-        ...(data.confirm ? {
-          confirmText: String(data.confirm.text || ''),
-          confirmReason: String(data.confirm.reason || ''),
-          confirmed: false,
-        } : {}),
-        // T96：本条回复对应的服务端 review 事件 id（反馈归因用；旧数据留空）
-        eventId: data.event_id || '',
-        // T109：本轮模型名随条目落盘，点反馈时随 POST 上送（旧数据留空）
-        model: (modelPayload && modelPayload.model) || '',
-        _binding: requestBinding,
+      // 下一条消息盖掉，历史才是「事后回看」的唯一载体。条目构造与后台 run
+      // 回收共用 _harnessHistoryEntryFromResult（步骤 07A 两路径同形，2026-12-31）。
+      _appendHarnessHistory(_harnessHistoryEntryFromResult(data, {
         phase: harnessPhase,
-        pureChat: !!pureQuestion,
-        decision: 'pending',
+        pureQuestion,
+        degradeNotes,
+        focusIds,
+        canvasSelectedIds,
+        instruction,
+        model: (modelPayload && modelPayload.model) || '',
+        binding: requestBinding,
         timestamp: Date.now(),
-      });
+      }));
       // 阶段1-1：复述确认前不出预览与高亮——确认卡是第一眼，点头后再看预览
       if (!data.confirm) {
         if (typeof window.applyGraphDiffHighlights === 'function') {
@@ -1631,6 +1667,12 @@ var _harnessRunSeq = 0;
             phiSessionId: requestBinding.phiId || '',
             phase: harnessPhase,
             binding: requestBinding,
+            instruction,
+            model: (modelPayload && modelPayload.model) || '',
+            pureQuestion: !!pureQuestion,
+            degradeNotes: degradeNotes.slice(),
+            focusIds: focusIds.slice(),
+            canvasSelectedIds: canvasSelectedIds.slice(),
           }, { status: 'error', summary: '后台审阅失败：' + humanBg });
         }
         return;

@@ -611,6 +611,102 @@ check('T124 灰化与标注样式进源 CSS（.graph-harness-opcard-stale/-note�
   return true;
 });
 
+// 2026-12-31 用户验收：后台回收的历史条目缺 decision=pending，刷新后编辑模式清单在、
+// 应用按钮消失；且刷新后 harnessResult=null，应用入口须从最新待处理历史条目取绑定与操作。
+check('步骤 07 后台回收条目：decision=pending＋应用按钮＋旧条目迁移＋刷新后从历史应用', () => {
+  const prevFetch = sandbox.fetch;
+  const prevState = vm.runInContext('JSON.stringify({ harnessHistory: harnessHistory, harnessResult: harnessResult, harnessResultApplied: harnessResultApplied })', sandbox);
+  sandbox.fetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({ value: [] }) });
+  try {
+    const out = JSON.parse(vm.runInContext(`(() => {
+      localStorage.removeItem('phymathia_harness_history_phi_bg_test');
+      const binding = { phiId: 'phi_bg_test', sessionId: 'sess_bg', targetCanvasId: 'sess_bg', targetCanvasTitle: '测试画布', graphVersion: 'v2:abc:10', epoch: 1 };
+      _persistBackgroundHarnessResult({
+        runId: 'run_bg_test', targetCanvasId: 'sess_bg', targetCanvasTitle: '测试画布', phiSessionId: 'phi_bg_test',
+        phase: 'normal', binding, instruction: '把便签一改成新内容', model: 'test-model',
+        pureQuestion: false, degradeNotes: [], focusIds: [], canvasSelectedIds: [],
+      }, {
+        status: 'ok', summary: '已生成 1 条修改', event_id: 'evt_bg_test',
+        operations: [{ op: 'update_node', id: 'n1', patch: { content: '新内容' } }],
+        self_check: { critic: { ok: true, issues: [] } },
+      });
+      const persisted = JSON.parse(localStorage.getItem('phymathia_harness_history_phi_bg_test') || '[]');
+      const entry = persisted[0] || {};
+      const html = _harnessOpsCardHtml(entry, true);
+      _persistBackgroundHarnessResult({
+        runId: 'run_bg_fail', targetCanvasId: 'sess_bg', phiSessionId: 'phi_bg_test', phase: 'normal', binding,
+      }, { status: 'error', summary: '模型失败', operations: [{ op: 'update_node', id: 'n1', patch: { content: '不应应用' } }] });
+      const failedArr = JSON.parse(localStorage.getItem('phymathia_harness_history_phi_bg_test') || '[]');
+      const failedEntry = failedArr[failedArr.length - 1] || {};
+      const mig = _migrateHarnessHistory([
+        { id: 'old_bg', role: 'assistant', operations: [{ op: 'update_node', id: 'n1' }], _binding: binding },
+        { id: 'old_chat', role: 'assistant', content: 'hi', operations: [], _binding: binding },
+      ], 'sess_bg');
+      localStorage.removeItem('phymathia_harness_history_phi_bg_test');
+      return JSON.stringify({
+        entry: entry, html: html,
+        failedOps: Array.isArray(failedEntry.operations) ? failedEntry.operations.length : -1,
+        migChanged: mig.changed,
+        migDecision: mig.entries[0] && mig.entries[0].decision,
+        chatDecision: mig.entries[1] && mig.entries[1].decision,
+      });
+    })()`, sandbox));
+    if (out.entry.decision !== 'pending') throw new Error('后台回收条目缺 decision=pending：' + out.entry.decision);
+    if (!Array.isArray(out.entry.operations) || out.entry.operations.length !== 1) throw new Error('后台回收条目丢操作');
+    if (!out.entry.content || out.entry.content.indexOf('已生成 1 条修改') < 0) throw new Error('后台回收条目正文未按前台口径生成');
+    if (out.entry.instruction !== '把便签一改成新内容' || out.entry.eventId !== 'evt_bg_test' || out.entry.model !== 'test-model') {
+      throw new Error('后台回收条目缺指令/事件/模型字段');
+    }
+    if (!out.entry._binding || out.entry._binding.targetCanvasId !== 'sess_bg') throw new Error('后台回收条目缺画布绑定');
+    if (out.entry.selfCheckOk !== true) throw new Error('后台回收条目缺自检字段');
+    if (!out.html.includes('graphHarnessApplyActions') || !out.html.includes('graphHarnessApplyAllBtn') || !out.html.includes('graphHarnessApplySelectedBtn')) {
+      throw new Error('后台回收条目未渲染应用按钮');
+    }
+    if (out.failedOps !== 0) throw new Error('失败批次不应保留可应用操作：' + out.failedOps);
+    if (out.migChanged !== true || out.migDecision !== 'pending') throw new Error('旧缺 decision 条目未迁移为 pending');
+    if (out.chatDecision !== undefined) throw new Error('无操作旧条目不应被标记 pending');
+    const applied = JSON.parse(vm.runInContext(`(() => {
+      const __entry = ${JSON.stringify(out.entry)};
+      harnessHistory = [__entry];
+      harnessResult = null;
+      harnessResultApplied = false;
+      const caps = [];
+      const origCanApply = _harnessCanApply;
+      const origApplyOps = _applyOps;
+      _harnessCanApply = function (b) { return !!(b && (b.targetCanvasId || b.sessionId) === 'sess_bg'); };
+      _applyOps = function (ops, cleanup, mode, eventId, batchOpts) {
+        caps.push({
+          n: ops.length, mode: mode,
+          segment: !!(batchOpts && batchOpts.segment),
+          entryId: batchOpts && batchOpts.entry && batchOpts.entry.id,
+        });
+        return Promise.resolve(true);
+      };
+      try {
+        applyGraphHarness();
+        applySelectedGraphHarness();
+        applyHarnessSegment(0);
+      } finally {
+        _harnessCanApply = origCanApply;
+        _applyOps = origApplyOps;
+      }
+      return JSON.stringify({ entryId: __entry.id, caps: caps });
+    })()`, sandbox));
+    if (!applied.caps || applied.caps.length !== 3) throw new Error('刷新后三个应用入口未全部落到历史条目：' + JSON.stringify(applied.caps));
+    if (applied.caps[0].mode !== 'all' || applied.caps[0].n !== 1 || applied.caps[0].entryId !== applied.entryId) throw new Error('刷新后「应用全部」未从历史条目取操作/绑定');
+    if (applied.caps[1].mode !== 'selected' || applied.caps[1].n !== 1 || applied.caps[1].entryId !== applied.entryId || applied.caps[1].segment) throw new Error('刷新后「应用所选」未从历史条目取操作/绑定');
+    if (!applied.caps[2].segment || applied.caps[2].n !== 1 || applied.caps[2].entryId !== applied.entryId) throw new Error('刷新后「应用本段」未从历史条目取操作/绑定');
+  } finally {
+    sandbox.fetch = prevFetch;
+    const prev = JSON.parse(prevState);
+    vm.runInContext('harnessHistory = ' + JSON.stringify(prev.harnessHistory || []) + ';'
+      + 'harnessResult = ' + (prev.harnessResult === undefined ? 'undefined' : JSON.stringify(prev.harnessResult)) + ';'
+      + 'harnessResultApplied = ' + JSON.stringify(!!prev.harnessResultApplied) + ';'
+      + "localStorage.removeItem('phymathia_harness_history_phi_bg_test');", sandbox);
+  }
+  return true;
+});
+
 check('T263 创造模式访谈协议：ask_user 短路＋问题文本进正文与历史（源码契约）', () => {
   if (!code.includes('function _harnessClarifyQuestions')) throw new Error('缺 clarify 载荷归一化函数');
   if (!code.includes('clarifyQuestions:_harnessClarifyQuestions(')) throw new Error('追问问题未随条目存盘');

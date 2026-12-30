@@ -203,10 +203,17 @@ let harnessLastAppliedReport = null;
       if (!entry || typeof entry !== 'object') return entry;
       const before = entry._binding;
       const binding = _harnessMigrateBinding(before, sid);
-      if (before && typeof before === 'object' && before.sessionId === binding.sessionId
-          && before.graphVersion === binding.graphVersion) return entry;
+      const bindingSame = before && typeof before === 'object' && before.sessionId === binding.sessionId
+          && before.graphVersion === binding.graphVersion;
+      // 2026-12-31：旧后台回收入口漏写 decision；待处理条目按既有语义补成 pending，
+      // 否则刷新后清单在、应用按钮却消失（无操作的旧条目不受影响）。
+      const needsPending = entry.role === 'assistant' && entry.decision == null
+        && !entry.canvasDeleted && Array.isArray(entry.operations) && entry.operations.length > 0;
+      if (bindingSame && !needsPending) return entry;
       changed = true;
-      return { ...entry, _binding: binding };
+      const next = { ...entry, _binding: binding };
+      if (needsPending) next.decision = 'pending';
+      return next;
     });
     return { entries: migrated, changed };
   }

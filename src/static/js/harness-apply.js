@@ -441,11 +441,14 @@
       ? batchOpts.entry
       : (typeof _harnessCurrentOpsEntry === 'function' ? _harnessCurrentOpsEntry() : null);
     const entryId = (targetEntry && targetEntry.id) || eventIdOverride || (harnessResult && (harnessResult.eventId || harnessResult.event_id)) || '';
+    const resultSummary = (targetEntry && (targetEntry.summary || targetEntry.content)) || (harnessResult && harnessResult.summary) || '';
+    const targetEventId = (targetEntry && targetEntry.eventId) || (harnessResult && (harnessResult.eventId || harnessResult.event_id)) || '';
+    const effectivePhase = (targetEntry && targetEntry.phase) || harnessPhase;
     const phiSessionId = (typeof _phiId === 'function' ? _phiId() : '') || '';
     if (typeof window.pushGraphUndo === 'function') {
       window.pushGraphUndo(false, {
         source: reportMode === null ? 'undo' : 'phi',
-        summary: (harnessResult && harnessResult.summary) || 'Φ 修改',
+        summary: resultSummary || 'Φ 修改',
         entryId,
         phiSessionId,
         appliedOps,
@@ -464,7 +467,7 @@
     state.sizes = state.sizes || {};
     state.pinned = state.pinned || {};
     state.inputPortCounts = state.inputPortCounts || {};
-    if (harnessPhase === 'apply' && cleanupEval) {
+    if (effectivePhase === 'apply' && cleanupEval) {
       const evalIds = state.customNodes.filter(node => node.kind === 'ai_eval').map(node => node.id);
       evalIds.forEach(id => {
         state.customNodes = state.customNodes.filter(node => node.id !== id);
@@ -492,10 +495,10 @@
         // T101：配方库前态随批次上报（该批动过配方才非 null）——跨批次时间线
         // 回滚据此还原配方库，与单槽 checkpoint 的 recipesBefore 兜底同口径
         recipesBefore,
-        summary: (harnessResult && harnessResult.summary) || '',
+        summary: resultSummary,
         // review 响应里是 snake_case 的 event_id（harnessResult 直接存原始 result），
-        // 驼峰 eventId 留给注入/旧形态，两者都认，别让归因链静默断掉
-        eventId: eventIdOverride || (harnessResult && (harnessResult.eventId || harnessResult.event_id)) || '',
+        // 驼峰 eventId 留给注入/旧形态，历史条目统一存 eventId；都认，别让归因链静默断掉
+        eventId: eventIdOverride || targetEventId,
       });
     }
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
@@ -504,7 +507,7 @@
     if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
     _setHarnessStatus(
-      (harnessPhase === 'apply'
+      (effectivePhase === 'apply'
         ? '已应用建议并清理 AI 评价节点'
         : '已应用 ' + appliedOps.length + ' 条修改')
         // 跳过的是「本来就在/目标不在」的操作，必须如实告知一句，否则用户以为
@@ -533,9 +536,16 @@
         entry.appliedOps = Array.from(new Set(
           (Array.isArray(entry.appliedOps) ? entry.appliedOps : []).concat(realIndices)
         )).sort((a, b) => a - b);
-        const freshVersion = _harnessGraphVersion(_harnessBoundSid());
-        if (harnessResult && harnessResult._binding) harnessResult._binding.graphVersion = freshVersion;
-        if (harnessResult && harnessResult._binding) entry._binding = harnessResult._binding;
+        // 绑定以条目自身为准（步骤 07A：未绑会话也可对当前画布改图）；刷新后
+        // harnessResult 为空时分段应用同样要把指纹锚到应用后的新版本，否则第二段被拒。
+        const liveBinding = (harnessResult && harnessResult._binding) || entry._binding || null;
+        if (liveBinding) {
+          const targetSid = liveBinding.targetCanvasId || liveBinding.sessionId || _sessionId() || _harnessBoundSid();
+          const freshVersion = _harnessGraphVersion(targetSid);
+          liveBinding.graphVersion = freshVersion;
+          if (harnessResult && harnessResult._binding) harnessResult._binding.graphVersion = freshVersion;
+          entry._binding = liveBinding;
+        }
         const remaining = (entry.operations || []).length - entry.appliedOps.length;
         if (remaining <= 0) {
           entry.decision = 'keep';
@@ -588,22 +598,43 @@
     }
   }
 
+  // 当前待应用批次的真实来源：刷新/切会话回来后 harnessResult 不落盘，绑定与操作
+  // 都在最新待处理历史条目里（步骤 07A 后台回收与刷新后应用都靠这里）。旧注入
+  // 测试/兼容路径没有待处理条目时仍回退 harnessResult。
+  function _harnessPendingApplyContext() {
+    const entry = typeof _harnessCurrentOpsEntry === 'function' ? _harnessCurrentOpsEntry() : null;
+    if (entry) {
+      return {
+        entry,
+        binding: entry._binding || (harnessResult && harnessResult._binding) || null,
+        operations: Array.isArray(entry.operations) ? entry.operations : [],
+      };
+    }
+    return {
+      entry: null,
+      binding: harnessResult && harnessResult._binding,
+      operations: harnessResult && Array.isArray(harnessResult.operations) ? harnessResult.operations : [],
+    };
+  }
+
   function applyGraphHarness() {
-    if (!_harnessCanApply(harnessResult?._binding)) return;
-    let ops = Array.isArray(harnessResult?.operations) ? harnessResult.operations : [];
+    const ctx = _harnessPendingApplyContext();
+    if (!_harnessCanApply(ctx.binding)) return;
+    let ops = ctx.operations.slice();
     // 阶段1-3：分段批次里已应用过的段不再随「应用全部」重放（appliedOps 索引剔除）
-    const currentEntry = _harnessCurrentOpsEntry();
+    const currentEntry = ctx.entry || (typeof _harnessCurrentOpsEntry === 'function' ? _harnessCurrentOpsEntry() : null);
     const appliedIdx = currentEntry && Array.isArray(currentEntry.appliedOps) ? currentEntry.appliedOps : [];
     if (appliedIdx.length) ops = ops.filter((_, i) => appliedIdx.indexOf(i) < 0);
     if (!ops.length) {
       _setHarnessStatus('本批建议都已应用过：需要重来请先点「撤销本次」，或重新生成建议', 'ok');
       return;
     }
-    _applyOps(ops, true, 'all');
+    _applyOps(ops, true, 'all', '', currentEntry ? { entry: currentEntry } : null);
   }
 
   function applySelectedGraphHarness() {
-    if (!_harnessCanApply(harnessResult?._binding)) return;
+    const ctx = _harnessPendingApplyContext();
+    if (!_harnessCanApply(ctx.binding)) return;
     const selected = _selectedOps();
     // null＝依赖缺失：_selectedOps 已给出「补勾依赖配方」的具体报错，这里必须原样
     // 返回，绝不能用下方「没有勾选任何操作」把它盖掉（空数组仍保留旧的空选语义）。
@@ -612,7 +643,7 @@
       _setHarnessStatus('没有勾选任何操作：勾选想保留的条目再点「应用所选」，或改用「应用全部」', 'error');
       return;
     }
-    _applyOps(selected, false, 'selected');
+    _applyOps(selected, false, 'selected', '', ctx.entry ? { entry: ctx.entry } : null);
   }
 
   // 阶段1-3（2026-10-19）大批拆段：只应用第 segIndex 段。分段边界与预览渲染同源，
@@ -620,8 +651,8 @@
   function applyHarnessSegment(segIndex) {
     if (phyIsReadonly()) { phyReadonlyBlock('应用本段'); return; }
     if (harnessBusy) { _setHarnessStatus('请等当前生成结束再应用。', 'ok'); return; }
-    if (!_harnessCanApply(harnessResult?._binding)) return;
     const entry = _harnessCurrentOpsEntry();
+    if (!_harnessCanApply((entry && entry._binding) || (harnessResult && harnessResult._binding))) return;
     const ops = entry && Array.isArray(entry.operations) ? entry.operations : [];
     if (!ops.length) return;
     const segments = typeof _harnessComputeSegments === 'function'
@@ -1006,7 +1037,8 @@
 
   function discardHarnessSuggestion(entryId) {
     const entry = harnessHistory.find(item => item.id === entryId);
-    if (!entry || entry.decision !== 'pending') return;
+    // 旧条目/后台回收条目可能缺 decision（语义同 pending，见 _harnessCurrentOpsEntry）
+    if (!entry || (entry.decision && entry.decision !== 'pending')) return;
     // 拒绝只清理"本条建议自己创建"的评价节点，不动画布上其他内容（此前全局清场会误伤已保留的图）
     const ownEvalIds = (entry.operations || [])
       .filter(op => op && op.op === 'create_eval_node')
