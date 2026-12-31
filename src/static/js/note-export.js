@@ -739,14 +739,27 @@ function historyFileName(sessionTitle, dateStr, ext) {
 // 取材（唯一读内存态的地方）：节点取当前图状态的自建节点（内存态＝此刻的画布，含还没
 // 落盘的修改），消息取当前会话聊天流（支线对话；主流程的提问与回答都在节点里）。
 function _historyCollect() {
+  let st = {};
   let nodes = [];
   try {
-    const st = (typeof _graphState === 'function' ? _graphState() : null) || {};
-    nodes = Array.isArray(st.customNodes) ? st.customNodes : [];
+    st = (typeof _graphState === 'function' ? _graphState() : null) || {};
+    const deleted = st.harnessDeleted || {};
+    const overrides = st.harnessNodeOverrides || {};
+    const rawNodes = Array.isArray(st.customNodes) ? st.customNodes : [];
+    nodes = rawNodes
+      .filter(n => n && typeof n === 'object' && !n.hidden && !deleted[String(n.id || '')])
+      .map(n => {
+        const ov = overrides[String(n.id || '')];
+        return (ov && ov.content != null) ? { ...n, content: String(ov.content) } : n;
+      });
   } catch (e) { nodes = []; }
   let messages = [];
   try {
     messages = (typeof _getChatHistory === 'function' ? _getChatHistory() : []) || [];
+    // C-1：本机消息缓存淘汰时直接从图状态投影，确保导出不缺字
+    if (!messages.length && typeof projectGraphStateToMessages === 'function') {
+      messages = projectGraphStateToMessages(st);
+    }
   } catch (e) { messages = []; }
   return { entries: historyEntries(messages, nodes), nodes: nodes, messages: messages };
 }

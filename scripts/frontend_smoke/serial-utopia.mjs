@@ -205,9 +205,12 @@ checkImport('utopia-import: .pmu 恢复成新画布（三写落位 + 永不覆�
     if (msgs.length !== 2) throw new Error('消息应完整落位');
     const gst = JSON.parse(sandbox.localStorage.getItem('phymathia_graph_' + sid) || 'null');
     if (!gst || gst.pan.x !== 5) throw new Error('图状态应完整落位');
-    // 服务端三写 + 切换都发生
-    if (!calls.some((c) => c.includes('/api/sessions')) || !calls.some((c) => c.includes('/messages'))
-      || !calls.some((c) => c.includes('graph%3A') || c.includes('graph:'))) throw new Error('服务端三写缺失：' + JSON.stringify(calls));
+    // C-1：服务端双写（sessions + graph，消息已并入 graph:<id> 的 fromMessage 节点，停写废弃 /messages）+ 切换都发生
+    if (!calls.some((c) => c.includes('/api/sessions'))
+      || calls.some((c) => c.includes('/messages'))
+      || !calls.some((c) => c.includes('graph%3A') || c.includes('graph:'))) throw new Error('服务端双写契约不对：' + JSON.stringify(calls));
+    const fmNodes = (gst.customNodes || []).filter((n) => n && n.fromMessage);
+    if (fmNodes.length !== 2) throw new Error('导入消息应合并入 graph customNodes(fromMessage=true)，实际 ' + fmNodes.length);
     if (!calls.includes('switch')) throw new Error('导入后应切换到新画布');
   } finally {
     // 收尾：清掉测试会话，不污染后续用例（断言成败都清）
@@ -281,7 +284,7 @@ checkImport('utopia-import: 服务端部分失败仍切换并提示「云端同�
   sandbox.window.syncFromServer = async () => {};
   sandbox.fetch = async (url) => {
     const u = String(url);
-    if (u.includes('/messages')) {
+    if (u.includes('graph%3A') || u.includes('graph:')) {
       return { ok: false, status: 500, json: async () => ({}), text: async () => '' };
     }
     return { ok: true, status: 200, json: async () => ({}), text: async () => '' };

@@ -389,15 +389,307 @@ def _extract_parent_source(all_messages: list, parent_id: str, source_module: st
     return ""
 
 
-def _load_messages(session_id: str, account: str = DEFAULT_ACCOUNT) -> list:
-    """读取会话消息；真实路径走缓存，字符串/测试兼容路径回退普通读取。"""
+_GRAPH_TS_DIGITS_RE = re.compile(r"[^0-9]")
+
+
+def _graph_derived_node_id(role: str, timestamp) -> str:
+    """与前端 graph-data.js `_graphNodeId('q'|'a', ts)` 同口径，用于旧消息墓碑/覆盖匹配。"""
+    digits = _GRAPH_TS_DIGITS_RE.sub("", str(timestamp or ""))
+    if not digits:
+        return ""
+    prefix = "q" if role == "user" else "a"
+    return f"{prefix}-{digits}"
+
+
+def _msg_ts_sort_key(msg: dict, order_idx: int) -> tuple:
+    raw = msg.get("timestamp")
+    if raw in (None, ""):
+        raw = msg.get("legacyTimestamp")
+    try:
+        return (0, float(raw), order_idx)
+    except (TypeError, ValueError):
+        return (1, 0.0, order_idx)
+
+
+def _load_legacy_messages(session_id: str, account: str = DEFAULT_ACCOUNT) -> list:
+    """只读兼容层：读取旧 messages/<sid>.json（无图状态或未迁移旧消息的只读兜底）。"""
     try:
         messages_path = _resolve_messages_path(session_id, account)
     except ValueError:
         return []
     if hasattr(messages_path, "stat"):
-        return _read_json_cached(messages_path, [])
-    return _read_json(messages_path, [])
+        data = _read_json_cached(messages_path, [])
+    else:
+        data = _read_json(messages_path, [])
+    return data if isinstance(data, list) else []
+
+
+def _load_graph_state(session_id: str, account: str = DEFAULT_ACCOUNT):
+    """读取会话画布图状态（kv/<sid>.json → graph:<sid> 或 graph）；不存在返回 None。"""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    # 支持别名：若传入 server sessionId，先反查 sessions.json 的 local id
+    candidates = [sid]
+    try:
+        sessions = storage._read_json_cached(_sessions_path(account), {})
+        if isinstance(sessions, dict) and sid not in sessions:
+            for local_id, entry in sessions.items():
+                if isinstance(entry, dict) and entry.get("sessionId") == sid:
+                    candidates.append(local_id)
+                    break
+    except Exception:
+        pass
+    for cand in candidates:
+        try:
+            kv_path = storage._kv_target_path(f"graph:{cand}", account)
+        except Exception:
+            kv_path = None
+        if kv_path is not None and kv_path.exists():
+            kv = _read_json_cached(kv_path, {})
+            if isinstance(kv, dict):
+                graph = kv.get(f"graph:{cand}") or kv.get("graph")
+                if isinstance(graph, dict):
+                    return graph
+    # 兜底：若测试/旧数据直接写在主 kv_store.json 中
+    try:
+        main_kv = _read_json_cached(_kv_path(account), {})
+        if isinstance(main_kv, dict):
+            for cand in candidates:
+                graph = main_kv.get(f"graph:{cand}")
+                if isinstance(graph, dict):
+                    return graph
+    except Exception:
+        pass
+    return None
+
+
+def project_graph_state_to_messages(graph_state, legacy_messages=None) -> list:
+    """C-1 统一图投影器（纯函数）：以画布图状态为主事实源派生消息列表。
+
+    规则：
+    1. 严格边界：仅投影 `customNodes` 中明确标记 `fromMessage=True` 的消息承载节点，
+       绝不把画布上的普通流程节点（如 `user-custom-*`、`answer-custom-*`）误投影为聊天消息，
+       防止污染模型上下文及在前端 `_buildGraphData` 中产生重复卡片；
+    2. 跳过 `hidden`、`harnessDeleted`（同时检查节点 id 与派生 `q-<ts>`/`a-<ts>`）以及
+       `deletedMessageTimestamps`，应用 `harnessNodeOverrides`（同样兼容节点 id 与派生 id）；
+    3. D-L5-1 模块壳聚合：若 `fromMessage` 助手节点正文为空但关联有未删 `module` 子节点，
+       按子模块内容聚合兜底，保留 `branchType` / `branchId` / `parentId` / `sourceModule` /
+       `moduleKey` / `legacyTimestamp` / `summary` / `summary_detail` 等字段；
+    4. 对尚未迁入 `fromMessage` 的存量 `legacy_messages` 保留只读兼容层，严格剔除图中已删
+       墓碑并应用覆写，同时间戳以图内 `fromMessage` 节点为准，按时间戳稳定排序。
+    """
+    legacy = [m for m in (legacy_messages or []) if isinstance(m, dict)]
+    if not isinstance(graph_state, dict):
+        return [dict(m) for m in legacy]
+
+    raw_deleted = graph_state.get("harnessDeleted")
+    if isinstance(raw_deleted, dict):
+        harness_deleted = {str(k) for k, v in raw_deleted.items() if v}
+    elif isinstance(raw_deleted, list):
+        harness_deleted = {str(x) for x in raw_deleted if x not in (None, "")}
+    else:
+        harness_deleted = set()
+
+    raw_del_ts = graph_state.get("deletedMessageTimestamps")
+    deleted_ts = set()
+    if isinstance(raw_del_ts, dict):
+        deleted_ts = {str(k) for k, v in raw_del_ts.items() if v}
+    elif isinstance(raw_del_ts, list):
+        deleted_ts = {str(x) for x in raw_del_ts if x not in (None, "")}
+
+    raw_overrides = graph_state.get("harnessNodeOverrides")
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+
+    custom_nodes = graph_state.get("customNodes")
+    custom_list = custom_nodes if isinstance(custom_nodes, list) else []
+
+    # D-L5-1：预聚合未删 module 节点（支持 parentId / messageTimestamp / timestamp 与 connections 连线），
+    # 供 fromMessage 助手节点正文为空时按模块外壳聚合兜底
+    conn_parents: dict = {}
+    raw_conns = graph_state.get("connections")
+    if isinstance(raw_conns, list):
+        for edge in raw_conns:
+            if not isinstance(edge, dict):
+                continue
+            src = edge.get("from") or edge.get("source")
+            dst = edge.get("to") or edge.get("target")
+            if src not in (None, "") and dst not in (None, ""):
+                conn_parents.setdefault(str(dst), []).append(str(src))
+
+    modules_by_parent: dict = {}
+    for cn in custom_list:
+        if not isinstance(cn, dict):
+            continue
+        if str(cn.get("kind") or "") != "module":
+            continue
+        mnid = str(cn.get("id") or "")
+        if cn.get("hidden") or (mnid and mnid in harness_deleted):
+            continue
+        mcontent = cn.get("content")
+        mov = overrides.get(mnid) if mnid else None
+        if isinstance(mov, dict) and mov.get("content") is not None:
+            mcontent = str(mov.get("content"))
+        mcontent_str = str(mcontent or "").strip()
+        if not mcontent_str:
+            continue
+        label = str(cn.get("title") or cn.get("label") or cn.get("moduleKey") or "").strip()
+        chunk = f"### {label}\n\n{mcontent_str}" if label else mcontent_str
+        pkeys = []
+        for pkey in (cn.get("parentId"), cn.get("messageTimestamp"), cn.get("timestamp")):
+            if pkey not in (None, ""):
+                pkeys.append(str(pkey))
+        if mnid and mnid in conn_parents:
+            pkeys.extend(conn_parents[mnid])
+        for pk in dict.fromkeys(pkeys):
+            modules_by_parent.setdefault(pk, []).append(chunk)
+
+    projected = []
+    seen_graph_keys = set()
+
+    for cn in custom_list:
+        if not isinstance(cn, dict):
+            continue
+        # 严格投影边界：只投影 fromMessage=True 的聊天消息节点，忽略普通画布流程节点
+        if not cn.get("fromMessage"):
+            continue
+        nid = str(cn.get("id") or "")
+        if cn.get("hidden") or (nid and nid in harness_deleted):
+            continue
+        kind = str(cn.get("kind") or "")
+        explicit_role = str(cn.get("role") or "")
+        if kind == "user":
+            role = "user"
+        elif kind in ("answer", "direct"):
+            role = "assistant"
+        elif explicit_role in ("user", "assistant"):
+            role = explicit_role
+        else:
+            continue
+
+        ts = cn.get("timestamp")
+        if ts in (None, "", 0):
+            ts = cn.get("legacyTimestamp") or cn.get("createdAt") or ""
+        legacy_ts = cn.get("legacyTimestamp")
+        ts_str = str(ts or "")
+        if ts_str and ts_str in deleted_ts:
+            continue
+        if legacy_ts not in (None, "") and str(legacy_ts) in deleted_ts:
+            continue
+
+        # 兼容画布端按派生 id（q-<ts> / a-<ts>）写入的删除墓碑与正文覆写
+        derived_id = _graph_derived_node_id(role, ts)
+        derived_legacy_id = _graph_derived_node_id(role, legacy_ts) if legacy_ts not in (None, "") else ""
+        if (derived_id and derived_id in harness_deleted) or (derived_legacy_id and derived_legacy_id in harness_deleted):
+            continue
+
+        content = cn.get("content")
+        if (content is None or str(content) == "") and role == "assistant":
+            agg = []
+            for k in (nid, derived_id, ts_str, str(legacy_ts or "")):
+                if k and k in modules_by_parent:
+                    agg = modules_by_parent[k]
+                    break
+            analysis_txt = str(cn.get("analysis") or "").strip() if (kind == "answer" and not cn.get("manual")) else ""
+            if agg:
+                content = (analysis_txt + "\n\n" if analysis_txt else "") + "\n\n".join(agg)
+            elif analysis_txt:
+                content = analysis_txt
+
+        for ov_key in (nid, derived_id, derived_legacy_id):
+            if ov_key and isinstance(overrides.get(ov_key), dict) and overrides[ov_key].get("content") is not None:
+                content = str(overrides[ov_key].get("content"))
+                break
+        content_str = str(content or "")
+
+        msg = {
+            "role": role,
+            "content": content_str,
+        }
+        if ts not in (None, ""):
+            msg["timestamp"] = ts
+        if legacy_ts not in (None, ""):
+            msg["legacyTimestamp"] = legacy_ts
+        if nid:
+            msg["nodeId"] = nid
+        for field in (
+            "branchType", "branch", "branchId", "branchLabel",
+            "parentId", "sourceModule", "moduleKey", "fromPort",
+            "position", "duration", "summary", "summary_detail", "attribute",
+            "modules", "interrupted", "aborted",
+        ):
+            val = cn.get(field)
+            if val not in (None, ""):
+                msg[field] = val
+        projected.append(msg)
+        if ts_str:
+            seen_graph_keys.add((role, ts_str))
+        if legacy_ts not in (None, ""):
+            seen_graph_keys.add((role, str(legacy_ts)))
+
+    for msg in legacy:
+        role = str(msg.get("role") or "")
+        ts = msg.get("timestamp")
+        ts_str = str(ts or "")
+        if ts_str and ts_str in deleted_ts:
+            continue
+        derived_id = _graph_derived_node_id(role, ts)
+        if derived_id and derived_id in harness_deleted:
+            continue
+        if ts_str and (role, ts_str) in seen_graph_keys:
+            continue
+        item = dict(msg)
+        ov = overrides.get(derived_id) if derived_id else None
+        if isinstance(ov, dict) and ov.get("content") is not None:
+            item["content"] = str(ov.get("content"))
+        projected.append(item)
+
+    def _sort_key(pair):
+        idx, m = pair
+        ts_val = m.get("timestamp")
+        if ts_val in (None, ""):
+            ts_val = m.get("legacyTimestamp")
+        try:
+            return (0, float(ts_val), idx)
+        except (TypeError, ValueError):
+            return (1, 0.0, idx)
+
+    projected = [m for _, m in sorted(enumerate(projected), key=_sort_key)]
+    return projected
+
+
+def project_graph_to_messages(
+    session_id: str,
+    account: str = DEFAULT_ACCOUNT,
+    *,
+    include_legacy: bool = True,
+) -> list:
+    """C-1 统一图投影入口：优先从画布图状态投影消息，未迁移旧会话回退只读旧消息。"""
+    graph_state = _load_graph_state(session_id, account)
+    legacy_messages = _load_legacy_messages(session_id, account) if include_legacy else []
+    if graph_state is None:
+        return [dict(m) for m in legacy_messages if isinstance(m, dict)]
+    return project_graph_state_to_messages(graph_state, legacy_messages)
+
+
+def _index_messages_by_timestamp(all_messages: list) -> dict:
+    """同时按 timestamp 与 legacyTimestamp 建索引，保护旧 graph_path / legacyTimestamp 映射。"""
+    by_ts = {}
+    for msg in all_messages or []:
+        if not isinstance(msg, dict):
+            continue
+        ts = str(msg.get("timestamp") or "")
+        if ts:
+            by_ts[ts] = msg
+        legacy_ts = str(msg.get("legacyTimestamp") or "")
+        if legacy_ts and legacy_ts not in by_ts:
+            by_ts[legacy_ts] = msg
+    return by_ts
+
+
+def _load_messages(session_id: str, account: str = DEFAULT_ACCOUNT) -> list:
+    """读取会话消息（C-1：切到统一图投影器，保留 monkeypatch `_load_messages` 测试兼容）。"""
+    return project_graph_to_messages(session_id, account)
 
 
 # ====== 滚动会话记忆（长会话） ======
@@ -1218,7 +1510,7 @@ def _load_session_context_from_path(
     all_messages = _load_messages(session_id, account)
     if not all_messages or not graph_path:
         return []
-    by_ts = {str(msg.get("timestamp") or ""): msg for msg in all_messages}
+    by_ts = _index_messages_by_timestamp(all_messages)
     result = []
     seen = {}
     active_index = len(graph_path) - 1
@@ -1292,7 +1584,7 @@ def tree_active_content_block(
     all_messages = _load_messages(session_id, account)
     if not all_messages:
         return ""
-    by_ts = {str(msg.get("timestamp") or ""): msg for msg in all_messages}
+    by_ts = _index_messages_by_timestamp(all_messages)
     active = graph_path[-1] if graph_path else {}
     content = ""
     msg = by_ts.get(str((active or {}).get("timestamp") or ""))
@@ -1363,7 +1655,7 @@ def tree_upstream_detail_block(
     all_messages = _load_messages(session_id, account)
     if not all_messages:
         return ""
-    by_ts = {str(msg.get("timestamp") or ""): msg for msg in all_messages}
+    by_ts = _index_messages_by_timestamp(all_messages)
     active_index = len(graph_path) - 1
     labels = {1: "父节点", 2: "祖父节点"}
     sections = []  # 祖父在前、父在后，与链路顺序一致

@@ -357,6 +357,10 @@
         }
         list = next;
       }
+      const targetSid = away ? sessionId : currentSessionId;
+      if (typeof _markMessagesDeletedInGraphState === 'function' && targetSid) {
+        _markMessagesDeletedInGraphState(targetSid, Array.from(removed));
+      }
       if (away) {
         await saveSessionMessages(sessionId, list);
         return;

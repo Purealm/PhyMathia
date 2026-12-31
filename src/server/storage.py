@@ -331,7 +331,12 @@ def _ts_of(value) -> float:
 
 
 def _graph_nodes(session_id: str, account: str) -> list:
-    """读该会话画布快照里的节点（kv/<sid>.json → graph:<sid>.customNodes）。"""
+    """读该会话画布快照里的活普通节点（kv/<sid>.json → graph:<sid>.customNodes）。
+
+    C-1：过滤 hidden、harnessDeleted 已删节点与 fromMessage 消息节点（后者已由统一图投影
+    派生为聊天消息，不能重复计作画布节点），并在浅拷贝上应用 harnessNodeOverrides，
+    既不污染 _read_json_cached 缓存，也不让已删节点漏进可读归档。
+    """
     try:
         kv_path = accounts.resolve_paths(account).kv_dir / f"{session_id}.json"
     except Exception:
@@ -341,8 +346,31 @@ def _graph_nodes(session_id: str, account: str) -> list:
     if not isinstance(kv, dict):
         return []
     graph = kv.get(f"graph:{session_id}") or kv.get("graph") or {}
-    nodes = graph.get("customNodes") if isinstance(graph, dict) else None
-    return [n for n in (nodes or []) if isinstance(n, dict)]
+    if not isinstance(graph, dict):
+        return []
+    nodes = graph.get("customNodes")
+    raw_deleted = graph.get("harnessDeleted")
+    deleted = {str(k) for k, v in (raw_deleted.items() if isinstance(raw_deleted, dict) else []) if v}
+    raw_overrides = graph.get("harnessNodeOverrides")
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+    out = []
+    for n in (nodes or []):
+        if not isinstance(n, dict):
+            continue
+        # C-1：fromMessage 消息节点由统一图投影器投影为「聊天消息」条目，不算画布普通过程节点
+        if n.get("fromMessage"):
+            continue
+        nid = str(n.get("id") or "")
+        if n.get("hidden") or (nid and nid in deleted):
+            continue
+        ov = overrides.get(nid) if nid else None
+        if isinstance(ov, dict) and ov.get("content") is not None:
+            copy_n = dict(n)
+            copy_n["content"] = str(ov.get("content"))
+            out.append(copy_n)
+        else:
+            out.append(n)
+    return out
 
 
 def _history_viz_note(code) -> str:
@@ -509,12 +537,17 @@ def message_archive_markdown(session_id: str, messages: list, title: str = "", n
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_message_archive(session_id: str, messages: list, account: str = DEFAULT_ACCOUNT):
-    """把「画布节点 + 聊天消息」写成一份可读时间线；两者都空时返回 None。
+def write_message_archive(session_id: str, messages=None, account: str = DEFAULT_ACCOUNT):
+    """把「画布节点 + 投影消息」写成一份可读时间线；两者都空时返回 None。
 
-    返回归档路径。写失败由调用方吞掉——归档是副本，不许影响消息本体的保存。
+    C-1：当 messages 为 None 时从统一图投影器读取（保持 11-24「改节点不重写 .md 归档」
+    规则：仅显式调用时生成，kv 写图不触发重写）。写失败由调用方吞掉——归档是副本，
+    不许影响本体保存。
     """
-    if not isinstance(messages, list):
+    if messages is None:
+        from . import context as _ctx  # noqa: PLC0415
+        messages = _ctx.project_graph_to_messages(session_id, account)
+    elif not isinstance(messages, list):
         messages = []
     nodes = _graph_nodes(session_id, account)
     if not messages and not nodes:
@@ -551,6 +584,124 @@ def remove_message_archive(session_id: str, account: str = DEFAULT_ACCOUNT) -> i
             pass
     return removed
 
+
+
+# ====== C-1 阶段 2：旧 messages/<sid>.json 孤儿内容只读归档（D-L5-2） ======
+LEGACY_MESSAGES_SUBDIR = ("migration_legacy", "messages")
+
+
+def legacy_messages_archive_dir(account: str = DEFAULT_ACCOUNT) -> Path:
+    """孤儿旧消息归档落点：data/users/<account>/migration_legacy/messages/。"""
+    return accounts.resolve_paths(account).root.joinpath(*LEGACY_MESSAGES_SUBDIR)
+
+
+def _message_identity(msg: dict) -> tuple:
+    role = str(msg.get("role") or "")
+    ts = str(msg.get("timestamp") or "")
+    if ts:
+        return ("ts", role, ts)
+    return ("txt", role, _history_norm(msg.get("content") or ""))
+
+
+def archive_legacy_orphan_messages(account: str = DEFAULT_ACCOUNT, *, require_migrated: bool = True) -> dict:
+    """C-1 阶段 2（幂等，D-L5-2）：扫描旧 messages/<sid>.json，把「只在旧消息文件里、
+    画布图 customNodes（fromMessage=True）里找不到」的孤儿消息归档到
+    `data/users/<account>/migration_legacy/messages/<sid>.json`。
+
+    安全门禁：
+    - 绝不物理删除用户内容（不 unlink 旧消息文件，不丢弃孤儿条文）；
+    - 默认 `require_migrated=True`：仅当会话的 `graph:<sid>` 已经存在至少一条
+      `fromMessage=True` 迁移节点时才做差集归档，避免把尚未迁移的正常旧会话聊天
+      误判为孤儿并重复复制；
+    - 幂等：重复执行按消息身份去重合并，已归档且无新增时不重写磁盘。
+    """
+    paths = accounts.resolve_paths(account)
+    stats = {"scanned": 0, "archived_sessions": 0, "archived_messages": 0}
+    if not paths.messages_dir.is_dir():
+        return stats
+    archive_dir = legacy_messages_archive_dir(account)
+
+    for msg_file in sorted(paths.messages_dir.glob("*.json")):
+        sid = msg_file.stem
+        if not _SESSION_ID_RE.match(sid):
+            continue
+        stats["scanned"] += 1
+        legacy_msgs = _read_json(msg_file, None)
+        if not isinstance(legacy_msgs, list) or not legacy_msgs:
+            continue
+        kv_path = paths.kv_dir / f"{sid}.json"
+        if not kv_path.is_file():
+            continue
+        kv = _read_json(kv_path, None)
+        if not isinstance(kv, dict):
+            continue
+        graph = kv.get(f"graph:{sid}") or kv.get("graph")
+        if not isinstance(graph, dict):
+            continue
+
+        # 收集图节点里已存在的消息来源身份（时间戳 / legacyTimestamp / 去空白正文）
+        graph_ts_keys = set()
+        graph_norm_texts = set()
+        has_migrated_messages = False
+        for cn in (graph.get("customNodes") or []):
+            if not isinstance(cn, dict) or not cn.get("fromMessage"):
+                continue
+            has_migrated_messages = True
+            kind = str(cn.get("kind") or "")
+            role = "user" if kind == "user" else ("assistant" if kind in ("answer", "direct") else str(cn.get("role") or ""))
+            for ts_field in ("timestamp", "legacyTimestamp", "createdAt"):
+                val = cn.get(ts_field)
+                if val not in (None, "", 0):
+                    graph_ts_keys.add((role, str(val)))
+                    graph_ts_keys.add(("", str(val)))
+            norm = _history_norm(cn.get("content") or cn.get("analysis") or "")
+            if norm:
+                graph_norm_texts.add(norm)
+
+        if require_migrated and not has_migrated_messages:
+            continue
+
+        deleted_ts = set()
+        raw_del = graph.get("deletedMessageTimestamps")
+        if isinstance(raw_del, dict):
+            deleted_ts = {str(k) for k, v in raw_del.items() if v}
+        elif isinstance(raw_del, list):
+            deleted_ts = {str(x) for x in raw_del if x not in (None, "")}
+
+        orphans = []
+        for msg in legacy_msgs:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "")
+            ts = str(msg.get("timestamp") or "")
+            if ts and (ts in deleted_ts or (role, ts) in graph_ts_keys or ("", ts) in graph_ts_keys):
+                continue
+            norm = _history_norm(msg.get("content") or "")
+            if norm and norm in graph_norm_texts:
+                continue
+            orphans.append(msg)
+
+        if not orphans:
+            continue
+
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        target = archive_dir / f"{sid}.json"
+        existing = _read_json(target, []) if target.is_file() else []
+        if not isinstance(existing, list):
+            existing = []
+        seen = {_message_identity(m) for m in existing if isinstance(m, dict)}
+        added = []
+        for m in orphans:
+            ident = _message_identity(m)
+            if ident not in seen:
+                seen.add(ident)
+                added.append(m)
+        if added:
+            _write_json(target, existing + added)
+            stats["archived_sessions"] += 1
+            stats["archived_messages"] += len(added)
+
+    return stats
 
 # ====== KV 键值存储：拆分路由（三层落点） ======
 # ① 会话级键 → data/kv/<sid>.json（{键: 值}，一会话一文件）

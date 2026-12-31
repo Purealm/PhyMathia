@@ -103,12 +103,21 @@
       // （currentSessionId !== id）就放弃本次补传，交给 15 秒同步按会话逐个兜底；
       // 写入内容只认切换瞬间的快照，绝不读回可能已被后一次切换改写的全局 chatHistory
       // （否则后一张画布的对话会落进这张画布的服务端存档并跨设备扩散）。
-      if (msgsSnapshot.length && _serverMsgGapSids.has(id)
-        && !(sessions[id] && sessions[id].provisional) && !_tombstonedSids.has(id)
-        && currentSessionId === id) {
-        _saveMessagesToServer(id, msgsSnapshot).catch(function (e) {
-          console.warn('[Storage] 打开画布补传消息失败:', e);
-        });
+      // C-1：图为主事实源——拉完图状态后若本地消息缓存为空，或图投影有新状态，直接由图派生并过墓碑过滤；
+      // 停掉 T356 _serverMsgGapSids 打开即补传 POST /messages。
+      if (currentSessionId === id && typeof getGraphState === 'function') {
+        const gState = getGraphState(id);
+        if (typeof _filterMessagesByGraphState === 'function') {
+          chatHistory = _filterMessagesByGraphState(chatHistory, gState);
+          safeLocalStorageSet('phymathia_msgs_' + id, JSON.stringify(chatHistory));
+        }
+        if (!chatHistory.length && typeof projectGraphStateToMessages === 'function') {
+          const projected = projectGraphStateToMessages(gState);
+          if (projected.length) {
+            chatHistory = projected;
+            safeLocalStorageSet('phymathia_msgs_' + id, JSON.stringify(projected));
+          }
+        }
       }
 
       // 重新渲染。renderCurrentChat 内部已触发一次 renderGraphCanvas（聊天容器退役后
@@ -169,8 +178,19 @@
       const msgs = Array.isArray(o.messages) ? JSON.parse(JSON.stringify(o.messages)) : [];
       if (msgs.length) await saveSessionMessages(id, msgs);
       else safeLocalStorageSet('phymathia_msgs_' + id, '[]');
-      const state = (o.state && typeof o.state === 'object') ? JSON.parse(JSON.stringify(o.state)) : null;
+      const state = (o.state && typeof o.state === 'object') ? JSON.parse(JSON.stringify(o.state)) : (msgs.length ? {} : null);
       if (state) {
+        if (msgs.length) {
+          state.customNodes = Array.isArray(state.customNodes) ? state.customNodes : [];
+          const existingIds = new Set(state.customNodes.map(n => n && String(n.id || '')));
+          msgs.forEach(m => {
+            const cn = _messageToGraphCustomNode(m);
+            if (cn && !existingIds.has(cn.id)) {
+              state.customNodes.push(cn);
+              existingIds.add(cn.id);
+            }
+          });
+        }
         saveGraphState(id, state);
         // 切过去时 _loadGraphStateFromServer 按 updatedAt 比较；先把这一份送到服务端
         // （失败不阻断：本地缓存仍是最新，后续同步会补）
@@ -203,16 +223,226 @@
     // 用户切走之后，再 push 就落到别人家的画布上了——这正是过去拿 isStreaming 拦住
     // 切画布的原因。现在按会话寻址：当前就在这张画布上就走内存数组，切走了就
     // 读—追—存（switchToSession 切走前已经把这边的消息存过一轮，不会丢东西）。
+    // C-1：把聊天/支线消息同步写入画布图状态 customNodes（图为主事实源，停双写 /messages）
+    const _C1_MSG_CONTENT_MAX_CHARS = 300000;
+    const _C1_GRAPH_MSGS_BUDGET_BYTES = 4500000; // 为普通画布节点与布局留足 8MB KV 硬顶余量
+
+    function _messageToGraphCustomNode(msg) {
+      if (!msg || typeof msg !== 'object') return null;
+      const role = msg.role === 'user' ? 'user' : 'assistant';
+      const kind = role === 'user' ? 'user' : 'answer';
+      const ts = msg.timestamp != null ? msg.timestamp : Date.now();
+      const digits = String(ts).replace(/[^0-9]/g, '') || Math.random().toString(36).slice(2, 8);
+      const id = (role === 'user' ? 'q-' : 'a-') + digits;
+      let contentStr = String(msg.content || '');
+      if (contentStr.length > _C1_MSG_CONTENT_MAX_CHARS) {
+        contentStr = contentStr.slice(0, _C1_MSG_CONTENT_MAX_CHARS);
+      }
+      const node = {
+        id: id,
+        kind: kind,
+        role: role,
+        fromMessage: true,
+        content: contentStr,
+        timestamp: ts,
+        legacyTimestamp: msg.legacyTimestamp != null ? msg.legacyTimestamp : ts,
+        createdAt: ts,
+      };
+      const fields = ['branchType', 'branch', 'branchId', 'branchLabel', 'parentId',
+        'sourceModule', 'moduleKey', 'fromPort', 'position', 'duration', 'summary', 'summary_detail', 'attribute',
+        'modules', 'interrupted', 'aborted'];
+      for (let i = 0; i < fields.length; i++) {
+        const k = fields[i];
+        if (msg[k] !== undefined && msg[k] !== null && msg[k] !== '') node[k] = msg[k];
+      }
+      return node;
+    }
+
+    // C-1 容量护栏：按整张图真实 UTF-8 JSON 序列化字节估算（3/4 字节中文、JSON 键、
+    // 普通画布节点与布局都计入），而不是只数消息正文字符×2。超预算时从最早消息开始
+    // 逐档瘦身/降级；即使消息数很少，也允许对较早/全部消息继续降档，绝不丢弃新消息节点。
+    function _utf8ByteLength(str) {
+      let bytes = 0;
+      for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code < 0x80) bytes += 1;
+        else if (code < 0x800) bytes += 2;
+        else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+          const next = str.charCodeAt(i + 1);
+          if (next >= 0xDC00 && next <= 0xDFFF) { bytes += 4; i++; }
+          else bytes += 3;
+        } else bytes += 3;
+      }
+      return bytes;
+    }
+
+    function _graphStateSerializedBytes(state) {
+      try { return _utf8ByteLength(JSON.stringify(state)); } catch (e) { return _C1_GRAPH_MSGS_BUDGET_BYTES + 1; }
+    }
+
+    function _enforceGraphMessageCapacity(state, budgetBytes) {
+      if (!state || !Array.isArray(state.customNodes)) return false;
+      const budget = Number.isFinite(Number(budgetBytes)) ? Number(budgetBytes) : _C1_GRAPH_MSGS_BUDGET_BYTES;
+      let total = _graphStateSerializedBytes(state);
+      if (total <= budget) return false;
+      const msgIndices = [];
+      for (let i = 0; i < state.customNodes.length; i++) {
+        const cn = state.customNodes[i];
+        if (cn && cn.fromMessage) msgIndices.push(i);
+      }
+      if (!msgIndices.length) return false;
+      let changed = false;
+      const suffix = '\n\n[…历史消息已按容量上限截断]';
+      const shrinkRange = (start, end, field, limit) => {
+        for (let k = start; k < end && total > budget; k++) {
+          const cn = state.customNodes[msgIndices[k]];
+          if (!cn || typeof cn[field] !== 'string' || cn[field].length <= limit) continue;
+          const before = _utf8ByteLength(JSON.stringify(cn));
+          cn[field] = cn[field].slice(0, limit) + (field === 'content' ? suffix : '');
+          const after = _utf8ByteLength(JSON.stringify(cn));
+          total -= Math.max(0, before - after);
+          changed = true;
+        }
+      };
+      const trimEnd = Math.max(0, msgIndices.length - 6);
+      // 第一轮：先瘦身最早消息的冗余 summary_detail，再温和截断超长历史正文（保留最新 6 条完整）
+      shrinkRange(0, trimEnd, 'summary_detail', 200);
+      shrinkRange(0, trimEnd, 'content', 16000);
+      // 第二轮：画布大节点/小消息数组仍超预算时，对较早消息继续降档
+      shrinkRange(0, trimEnd, 'content', 4000);
+      shrinkRange(0, trimEnd, 'content', 1000);
+      shrinkRange(0, trimEnd, 'content', 200);
+      // 第三轮：最后才动最新 6 条（按从旧到新顺序逐档降级，新消息节点始终保留）
+      if (total > budget) {
+        shrinkRange(0, msgIndices.length, 'summary_detail', 200);
+        shrinkRange(0, msgIndices.length, 'content', 16000);
+        shrinkRange(0, msgIndices.length, 'content', 4000);
+        shrinkRange(0, msgIndices.length, 'content', 1000);
+        shrinkRange(0, msgIndices.length, 'content', 200);
+      }
+      return changed;
+    }
+
+    function _degradeGraphStateFor413(state) {
+      // 服务端 413 兜底：把消息进一步压到 3MB 以内再重发（保留新消息节点，不丢消息）
+      return _enforceGraphMessageCapacity(state, 3000000);
+    }
+
+    function mergeMessagesIntoGraphState(state, messages) {
+      const next = (state && typeof state === 'object') ? { ...state } : {};
+      const list = Array.isArray(next.customNodes) ? next.customNodes.slice() : [];
+      const arr = Array.isArray(messages) ? messages : [];
+      for (let i = 0; i < arr.length; i++) {
+        const cn = _messageToGraphCustomNode(arr[i]);
+        if (!cn) continue;
+        const idx = list.findIndex(n => n && n.fromMessage && (
+          String(n.id) === String(cn.id) ||
+          (n.timestamp != null && String(n.timestamp) === String(cn.timestamp) && String(n.role || '') === String(cn.role || ''))
+        ));
+        if (idx >= 0) list[idx] = { ...list[idx], ...cn };
+        else list.push(cn);
+        if (next.harnessDeleted && next.harnessDeleted[cn.id]) {
+          next.harnessDeleted = { ...next.harnessDeleted };
+          delete next.harnessDeleted[cn.id];
+        }
+        if (next.deletedMessageTimestamps && cn.timestamp != null && next.deletedMessageTimestamps[String(cn.timestamp)]) {
+          next.deletedMessageTimestamps = { ...next.deletedMessageTimestamps };
+          delete next.deletedMessageTimestamps[String(cn.timestamp)];
+        }
+      }
+      next.customNodes = list;
+      _enforceGraphMessageCapacity(next);
+      return next;
+    }
+    if (typeof window !== 'undefined') {
+      window.mergeMessagesIntoGraphState = mergeMessagesIntoGraphState;
+      window._enforceGraphMessageCapacity = _enforceGraphMessageCapacity;
+      window._degradeGraphStateFor413 = _degradeGraphStateFor413;
+      window._graphStateSerializedBytes = _graphStateSerializedBytes;
+    }
+
+    function _upsertMessageInGraphState(sessionId, message) {
+      if (!sessionId || !message || typeof getGraphState !== 'function' || typeof saveGraphState !== 'function') return;
+      const state = getGraphState(sessionId);
+      const next = mergeMessagesIntoGraphState(state, [message]);
+      saveGraphState(sessionId, next);
+    }
+
+    function _updateMessageInGraphState(sessionId, timestamp, newContent, fallbackMsg) {
+      if (!sessionId || timestamp == null || typeof getGraphState !== 'function' || typeof saveGraphState !== 'function') return;
+      const tsStr = String(timestamp);
+      const digits = tsStr.replace(/[^0-9]/g, '');
+      const aid = digits ? ('a-' + digits) : '';
+      let contentStr = String(newContent || '');
+      if (contentStr.length > _C1_MSG_CONTENT_MAX_CHARS) contentStr = contentStr.slice(0, _C1_MSG_CONTENT_MAX_CHARS);
+      const state = getGraphState(sessionId);
+      state.customNodes = Array.isArray(state.customNodes) ? state.customNodes.slice() : [];
+      const idx = state.customNodes.findIndex(n => n && n.fromMessage && (
+        (aid && String(n.id) === aid) ||
+        (String(n.timestamp || '') === tsStr && (n.kind === 'answer' || n.kind === 'direct' || n.role === 'assistant'))
+      ));
+      if (idx >= 0) {
+        state.customNodes[idx] = { ...state.customNodes[idx], content: contentStr };
+        _enforceGraphMessageCapacity(state);
+        saveGraphState(sessionId, state);
+      } else {
+        const seed = (fallbackMsg && typeof fallbackMsg === 'object')
+          ? { ...fallbackMsg, content: contentStr, timestamp: fallbackMsg.timestamp != null ? fallbackMsg.timestamp : timestamp }
+          : { role: 'assistant', content: contentStr, timestamp: timestamp };
+        _upsertMessageInGraphState(sessionId, seed);
+      }
+    }
+
+    function _markMessagesDeletedInGraphState(sessionId, timestamps) {
+      if (!sessionId || typeof getGraphState !== 'function' || typeof saveGraphState !== 'function') return;
+      const tsSet = new Set((Array.isArray(timestamps) ? timestamps : [timestamps]).map(String).filter(Boolean));
+      if (!tsSet.size) return;
+      const digitSet = new Set();
+      tsSet.forEach(ts => {
+        const d = ts.replace(/[^0-9]/g, '');
+        if (d) digitSet.add(d);
+      });
+      const state = getGraphState(sessionId);
+      state.harnessDeleted = state.harnessDeleted || {};
+      state.deletedMessageTimestamps = state.deletedMessageTimestamps || {};
+      tsSet.forEach(ts => { state.deletedMessageTimestamps[ts] = true; });
+      digitSet.forEach(d => {
+        state.harnessDeleted['q-' + d] = true;
+        state.harnessDeleted['a-' + d] = true;
+        state.harnessDeleted['sq-' + d] = true;
+      });
+      if (Array.isArray(state.customNodes)) {
+        state.customNodes = state.customNodes.filter(cn => {
+          if (!cn) return false;
+          const id = String(cn.id || '');
+          if (state.harnessDeleted[id]) return false;
+          if (cn.fromMessage && cn.timestamp != null && tsSet.has(String(cn.timestamp))) return false;
+          if (cn.fromMessage && cn.legacyTimestamp != null && tsSet.has(String(cn.legacyTimestamp))) return false;
+          return true;
+        });
+      }
+      saveGraphState(sessionId, state);
+      if (typeof _flushGraphStateServerSave === 'function') {
+        _flushGraphStateServerSave().catch(() => {});
+      }
+    }
+
+    window._upsertMessageInGraphState = _upsertMessageInGraphState;
+    window._updateMessageInGraphState = _updateMessageInGraphState;
+    window._markMessagesDeletedInGraphState = _markMessagesDeletedInGraphState;
+
     async function appendMessageToSession(sessionId, message) {
       if (!sessionId || !message) return false;
       if (sessionId === currentSessionId) {
         chatHistory.push(message);
+        _upsertMessageInGraphState(sessionId, message);
         await saveCurrentSession();
         return true;
       }
       if (!sessions[sessionId]) return false;   // 画布被删了：就地丢弃，绝不写进别的画布
       const hist = loadSessionMessages(sessionId);
       hist.push(message);
+      _upsertMessageInGraphState(sessionId, message);
       await saveSessionMessages(sessionId, hist);
       sessions[sessionId].updatedAt = Date.now();
       // 自动标题照旧（_maybeAutoTitleSession 读的是当前会话的 chatHistory，这里要按
@@ -241,6 +471,7 @@
       const target = hist.find(m => m.role === 'assistant' && m.timestamp === timestamp && m.content === originalContent);
       if (!target) return false;
       target.content = newContent;
+      _updateMessageInGraphState(sessionId, timestamp, newContent);
       await saveSessionMessages(sessionId, hist);
       return true;
     }
@@ -1087,6 +1318,10 @@
       if (idx < 0) return false;
       const next = updater(chatHistory[idx]);
       if (next !== undefined) chatHistory[idx] = next;
+      // C-1：所有改消息正文入口（重生成 / 可视化生成 / Φ 可视化编辑等）统一同步写入 graph:<sid>
+      if (currentSessionId && chatHistory[idx]) {
+        _upsertMessageInGraphState(currentSessionId, chatHistory[idx]);
+      }
       return true;
     };
     // 暴露给知识面板（公式定位会话）：切换会话 + 查询会话信息
@@ -1154,7 +1389,39 @@
         chatHistory = [];
       }
 
-      await _loadGraphStateFromServer(currentSessionId);
+      const initSid = currentSessionId;
+      // C-1/T348：首屏若本地消息缓存为空，和切会话同口径从服务端补一次消息批次；
+      // 拉回图状态后再按图过滤/投影，避免本地缓存皆空时首屏聊天一直空着。
+      const initNeedMsgFetch = !!initSid && !chatHistory.length
+        && !(sessions[initSid] && sessions[initSid].provisional);
+      const initMsgFetch = initNeedMsgFetch ? _fetchServerMessagesBatch([initSid]) : null;
+      await _loadGraphStateFromServer(initSid);
+      if (initNeedMsgFetch) {
+        try {
+          const fetched = await initMsgFetch;
+          if (currentSessionId === initSid) {
+            const serverMsgs = (fetched && Array.isArray(fetched[initSid])) ? fetched[initSid] : [];
+            if (serverMsgs.length) {
+              chatHistory = serverMsgs;
+              safeLocalStorageSet('phymathia_msgs_' + initSid, JSON.stringify(serverMsgs));
+            }
+          }
+        } catch (e) { /* 离线/失败：交给后续同步兜底，不阻断首屏 */ }
+      }
+      if (currentSessionId === initSid && typeof getGraphState === 'function') {
+        const initGraph = getGraphState(initSid);
+        if (typeof _filterMessagesByGraphState === 'function') {
+          chatHistory = _filterMessagesByGraphState(chatHistory, initGraph);
+          safeLocalStorageSet('phymathia_msgs_' + initSid, JSON.stringify(chatHistory));
+        }
+        if (!chatHistory.length && typeof projectGraphStateToMessages === 'function') {
+          const projected = projectGraphStateToMessages(initGraph);
+          if (projected.length) {
+            chatHistory = projected;
+            safeLocalStorageSet('phymathia_msgs_' + initSid, JSON.stringify(projected));
+          }
+        }
+      }
 
       // 渲染
       renderCurrentChat();

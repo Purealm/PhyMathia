@@ -306,13 +306,23 @@ async def api_get_sessions(request: Request = None):
     # 会话标上服务端 messages/<sid>.json 是否存在，前端据此定向补传。代价＝一次
     # readdir（只看文件名，不解析消息体）；读的是缓存对象，标注必须落在浅拷贝上，
     # 否则会把 _read_json_cached 的缓存污染掉。
+    # C-1：画布图为主事实源，msgSaved 兼容标注（图文件或旧消息文件在位即 True，
+    # 旧客户端不再因缺 messages/<sid>.json 触发 T356 补传风暴）。
     try:
         have_msgs = {p.stem for p in paths.messages_dir.glob("*.json")}
     except OSError:
         have_msgs = set()
+    try:
+        have_graphs = {
+            p.stem for p in paths.kv_dir.glob("*.json")
+            if not p.name.startswith("phi_")
+        }
+    except OSError:
+        have_graphs = set()
+    have_any = have_msgs | have_graphs
     if isinstance(data, dict):
         return {
-            sid: ({**s, "msgSaved": sid in have_msgs} if isinstance(s, dict) else s)
+            sid: ({**s, "msgSaved": sid in have_any} if isinstance(s, dict) else s)
             for sid, s in data.items()
         }
     return data
@@ -610,32 +620,15 @@ async def api_clear_all_sessions(request: Request = None):
         logger.warning(f"clear all: tombstone register failed, abort: {e}")
         raise HTTPException(status_code=500, detail="删除登记失败，已中止清空，请稍后重试")
 
+    # #592 收敛：消息/归档/知识/公式/KV 清理收进同一把 storage._JSON_LOCK 临界区，
+    # 避免 messages_dir 与 history_dir unlink 落在锁外。
     def _clear_all_io():
-        # 557：unlink 逐文件 try/OSError，对齐单删链口径（_delete_session_sync 同款
-        # 容错）——修前任何一个文件被占用（Windows）或权限异常都会让整段 500，留下
-        # 「名单已抹＋墓碑已登记 / 资料 half 未动」的半清态：名单写接口闸门拒收、
-        # 重试也收敛不了。容错后清理是 best-effort：单文件失败只告警，删除语义
-        # （名单空＋墓碑在）不变，漏网文件成为无引用的孤儿，与单删链同款容忍。
         def _unlink_quiet(f) -> None:
             try:
                 f.unlink()
             except OSError as e:
                 logger.warning(f"clear all: unlink {f.name} failed: {e}")
 
-        for f in paths.messages_dir.glob("*.json"):
-            _unlink_quiet(f)
-        # 551：可读 Markdown 归档同步清（单删/清空单画布已清，整清此前漏清，成了
-        # 「删不掉的第二份历史」，也与 :716 回收站恢复注释的预期不符）。只清本账号
-        # history/<account>/*.md；回收站快照在 trash/ 目录不受影响，恢复时会重建归档。
-        history_dir = storage.history_dir(account)
-        if history_dir.is_dir():
-            for f in history_dir.glob("*.md"):
-                _unlink_quiet(f)
-        # 526/537：知识/公式整库清空与墓碑登记收进同一 _mutate_json 临界区
-        # （T524 会话侧同款纪律）——单删链随删登记（见 _delete_session_sync），
-        # 这条清空链漏了：空登记表下兄弟标签页 15 秒同步的全量推送在 POST
-        # 闸门/残留自愈上全部放行，手动知识条目（sessionId 空，孤儿闸门放行）
-        # 与公式（无孤儿闸门）整库复活
         def _wipe_knowledge(data):
             trash.knowledge_tombstone_register(paths, list(data.keys()))
             return {}
@@ -644,12 +637,16 @@ async def api_clear_all_sessions(request: Request = None):
             trash.formula_tombstone_register(paths, list(data.keys()))
             return {}
 
-        # 经核对 storage.py，kv/meta/ 现役 4 个族文件均属画布/学习状态（非 Φ）：
-        # socratic.json (socratic:*)、mem.json (mem:*)、quiz.json (测验统计/题库)、
-        # continent.json (知识大陆)。只按显式白名单清理，防止误删未来/Φ 自有 meta。
         _CLEARABLE_KV_META_FILES = ("socratic.json", "mem.json", "quiz.json", "continent.json")
 
         with storage._JSON_LOCK:
+            if paths.messages_dir.is_dir():
+                for f in paths.messages_dir.glob("*.json"):
+                    _unlink_quiet(f)
+            history_dir = storage.history_dir(account)
+            if history_dir.is_dir():
+                for f in history_dir.glob("*.md"):
+                    _unlink_quiet(f)
             _mutate_json(paths.knowledge_path, _wipe_knowledge, default={})
             _mutate_json(paths.formulas_path, _wipe_formulas, default={})
             # L5-23：清空所有画布须保留 Φ 会话目录与主文件残留的 harness_history:phi_*
@@ -804,7 +801,7 @@ async def api_get_messages_batch(request: Request):
         # 上卡流式回复下发（_read_json_cached 自带 RLock，线程安全）
         result = {}
         for sid in session_ids:
-            msgs = _read_json_cached(_get_messages_path(sid, account), [])
+            msgs = context.project_graph_to_messages(sid, account)
             result[sid] = msgs if isinstance(msgs, list) else []
         return result
 
@@ -888,12 +885,13 @@ async def api_get_graph_stats(request: Request):
 
 @router.get("/api/sessions/{session_id}/messages")
 async def api_get_messages(session_id: str, request: Request = None):
+    account = _account_id(request)
     try:
-        path = _get_messages_path(session_id, _account_id(request))
+        _get_messages_path(session_id, account)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid session id")
-    # T241：与 GET /api/sessions 同型——_read_json_cached 的 stat 持全局锁，离线程
-    return await asyncio.to_thread(_read_json_cached, path, [])
+    # C-1：统一走画布图投影器（未迁移旧会话自动回退只读旧消息；已删节点立即消失）
+    return await asyncio.to_thread(context.project_graph_to_messages, session_id, account)
 
 
 @router.post("/api/sessions/{session_id}/messages")
@@ -944,62 +942,28 @@ async def api_save_messages(session_id: str, request: Request, response: Respons
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid session id")
 
-    tombstoned_msgs = False
-    wrote_msgs = False
-    # stored＝服务端此刻是否握有「这次推上来的这份内容」。written 只说「本轮写没写」，
-    # 无增量（合并后与现有逐字相同）时 written=False 但 stored=True；前端据此决定
-    # 要不要记「已推送」签名（T203 稳态零推送）——2026-11-19 修的正是把 stored=False
-    # 的 200 也当成功，导致缺口会话的本地副本被签名挡住、再也不重推。
-    stored_msgs = False
+    # C-1 / D-L5-3：立「图主、消息派生」，停止向 messages/<sid>.json 做并集回写
+    # （彻底根除「画布删消息后被 POST /messages 并集复活」）。保留 200 过渡响应码、
+    # 不直接返回 410；明确返回 X-Phy-ReadOnly: 1 / X-Phy-Stored: 0 及当前图投影镜像。
+    def _check_tombstone():
+        with storage._JSON_LOCK:
+            return session_id in trash.tombstone_read(accounts.resolve_paths(account))
 
-    def msgs_updater(existing):
-        nonlocal tombstoned_msgs, wrote_msgs, stored_msgs
-        # T271 墓碑闸门：已删会话的消息推送静默不落盘（不建孤儿消息文件）。
-        # 与删除登记同持全局 _JSON_LOCK，无竞窗；响应仍 ok（信标/同步调用方
-        # 只看 resp.ok，静默跳过防重试风暴）。
-        if session_id in trash.tombstone_read(accounts.resolve_paths(account)):
-            tombstoned_msgs = True
-            return None
-        # 逐条合并（按 timestamp 身份，与前端 _mergeMessageLists 同口径）：
-        # 两边各自独有的消息都保留、字段互补——取代旧「消息更多的一方取胜」
-        # （旧规则在两边各有一些消息时会把少的一边独有的整份丢掉）。
-        # 空列表同样不许写：它是本地读档失败/竞态的表现（合法清空走 DELETE
-        # 路由），空列表清空服务端唯一副本（09-20 修复，不许回退）。
-        if not isinstance(existing, list):
-            wrote_msgs = True
-            stored_msgs = bool(messages)
-            return messages
-        if not messages:
-            return None
-        merged = merge_message_lists(existing, messages)
-        if merged == existing:
-            stored_msgs = True
-            return None  # 没有任何新东西：不写盘
-        wrote_msgs = True
-        stored_msgs = True
-        return merged
-
-    # T201：读并+合并+写盘挪 to_thread，长会话保存不再卡流式下发
-    # （单文件写入走 _path_lock 共享槽 + 路径级 RLock，与独占 _JSON_LOCK 事务互斥）
-    # backlog 601：会话消息属用户明确动作落盘，开 fsync 防断电后本次写在掉电丢失
-    with json_io.durable_writes():
-        final_msgs = await asyncio.to_thread(_mutate_json, msgs_path, msgs_updater, default=[])
-    # 可读归档（2026-11-19）：每次真切写就把整份历史刷到 data/history/<账号>/。
-    # 写失败只告警——消息本体已落盘，归档是派生副本，不许反过来让保存失败。
-    if not tombstoned_msgs and wrote_msgs and isinstance(final_msgs, list) and final_msgs:
-        try:
-            await asyncio.to_thread(storage.write_message_archive, session_id, final_msgs, account)
-        except Exception as e:  # noqa: BLE001 - 归档失败不影响保存语义
-            logger.warning(f"message archive failed ({session_id}): {e}")
-    # T356：written＝这轮真落盘了没有。200 从此不等于「已存」——空推送/无增量/
-    # 墓碑窗口都如实回报，调用方与日志能看出「推送了但没写」这件事。
-    # stored 走响应头而不是响应体：body 形状是 test_review_stage1_http 钉死的
-    # 契约（{'ok','count','written'} 逐键相等），2026-11-19 加字段当场把契约测试打红。
-    # 头对旧客户端透明，前端 _postToServer 只在消息保存这条链上读它。
-    response.headers["X-Phy-Stored"] = "1" if stored_msgs else "0"
+    tombstoned_msgs = await asyncio.to_thread(_check_tombstone)
+    response.headers["X-Phy-Deprecated"] = "graph-projection"
+    response.headers["X-Phy-ReadOnly"] = "1"
+    response.headers["X-Phy-Stored"] = "0"
     if tombstoned_msgs:
-        return {"ok": True, "count": 0, "tombstoned": True, "written": False}
-    return {"ok": True, "count": len(messages), "written": wrote_msgs}
+        return {"ok": True, "deprecated": True, "readOnly": True, "count": 0, "tombstoned": True, "written": False}
+    projected = await asyncio.to_thread(context.project_graph_to_messages, session_id, account)
+    return {
+        "ok": True,
+        "deprecated": True,
+        "readOnly": True,
+        "written": False,
+        "count": len(projected),
+        "messages": projected,
+    }
 
 
 @router.delete("/api/sessions/{session_id}/messages")
@@ -1030,6 +994,26 @@ async def api_clear_messages(session_id: str, request: Request = None):
             if msgs_path.exists():
                 msgs_path.unlink()
             _write_json(msgs_path, [])
+            # C-1：同步清掉 graph:<sid> 中 fromMessage=True 消息节点与消息删除墓碑（不动普通画布节点）
+            try:
+                gkey = f"graph:{session_id}"
+                cur_g = storage.kv_read(gkey, None, account)
+                if isinstance(cur_g, dict):
+                    cns = cur_g.get("customNodes")
+                    changed_g = False
+                    next_g = dict(cur_g)
+                    if isinstance(cns, list):
+                        kept = [cn for cn in cns if not (isinstance(cn, dict) and cn.get("fromMessage"))]
+                        if len(kept) != len(cns):
+                            next_g["customNodes"] = kept
+                            changed_g = True
+                    if next_g.get("deletedMessageTimestamps"):
+                        next_g["deletedMessageTimestamps"] = {}
+                        changed_g = True
+                    if changed_g:
+                        storage.kv_write(gkey, next_g, account)
+            except Exception as e:
+                logger.warning(f"clear fromMessage nodes failed for {session_id}: {e}")
             # 526：清空消息连带删掉的独占知识同样登记墓碑（口径与整删一致，见上）
             _delete_items_by_session(paths.knowledge_path, session_id,
                                      on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids))
@@ -1179,6 +1163,21 @@ async def api_set_kv(key: str, request: Request):
     # 其更新会被这份基于旧现值算出的合并结果抹掉（「中间无 await」挡不住线程写者）。
     if key.startswith("graph:"):
         sid = key[len("graph:"):]
+        # C-1 容量护栏：单条 fromMessage 节点正文按 _MESSAGE_CONTENT_MAX_CHARS 截断
+        if isinstance(value, dict) and isinstance(value.get("customNodes"), list):
+            for _cn in value["customNodes"]:
+                if isinstance(_cn, dict) and _cn.get("fromMessage"):
+                    _c = _cn.get("content")
+                    if isinstance(_c, str) and len(_c) > _MESSAGE_CONTENT_MAX_CHARS:
+                        _cn["content"] = _c[:_MESSAGE_CONTENT_MAX_CHARS]
+
+        def _from_msg_keys(st):
+            out = set()
+            if isinstance(st, dict) and isinstance(st.get("customNodes"), list):
+                for _cn in st["customNodes"]:
+                    if isinstance(_cn, dict) and _cn.get("fromMessage"):
+                        out.add((str(_cn.get("id") or ""), str(_cn.get("timestamp") or "")))
+            return out
         protocol = payload.get("protocol")
         merge_info = payload.get("graph_merge") if isinstance(payload.get("graph_merge"), dict) else None
         if protocol is None and merge_info is not None:
@@ -1205,21 +1204,31 @@ async def api_set_kv(key: str, request: Request):
             def _run_graph_merge():
                 did_merge = False
                 is_tombstoned = False
+                has_new_from_msg = False
 
                 def _merge_updater(current):
-                    nonlocal did_merge, is_tombstoned
+                    nonlocal did_merge, is_tombstoned, has_new_from_msg
                     # L5-04：在锁内查 T271 画布墓碑，防止已删画布被迟到保存写回脏图
                     if sid and sid in trash.tombstone_read(accounts.resolve_paths(account)):
                         is_tombstoned = True
                         return None
+                    before_keys = _from_msg_keys(current)
                     merged, did_merge = graph_merge.merge_graph_states(
                         current,
                         value,
                         merge_info.get("base_node_sigs"),
                     )
+                    if _from_msg_keys(merged) - before_keys:
+                        has_new_from_msg = True
                     return merged
 
                 merged = storage.kv_mutate(key, _merge_updater, account=account)
+                # 11-24 规则：仅当有新增 fromMessage 消息节点时刷新可读 .md 归档；编辑既有节点/覆写绝不触发重写
+                if not is_tombstoned and has_new_from_msg and sid:
+                    try:
+                        storage.write_message_archive(sid, account=account)
+                    except Exception as _ae:
+                        logger.warning(f"write_message_archive failed for {sid}: {_ae}")
                 return is_tombstoned, did_merge, merged
 
             try:
@@ -1244,15 +1253,23 @@ async def api_set_kv(key: str, request: Request):
 
         def _run_graph_raw():
             is_tombstoned = False
+            has_new_from_msg = False
 
             def _raw_updater(_current):
-                nonlocal is_tombstoned
+                nonlocal is_tombstoned, has_new_from_msg
                 if sid and sid in trash.tombstone_read(accounts.resolve_paths(account)):
                     is_tombstoned = True
                     return None
+                if _from_msg_keys(value) - _from_msg_keys(_current):
+                    has_new_from_msg = True
                 return value
 
             stored = storage.kv_mutate(key, _raw_updater, account=account)
+            if not is_tombstoned and has_new_from_msg and sid:
+                try:
+                    storage.write_message_archive(sid, account=account)
+                except Exception as _ae:
+                    logger.warning(f"write_message_archive failed for {sid}: {_ae}")
             return is_tombstoned, stored
 
         is_tombstoned, stored = await asyncio.to_thread(_run_graph_raw)

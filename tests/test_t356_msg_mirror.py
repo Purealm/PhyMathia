@@ -106,24 +106,18 @@ def _client():
 
 
 def test_save_messages_written_true_on_real_write(acc_env):
+    """C-1（D-L5-3）：POST /messages 保持 200 过渡响应，不再写盘（written=False），避免旧端重试风暴。"""
     _, _ = acc_env
     with _client() as client:
         r = client.post("/api/sessions/sess_w/messages",
                         json={"messages": [{"role": "user", "content": "你好", "timestamp": 1}]})
         assert r.status_code == 200
-        assert r.json()["written"] is True
-        # 原样重推（逐字相同＝合并无增量）：这次没有写盘
-        r2 = client.post("/api/sessions/sess_w/messages",
-                         json={"messages": [{"role": "user", "content": "你好", "timestamp": 1}]})
-        assert r2.json()["written"] is False
-        # 追加一条新消息：真写
-        r3 = client.post("/api/sessions/sess_w/messages",
-                         json={"messages": [
-                             {"role": "user", "content": "你好", "timestamp": 1},
-                             {"role": "assistant", "content": "答", "timestamp": 2},
-                         ]})
-        assert r3.json()["written"] is True
-        assert len(json.loads(storage._get_messages_path("sess_w", account="default").read_text(encoding="utf-8"))) == 2
+        assert r.json()["written"] is False
+        assert r.headers.get("X-Phy-Stored") == "0"
+        assert r.headers.get("X-Phy-ReadOnly") == "1"
+        assert r.json()["readOnly"] is True
+        assert r.headers.get("X-Phy-Deprecated") == "graph-projection"
+        assert not storage._get_messages_path("sess_w", account="default").exists()
 
 
 def test_save_messages_empty_push_never_writes(acc_env):

@@ -76,6 +76,38 @@ export async function run() {
     return true;
   });
 
+  check('P1-2: 镜像砍头后首个存活条目重植 checkpoint/fromMessage 引用实体', () => {
+    const fm = [{ id: 'q-9', kind: 'user', fromMessage: true, content: '镜像水合消息', timestamp: 9 }];
+    const cp = { nodes: ['cp-9'], edges: [] };
+    const raw = [];
+    for (let i = 0; i < 61; i++) {
+      raw.push({
+        sessionId: 's',
+        state: { harnessCheckpoint: JSON.parse(JSON.stringify(cp)), customNodes: JSON.parse(JSON.stringify(fm)).concat([{ id: 'n' + i, kind: 'answer', content: 'x' }]) },
+        meta: { summary: 'op' + i, ts: i },
+      });
+    }
+    const deduped = sandbox._graphHistoryDedupe(raw);
+    if (!deduped[1].checkpointRef || !deduped[1].fromMsgRef) return false;
+    if (deduped[1].state.harnessCheckpoint !== null) return false;
+    if (deduped[1].state.customNodes.some(n => n && n.fromMessage)) return false;
+    const slim = sandbox._graphHistoryMirrorSlim(deduped);
+    if (!slim[0] || !slim[0].pruned) return false;
+    const head = slim[1];
+    if (!head || head.pruned) return false;
+    if (head.checkpointRef || head.fromMsgRef) return false;
+    if (!head.state.harnessCheckpoint || head.state.harnessCheckpoint.nodes[0] !== 'cp-9') return false;
+    if (!head.state.customNodes.some(n => n && n.fromMessage && n.id === 'q-9')) return false;
+    // 入参绝不就地改：原 deduped[1] 仍是引用形态
+    if (!deduped[1].fromMsgRef || deduped[1].state.harnessCheckpoint !== null) return false;
+    // 读回 hydrate 后首条可完整还原
+    const hydrated = sandbox._graphHistoryHydrate(JSON.parse(JSON.stringify(slim)));
+    if (hydrated.length !== 60) return false;
+    if (!hydrated[0].state.harnessCheckpoint || hydrated[0].state.harnessCheckpoint.nodes[0] !== 'cp-9') return false;
+    if (!hydrated[0].state.customNodes.some(n => n && n.fromMessage && n.id === 'q-9')) return false;
+    return true;
+  });
+
   check('T212: 读回水合丢弃 pruned 占位（撤销窗口＝全量条数，棘轮泄掉）', () => {
     const slim = sandbox._graphHistoryMirrorSlim(
       Array.from({ length: 80 }, (_, i) => ({ sessionId: 's', state: { i: i }, meta: null })));

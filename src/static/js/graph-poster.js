@@ -309,7 +309,8 @@
     function buildCard(n) {
       var msg = null;
       var mi = Number(n.messageIndex);
-      if (mi >= 0) msg = history[mi];
+      if (mi >= 0 && history && history[mi]) msg = history[mi];
+      // C-1：messageIndex 缓存淘汰时不再误判空白，直接吃图节点自身正文（posterNodeText 走 _nodeContent + n.content）
       var raw = posterNodeText(n, msg);
       var attr = _attrOf(n);
       var meta = posterTitleSummary(raw, TITLE_CHARS, n.minimized ? 46 : SUMMARY_CHARS);

@@ -897,6 +897,14 @@ function _messageByTimestamp(messages, messageId) {
 
 async function _ensureSessionMessages(sessionId) {
   if (typeof window.getChatHistory === 'function' && window.getChatHistory().length) return;
+  // C-1：优先直接从画布图状态投影消息，避免依赖旧消息缓存或额外往返
+  if (typeof window.getGraphState === 'function' && typeof window.projectGraphStateToMessages === 'function') {
+    const projected = window.projectGraphStateToMessages(window.getGraphState(sessionId));
+    if (projected.length && typeof window.replaceChatHistory === 'function') {
+      await window.replaceChatHistory(projected);
+      return;
+    }
+  }
   try {
     const resp = await fetch('/api/sessions/' + encodeURIComponent(sessionId) + '/messages', { cache: 'no-cache' });
     if (resp.ok && typeof window.replaceChatHistory === 'function') {

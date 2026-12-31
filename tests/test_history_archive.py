@@ -61,13 +61,27 @@ def _archives(sid):
 
 def test_save_messages_writes_readable_archive(acc_env):
     _seed_session("sess_hist_a", title="三相交流电路")
+    msgs = [
+        {"role": "user", "content": "三相是什么？", "timestamp": 1700000000000},
+        {"role": "assistant", "content": "三相是相位差 120° 的三组正弦量。", "timestamp": 1700000001000},
+    ]
     with _client() as client:
-        r = client.post("/api/sessions/sess_hist_a/messages", json={"messages": [
-            {"role": "user", "content": "三相是什么？", "timestamp": 1700000000000},
-            {"role": "assistant", "content": "三相是相位差 120° 的三组正弦量。", "timestamp": 1700000001000},
-        ]})
-        assert r.json()["written"] is True
-        assert r.headers["X-Phy-Stored"] == "1"
+        r = client.post("/api/sessions/sess_hist_a/messages", json={"messages": msgs})
+        assert r.status_code == 200
+        assert r.json()["written"] is False
+        assert r.headers["X-Phy-Stored"] == "0"
+        assert r.headers.get("X-Phy-ReadOnly") == "1"
+        assert r.headers.get("X-Phy-Deprecated") == "graph-projection"
+        assert r.json()["readOnly"] is True
+
+    # C-1：归档由 write_message_archive 从图投影/消息生成，不再由 POST /messages 双写触发
+    storage.kv_write("graph:sess_hist_a", {
+        "customNodes": [
+            {"id": "u1", "kind": "user", "fromMessage": True, "content": "三相是什么？", "timestamp": 1700000000000},
+            {"id": "a1", "kind": "answer", "fromMessage": True, "content": "三相是相位差 120° 的三组正弦量。", "timestamp": 1700000001000},
+        ],
+    }, account="default")
+    storage.write_message_archive("sess_hist_a", account="default")
 
     files = _archives("sess_hist_a")
     assert len(files) == 1
@@ -76,25 +90,26 @@ def test_save_messages_writes_readable_archive(acc_env):
     assert "# 三相交流电路" in text
     assert "三相是什么？" in text
     assert "相位差 120°" in text
-    assert "## 1. 我" in text and "## 2. AI" in text
+    assert "## 1. 我" in text and ("## 2. 回答" in text or "## 2. AI" in text)
 
 
 def test_archive_survives_noop_push_and_tracks_title_rename(acc_env):
     _seed_session("sess_hist_b", title="旧标题")
     msgs = [{"role": "user", "content": "在吗", "timestamp": 1}]
+    storage.write_message_archive("sess_hist_b", msgs, account="default")
+    assert len(_archives("sess_hist_b")) == 1
     with _client() as client:
-        assert client.post("/api/sessions/sess_hist_b/messages", json={"messages": msgs}).json()["written"] is True
-        # 逐字重推＝合并无增量：不写盘，但 stored 为真（服务端确实有这份内容）
         again = client.post("/api/sessions/sess_hist_b/messages", json={"messages": msgs})
         assert again.json()["written"] is False
-        assert again.headers["X-Phy-Stored"] == "1"
+        assert again.headers["X-Phy-Stored"] == "0"
+        assert again.headers.get("X-Phy-ReadOnly") == "1"
         assert len(_archives("sess_hist_b")) == 1
 
-        # 改标题后再写一条：旧文件名要被换掉，不留两份
-        _seed_session("sess_hist_b", title="新标题")
-        client.post("/api/sessions/sess_hist_b/messages", json={"messages": msgs + [
-            {"role": "assistant", "content": "在的", "timestamp": 2},
-        ]})
+    # 改标题后再归档：旧文件名要被换掉，不留两份
+    _seed_session("sess_hist_b", title="新标题")
+    storage.write_message_archive("sess_hist_b", msgs + [
+        {"role": "assistant", "content": "在的", "timestamp": 2},
+    ], account="default")
     files = _archives("sess_hist_b")
     assert len(files) == 1
     assert files[0].name.startswith("新标题")
@@ -111,22 +126,22 @@ def test_empty_push_reports_not_stored_and_writes_no_archive(acc_env):
 
 def test_delete_session_removes_archive(acc_env):
     _seed_session("sess_hist_d", title="要删的")
+    storage.write_message_archive("sess_hist_d", [
+        {"role": "user", "content": "删我", "timestamp": 1},
+    ], account="default")
+    assert len(_archives("sess_hist_d")) == 1
     with _client() as client:
-        client.post("/api/sessions/sess_hist_d/messages", json={"messages": [
-            {"role": "user", "content": "删我", "timestamp": 1},
-        ]})
-        assert len(_archives("sess_hist_d")) == 1
         assert client.delete("/api/sessions/sess_hist_d").status_code == 200
     assert _archives("sess_hist_d") == []
 
 
 def test_clear_messages_removes_archive(acc_env):
     _seed_session("sess_hist_e", title="要清的")
+    storage.write_message_archive("sess_hist_e", [
+        {"role": "user", "content": "清我", "timestamp": 1},
+    ], account="default")
+    assert len(_archives("sess_hist_e")) == 1
     with _client() as client:
-        client.post("/api/sessions/sess_hist_e/messages", json={"messages": [
-            {"role": "user", "content": "清我", "timestamp": 1},
-        ]})
-        assert len(_archives("sess_hist_e")) == 1
         assert client.delete("/api/sessions/sess_hist_e/messages").status_code == 200
     assert _archives("sess_hist_e") == []
 
@@ -159,6 +174,27 @@ def test_empty_session_writes_no_archive(acc_env):
     _seed_session("sess_hist_h", title="空画布")
     assert storage.write_message_archive("sess_hist_h", [], "default") is None
     assert _archives("sess_hist_h") == []
+
+
+def test_archive_frommessage_nodes_are_messages_not_duplicate_canvas_nodes(acc_env):
+    """C-1：fromMessage 消息节点只经图投影计为聊天消息，不再重复算作画布节点或重复列正文。"""
+    sid = "sess_hist_frommsg"
+    _seed_session(sid, title="图投影归档")
+    storage.kv_write(f"graph:{sid}", {
+        "customNodes": [
+            {"id": "q-1", "kind": "user", "fromMessage": True, "content": "图内问题", "timestamp": 1700000000000},
+            {"id": "a-2", "kind": "answer", "fromMessage": True, "content": "图内回答", "timestamp": 1700000001000},
+            {"id": "mod-3", "kind": "module", "content": "独立模块内容", "timestamp": 1700000002000},
+        ],
+    }, account="default")
+
+    target = storage.write_message_archive(sid, None, "default")
+    assert target is not None
+    text = target.read_text(encoding="utf-8")
+    assert "画布节点 1 个、聊天消息 2 条" in text
+    assert text.count("图内问题") == 1
+    assert text.count("图内回答") == 1
+    assert text.count("独立模块内容") == 1
 
 
 def test_backfill_helper_rebuilds_archive(acc_env):

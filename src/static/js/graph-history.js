@@ -87,34 +87,64 @@ function _ensureGraphHistory() {
 // 永远保持完整快照、撤销行为零变化；只在持久化/镜像序列化时把「与最近一份实体相同」的
 // checkpoint 置空并打 checkpointRef 标记，读回（本地 localStorage / 服务端镜像 / 备份导入）
 // 统一经 _graphHistoryHydrate 向前借用最近一份实体补回。
-// 本地超限截断（_persistGraphHistory 的 slice(-keep)）砍掉引用链实体源时，重建找不到就留空：
-// 该条撤销恢复后 checkpoint 为空，Φ「撤销本次」不再可用——属本地截断的既有降级，服务端
-// 全量镜像不受影响。旧数据（无标记）经 hydrate 原样通过；备份导出/导入（ui.js 原样搬运
-// JSON 字符串）零适配。customNodes（占快照 77%、相邻整体相同率仅 31%）本轮不做去重，
-// 节点级池化需换持久化格式，另行评估。
+// 截断/镜像（_persistGraphHistory 的本地 slice、_graphHistoryMirrorSlim 的 pruned 占位）会在
+// 首个存活条目处由实体源重建该条目的 checkpoint/fromMessage 实体（见 _graphHistoryMaterializeHead），
+// 保证砍头后引用链仍能完整水合。旧数据已被旧版砍断引用链、找不到实体源时仍按既有降级留空。
+// 旧数据（无标记）经 hydrate 原样通过；备份导出/导入（ui.js 原样搬运 JSON 字符串）零适配。
+// customNodes（占快照 77%、相邻整体相同率仅 31%）本轮不做去重，节点级池化需换持久化格式，
+// 另行评估。
 function _graphHistoryDedupe(arr) {
   const out = [];
   let prevCp = '';
+  let prevFromMsgs = '';
   arr.forEach(function (x) {
-    if (!x || !x.state || x.state.harnessCheckpoint == null) { out.push(x); return; }
-    const cp = JSON.stringify(x.state.harnessCheckpoint);
-    if (out.length && cp === prevCp) {
-      const state = {};
-      Object.keys(x.state).forEach(function (k) { state[k] = x.state[k]; });
-      state.harnessCheckpoint = null;
-      // T353：messages/msgDelta（只读兼容）与 A-5 元数据字段（entryId/appliedOps/phiSessionId）一并带走
-      const row = { sessionId: x.sessionId, state: state, meta: x.meta || null, checkpointRef: true };
-      if (x.entryId) row.entryId = x.entryId;
-      if (Array.isArray(x.appliedOps)) row.appliedOps = x.appliedOps;
-      if (Array.isArray(x.recipesSnapshot)) row.recipesSnapshot = x.recipesSnapshot;
-      if (x.phiSessionId) row.phiSessionId = x.phiSessionId;
-      if (x.messages) row.messages = x.messages;
-      if (x.msgDelta) row.msgDelta = x.msgDelta;
-      out.push(row);
+    if (!x || !x.state) { out.push(x); return; }
+    let cpRef = false;
+    let fromMsgRef = false;
+
+    if (x.state.harnessCheckpoint != null) {
+      const cp = JSON.stringify(x.state.harnessCheckpoint);
+      if (out.length && cp === prevCp) {
+        cpRef = true;
+      } else {
+        prevCp = cp;
+      }
+    }
+
+    // C-1 容量治理：相邻快照间未变化的 fromMessage 聊天承载节点只存一次（fromMsgRef=true），
+    // 防止 30 步撤销历史把整段聊天正文重复存 30 份；读回经 _graphHistoryHydrate 无损还原。
+    if (Array.isArray(x.state.customNodes)) {
+      const fromMsgs = x.state.customNodes.filter(function (n) { return n && n.fromMessage; });
+      if (fromMsgs.length) {
+        const fmJson = JSON.stringify(fromMsgs);
+        if (out.length && fmJson === prevFromMsgs) {
+          fromMsgRef = true;
+        } else {
+          prevFromMsgs = fmJson;
+        }
+      }
+    }
+
+    if (!cpRef && !fromMsgRef) {
+      out.push(x);
       return;
     }
-    prevCp = cp; // 首条实体也在此记录指纹，后续相邻比较以它为基准
-    out.push(x);
+    const nextState = {};
+    Object.keys(x.state).forEach(function (k) { nextState[k] = x.state[k]; });
+    if (cpRef) nextState.harnessCheckpoint = null;
+    if (fromMsgRef && Array.isArray(nextState.customNodes)) {
+      nextState.customNodes = nextState.customNodes.filter(function (n) { return !(n && n.fromMessage); });
+    }
+    const row = { sessionId: x.sessionId, state: nextState, meta: x.meta || null };
+    if (cpRef) row.checkpointRef = true;
+    if (fromMsgRef) row.fromMsgRef = true;
+    if (x.entryId) row.entryId = x.entryId;
+    if (Array.isArray(x.appliedOps)) row.appliedOps = x.appliedOps;
+    if (Array.isArray(x.recipesSnapshot)) row.recipesSnapshot = x.recipesSnapshot;
+    if (x.phiSessionId) row.phiSessionId = x.phiSessionId;
+    if (x.messages) row.messages = x.messages;
+    if (x.msgDelta) row.msgDelta = x.msgDelta;
+    out.push(row);
   });
   return out;
 }
@@ -124,6 +154,7 @@ function _graphHistoryHydrate(arr) {
   if (arr && !Array.isArray(arr) && Array.isArray(arr.e)) arr = arr.e;
   const out = (Array.isArray(arr) ? arr : []).filter(function (x) { return x && x.state; });
   let lastCp = null;
+  let lastFromMsgs = null; // C-1：fromMsgRef 还原基准＝前一条含 fromMessage 节点的快照
   let lastMsgs = null; // T353：消息增量链的重建基准＝前一个 message 型条目的消息
   out.forEach(function (x) {
     if (x.checkpointRef && x.state.harnessCheckpoint == null && lastCp != null) {
@@ -132,6 +163,14 @@ function _graphHistoryHydrate(arr) {
       lastCp = x.state.harnessCheckpoint;
     }
     delete x.checkpointRef; // 读回即还原成无标记格式，内存态不携带序列化细节
+    if (x.fromMsgRef && lastFromMsgs != null) {
+      const baseNodes = Array.isArray(x.state.customNodes) ? x.state.customNodes : [];
+      x.state.customNodes = baseNodes.concat(JSON.parse(JSON.stringify(lastFromMsgs)));
+    } else if (Array.isArray(x.state.customNodes)) {
+      const fm = x.state.customNodes.filter(function (n) { return n && n.fromMessage; });
+      if (fm.length) lastFromMsgs = fm;
+    }
+    delete x.fromMsgRef;
     // T353：message 型条目的增量沿链重建。链头（首个全量条目）被本地截断/镜像
     // pruned 砍掉时重建不到，保持无 messages——该条撤销只退图状态，与 checkpointRef
     // 断链同一降级口径（T353 之前所有条目本来就是这个形态）。
@@ -143,6 +182,60 @@ function _graphHistoryHydrate(arr) {
     }
     delete x.msgDelta;
   });
+  return out;
+}
+
+// C-1：截断/镜像把引用链的实体源砍掉时，为「首个存活条目」重植实体（checkpoint/fromMessage），
+// 后面的引用链仍能沿这一条完整水合。只克隆首条、其余条目原引用不动；入参绝不就地改。
+function _graphHistoryMaterializeHead(rows, cut, sourceRow) {
+  if (!Array.isArray(rows) || cut <= 0 || cut >= rows.length) return rows;
+  const head = rows[cut];
+  if (!head || !head.state) return rows;
+  const needCp = !!head.checkpointRef && head.state.harnessCheckpoint == null;
+  const needFm = !!head.fromMsgRef;
+  if (!needCp && !needFm) return rows;
+  let srcCp;
+  let srcFm = null;
+  for (let i = cut - 1; i >= 0; i--) {
+    if (needCp && srcCp === undefined) {
+      const r = rows[i];
+      if (r && r.state && r.state.harnessCheckpoint != null) srcCp = r.state.harnessCheckpoint;
+    }
+    if (needFm && !srcFm) {
+      const r = rows[i];
+      if (r && r.state && Array.isArray(r.state.customNodes)) {
+        const fm = r.state.customNodes.filter(function (n) { return n && n.fromMessage; });
+        if (fm.length) srcFm = fm;
+      }
+    }
+    if ((!needCp || srcCp !== undefined) && (!needFm || srcFm)) break;
+  }
+  if (sourceRow && sourceRow.state) {
+    if (needCp && srcCp === undefined && sourceRow.state.harnessCheckpoint != null) {
+      srcCp = sourceRow.state.harnessCheckpoint;
+    }
+    if (needFm && !srcFm && Array.isArray(sourceRow.state.customNodes)) {
+      const fm = sourceRow.state.customNodes.filter(function (n) { return n && n.fromMessage; });
+      if (fm.length) srcFm = fm;
+    }
+  }
+  const hasCp = needCp && srcCp !== undefined;
+  const hasFm = needFm && !!srcFm;
+  if (!hasCp && !hasFm) return rows;
+  const nextState = {};
+  Object.keys(head.state).forEach(function (k) { nextState[k] = head.state[k]; });
+  if (hasCp) nextState.harnessCheckpoint = JSON.parse(JSON.stringify(srcCp));
+  if (hasFm) {
+    const baseNodes = Array.isArray(head.state.customNodes) ? head.state.customNodes : [];
+    nextState.customNodes = baseNodes.concat(JSON.parse(JSON.stringify(srcFm)));
+  }
+  const nextRow = {};
+  Object.keys(head).forEach(function (k) { nextRow[k] = head[k]; });
+  if (hasCp) delete nextRow.checkpointRef;
+  if (hasFm) delete nextRow.fromMsgRef;
+  nextRow.state = nextState;
+  const out = rows.slice();
+  out[cut] = nextRow;
   return out;
 }
 
@@ -235,7 +328,8 @@ function _persistGraphHistory() {
     // 本地格子有限可截断（砍头部，游标同步重定基）；全量交给下面的服务端镜像
     const cut = Math.max(0, slim.length - keep);
     if (cut > 0) {
-      envelope.e = slim.slice(cut);
+      const withHead = _graphHistoryMaterializeHead(slim, cut, arr[cut]);
+      envelope.e = withHead.slice(cut);
       envelope.c = Math.max(0, envelope.c - cut);
       graphHistoryDropped += cut;
       envelope.d = graphHistoryDropped;
@@ -264,7 +358,8 @@ const _GRAPH_HISTORY_MIRROR_KEEP = 60;
 function _graphHistoryMirrorSlim(arr) {
   if (!Array.isArray(arr) || arr.length <= _GRAPH_HISTORY_MIRROR_KEEP) return arr;
   const cut = arr.length - _GRAPH_HISTORY_MIRROR_KEEP;
-  return arr.map(function (x, i) {
+  const rows = _graphHistoryMaterializeHead(arr, cut, null);
+  return rows.map(function (x, i) {
     if (i >= cut || !x || x.pruned) return x;
     return { sessionId: x.sessionId, meta: x.meta || null, pruned: true };
   });

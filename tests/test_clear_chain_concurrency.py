@@ -189,10 +189,9 @@ def test_clear_messages_vs_concurrent_push(acc_env, monkeypatch):
     assert len(item_dirs) == 1
     snap = storage._read_json(item_dirs[0] / "messages.json", [])
     assert any(m.get("timestamp") == 1000 for m in snap)
-    # 修后形态：推送排在清空之后，合并在 [] 上 → 新消息存活
+    # C-1 停双写后：并发 POST /messages 不再落盘复活消息文件，清空结果保持 []
     live = storage._read_json(msgs_path, [])
-    assert any(m.get("timestamp") == 2000 for m in live), \
-        f"清空后并发推上的消息丢了：live={live}"
+    assert live == [], f"C-1 停双写后并发 POST /messages 不应复活消息文件：live={live}"
 
 
 # ====== 555：_restore_cleared_messages 空检查→回填整写 × 并发 POST /messages ======
@@ -231,9 +230,9 @@ def test_restore_cleared_vs_concurrent_push(acc_env, monkeypatch):
     assert "error" not in result, result.get("error")
     live = storage._read_json(msgs_path, [])
     stamps = {m.get("timestamp") for m in live}
-    # 修后形态：快照回填＋并发新消息共存（回填不许覆盖检查之后写入的活消息）
+    # C-1 停双写后：快照 M1 正常回填，并发废弃 POST /messages 不再双写覆盖
     assert 1000 in stamps, f"快照没回填：live={live}"
-    assert 2000 in stamps, f"检查后并发推上的新消息被回填覆盖了：live={live}"
+    assert 2000 not in stamps, f"C-1 停双写后并发 POST /messages 不应双写：live={live}"
 
 
 # ====== 556：capture_session 复用同名回收站目录不清陈旧 payload ======

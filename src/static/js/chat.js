@@ -522,6 +522,7 @@
         userMessage.branchId = userMessage.branchId || currentBranchId;
       }
       chatHistory.push(userMessage);
+      if (typeof _upsertMessageInGraphState === 'function') _upsertMessageInGraphState(sourceSessionId, userMessage);
       await saveCurrentSession();
       // 2026-10-11：这里过去是 `if (sourceSessionId !== currentSessionId) return;`——
       // 「你切画布了，这轮就算了」。现在生成中允许切画布（switchToSession 不再拦），
@@ -826,6 +827,7 @@
             };
             if (sourceSessionId === currentSessionId) {
               chatHistory.push(abortedMessage);
+              if (typeof _upsertMessageInGraphState === 'function') _upsertMessageInGraphState(sourceSessionId, abortedMessage);
               await saveCurrentSession();
             } else if (typeof appendMessageToSession === 'function') {
               await appendMessageToSession(sourceSessionId, abortedMessage);
@@ -856,6 +858,7 @@
             };
             if (sourceSessionId === currentSessionId) {
               chatHistory.push(partialMessage);
+              if (typeof _upsertMessageInGraphState === 'function') _upsertMessageInGraphState(sourceSessionId, partialMessage);
               await saveCurrentSession();
             } else if (typeof appendMessageToSession === 'function') {
               await appendMessageToSession(sourceSessionId, partialMessage);

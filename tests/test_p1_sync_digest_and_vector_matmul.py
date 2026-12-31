@@ -94,12 +94,8 @@ def test_sync_digest_tracks_messages_and_all_kv_layers(acc_env):
     assert r_sess["digest"] != r1["digest"]
     assert r_sess["parts"]["sessions"] != r1["parts"]["sessions"]
 
-    # 模拟官方 POST /api/sessions/s1/messages 仅写消息文件
-    msg_req = _post_request(
-        "/api/sessions/s1/messages",
-        json.dumps({"messages": [{"role": "user", "content": "F=ma", "timestamp": 1001}]}).encode("utf-8"),
-    )
-    asyncio.run(session_routes.api_save_messages("s1", msg_req, Response()))
+    # 模拟遗留消息文件变化（C-1 起 POST /messages 不再双写，直接落盘验证 digest 追踪）
+    storage._write_json(paths.messages_dir / "s1.json", [{"role": "user", "content": "F=ma", "timestamp": 1001}])
     r_msg = asyncio.run(session_routes.api_sync_digest(_get_request()))
     assert r_msg["parts"]["sessions"] == r_sess["parts"]["sessions"]  # sessions.json 未改
     assert r_msg["parts"]["messages"] != r_sess["parts"]["messages"]
@@ -456,7 +452,7 @@ function createHarness() {
   store.set('phymathia_msgs_local_only_1', JSON.stringify([{ role: 'user', content: 'hi', timestamp: 201 }]));
   await sandbox._periodicSyncTick();
   assert(calls.includes('POST /api/sessions'), 'local-only session must be uploaded even when server digest unchanged');
-  assert(calls.includes('POST /api/sessions/local_only_1/messages'), 'local-only messages must be uploaded');
+  assert(!calls.includes('POST /api/sessions/local_only_1/messages'), 'C-1 must NOT dual-write POST /messages');
   assert(h.getServerSessions().local_only_1, 'server should receive local-only session');
   calls.length = 0;
 

@@ -23,7 +23,7 @@ for p in (ROOT, SRC):
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")
 
-from server import accounts, session_routes, storage, trash  # noqa: E402
+from server import accounts, context, session_routes, storage, trash  # noqa: E402
 from server import config as config_mod  # noqa: E402
 
 
@@ -877,6 +877,11 @@ def test_clear_messages_does_not_tombstone(acc_env):
                         json={"messages": [{"role": "user", "content": "新消息", "timestamp": 2}]},
                         params={"account_id": "alice"})
         assert r.status_code == 200 and "tombstoned" not in r.json()
+        # C-1：画布未登记墓碑，写入 graph:sess_aaa 后可正常投影读出新消息
+        r_g = client.post("/api/kv/graph:sess_aaa",
+                          json={"value": {"customNodes": [{"id": "u2", "kind": "user", "fromMessage": True, "content": "新消息", "timestamp": 2}]}},
+                          params={"account_id": "alice"})
+        assert r_g.status_code == 200
         assert len(client.get("/api/sessions/sess_aaa/messages", params={"account_id": "alice"}).json()) == 1
 
 
@@ -988,3 +993,96 @@ def test_graph_kv_write_protocol_v2_receipt_and_legacy_compat(acc_env):
 
     asyncio.run(scenario())
 
+
+
+# ====== C-1 图为主事实源：清空/恢复与消息计数 ======
+
+def _seed_graph_messages(paths, sid="sess_aaa"):
+    """在 graph:<sid> 里放两条 fromMessage 消息节点 + 一个普通流程节点。"""
+    graph = {
+        "customNodes": [
+            {"id": "q-100", "kind": "user", "role": "user", "fromMessage": True,
+             "content": "图里的问题", "timestamp": 100},
+            {"id": "a-200", "kind": "answer", "role": "assistant", "fromMessage": True,
+             "content": "图里的回答", "timestamp": 200},
+            {"id": "user-custom-1", "kind": "custom", "content": "普通流程节点"},
+        ],
+        "deletedMessageTimestamps": {"old-ts": True},
+        "harnessNodeOverrides": {"a-200": {"content": "覆写回答"}},
+    }
+    storage._write_json(paths.kv_dir / f"{sid}.json", {f"graph:{sid}": graph})
+    storage._write_json(paths.messages_dir / f"{sid}.json", [])
+    return graph
+
+
+def test_capture_counts_graph_projected_messages(acc_env):
+    _seed_session()
+    paths = _paths()
+    _seed_graph_messages(paths)
+    assert trash.capture_cleared_messages(paths, "sess_aaa") is True
+    meta = trash.list_items(paths)[0]
+    assert meta["counts"]["messages"] == 2
+
+
+def test_restore_cleared_messages_merges_into_live_graph(acc_env):
+    """后端清空保留 graph 键（普通节点还在）时，恢复把 fromMessage 节点/墓碑/覆写
+    合并回去，不覆盖清空后新增的普通节点，也不复活已被删消息。"""
+    _seed_session()
+    paths = _paths()
+    _seed_graph_messages(paths)
+    assert trash.capture_cleared_messages(paths, "sess_aaa") is True
+    key = trash.list_items(paths)[0]["key"]
+    # 模拟 DELETE /messages：保留普通节点、删 fromMessage、清墓碑；另加一个新普通节点
+    storage._write_json(paths.kv_dir / "sess_aaa.json", {
+        "graph:sess_aaa": {
+            "customNodes": [
+                {"id": "user-custom-1", "kind": "custom", "content": "普通流程节点"},
+                {"id": "user-custom-2", "kind": "custom", "content": "清空后新画的节点"},
+            ],
+            "deletedMessageTimestamps": {},
+        }
+    })
+    assert trash.restore_item(paths, key) == "sess_aaa"
+    graph = storage._read_json(paths.kv_dir / "sess_aaa.json", {})["graph:sess_aaa"]
+    node_ids = [n.get("id") for n in graph["customNodes"]]
+    assert node_ids.count("user-custom-1") == 1
+    assert "user-custom-2" in node_ids
+    assert "q-100" in node_ids and "a-200" in node_ids
+    assert graph["deletedMessageTimestamps"].get("old-ts") is True
+    assert graph["harnessNodeOverrides"]["a-200"]["content"] == "覆写回答"
+    msgs = context.project_graph_to_messages("sess_aaa", paths.account)
+    assert [m["content"] for m in msgs] == ["图里的问题", "覆写回答"]
+
+
+def test_restore_cleared_messages_refuses_when_graph_has_new_messages(acc_env):
+    _seed_session()
+    paths = _paths()
+    _seed_graph_messages(paths)
+    assert trash.capture_cleared_messages(paths, "sess_aaa") is True
+    key = trash.list_items(paths)[0]["key"]
+    storage._write_json(paths.kv_dir / "sess_aaa.json", {
+        "graph:sess_aaa": {
+            "customNodes": [
+                {"id": "q-999", "kind": "user", "role": "user", "fromMessage": True,
+                 "content": "清空后新问的", "timestamp": 999},
+            ],
+        }
+    })
+    storage._write_json(paths.messages_dir / "sess_aaa.json", [])
+    with pytest.raises(trash.TrashConflictError):
+        trash.restore_item(paths, key)
+    assert len(trash.list_items(paths)) == 1
+
+
+def test_restore_cleared_messages_whole_graph_setdefault_when_key_deleted(acc_env):
+    """前端 clearChat 会删掉整个 graph 键：恢复整份快照图（含普通节点与消息）。"""
+    _seed_session()
+    paths = _paths()
+    _seed_graph_messages(paths)
+    assert trash.capture_cleared_messages(paths, "sess_aaa") is True
+    key = trash.list_items(paths)[0]["key"]
+    storage._write_json(paths.kv_dir / "sess_aaa.json", {"harness_history:sess_aaa": {"turns": 1}})
+    assert trash.restore_item(paths, key) == "sess_aaa"
+    kv = storage._read_json(paths.kv_dir / "sess_aaa.json", {})
+    assert [n.get("id") for n in kv["graph:sess_aaa"]["customNodes"]] == ["q-100", "a-200", "user-custom-1"]
+    assert kv["harness_history:sess_aaa"]["turns"] == 1

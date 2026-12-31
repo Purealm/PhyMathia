@@ -188,11 +188,12 @@ def test_get_sessions_read_runs_off_event_loop(acc_env, monkeypatch):
 
 
 def test_get_messages_read_runs_off_event_loop(acc_env, monkeypatch):
-    """单条消息 GET 与 GET /api/sessions 同型（_read_json_cached 的 stat 持锁）。"""
+    """单条消息 GET（C-1 走图投影）必须在线程池执行，不阻塞事件循环。"""
+    from server import context as context_mod
     storage._write_json(storage._get_messages_path("s1", "default"),
                         [{"role": "user", "content": "你好"}])
-    spy = _ThreadSpy(session_routes._read_json_cached)
-    monkeypatch.setattr(session_routes, "_read_json_cached", spy)
+    spy = _ThreadSpy(context_mod.project_graph_to_messages)
+    monkeypatch.setattr(context_mod, "project_graph_to_messages", spy)
     spy.loop_thread = threading.current_thread()
 
     result = asyncio.run(session_routes.api_get_messages("s1", None))

@@ -314,7 +314,7 @@ check('只读查阅：静态契约（悬浮条/进入退出/逐模块写点闸�
   const sessrc = readJs('src/static/js/session.js');
   if (!sessrc.includes("'?account_id=' + encodeURIComponent")) throw new Error('卸载冲刷信封缺 account_id');
   if (!sessrc.includes('if (phyIsReadonly()) return;')) throw new Error('查阅态卸载冲刷必须整体跳过');
-  if (!sessrc.includes('if (!phyIsReadonly() && currentSessionId && chatHistory.length > 0)')) throw new Error('查阅态周期同步只应拉取不应推送');
+  if (sessrc.includes('_saveMessagesToServer(currentSessionId, chatHistory)')) throw new Error('C-1 已停止周期同步推送消息双写');
   return true;
 });
 
@@ -892,7 +892,7 @@ check('T271 复活防线：卸载信标跳过墓碑在册的 id（兄弟标签�
   if (i < 0) throw new Error('beforeunload 监听缺失');
   const seg = src.slice(i, i + 2400);
   if (!seg.includes('if (_tombstonedSids.has(sid) || sdata.provisional) continue;')) throw new Error('全量信标未按墓碑/暂定画布逐条跳过（2026-10-13 起暂定画布同跳）');
-  if (!seg.includes('!_tombstonedSids.has(currentSessionId)')) throw new Error('当前会话消息信标未按墓碑跳过');
+  if (seg.includes("/messages'")) throw new Error('C-1 卸载信标不应再回写 /messages（仅写 sessions 元数据与图状态）');
   return true;
 });
 

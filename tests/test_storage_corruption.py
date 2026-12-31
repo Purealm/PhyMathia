@@ -141,17 +141,17 @@ class CorruptReadWriteGuardTest(StorageCorruptionBase):
 class CorruptRoutesAndSpecialFilesTest(StorageCorruptionBase):
     def test_http_503_header_on_blocked_writes_and_degraded_get_header(self):
         sess_dir = self._root() / "sessions.json"
-        msg_file = self._root() / "messages" / "s_corrupt.json"
-        self._write_raw(msg_file, b'{"broken":')
-        raw_before = msg_file.read_bytes()
+        # C-1 图主存储：损坏的 kv/<sid>.json 写入 graph:<sid> → 503 + 告警头 + 原文件不动
+        kv_file = self._root() / "kv" / "s_corrupt.json"
+        self._write_raw(kv_file, b'{"broken":')
+        raw_before = kv_file.read_bytes()
 
-        # 写消息 → 503 + 告警头 + 原文件不动
-        r = self.client.post("/api/sessions/s_corrupt/messages",
-                             json={"messages": [{"role": "user", "content": "新", "timestamp": 2}]})
+        r = self.client.post("/api/kv/graph:s_corrupt",
+                             json={"value": {"customNodes": [{"id": "u1", "kind": "user", "content": "新", "timestamp": 2}]}})
         self.assertEqual(r.status_code, 503)
         self.assertEqual(r.headers.get("X-Phymathia-Storage-Corrupt"), "1")
         self.assertEqual(r.json().get("code"), "storage_corrupt")
-        self.assertEqual(msg_file.read_bytes(), raw_before)
+        self.assertEqual(kv_file.read_bytes(), raw_before)
 
         # 会话总表损坏 → POST /api/sessions 同样 503
         self._write_raw(sess_dir, b'{"s":')
@@ -439,7 +439,7 @@ class FsyncPolicyTest(StorageCorruptionBase):
             r = self.client.post("/api/sessions/s_fsync/messages",
                                  json={"messages": [{"role": "user", "content": "落盘", "timestamp": 1}]})
             self.assertEqual(r.status_code, 200, r.text)
-            self.assertGreaterEqual(len(calls), 1, "会话消息落盘必须开 fsync")
+            self.assertEqual(len(calls), 0, "C-1 停双写后 POST /messages 不落盘、不触发 fsync")
 
             calls.clear()
             backup.create_auto_backup(reason="import")

@@ -1,8 +1,8 @@
 // ===== PhyMathia 知识网络画布：全局搜索 =====
 
-function _graphNodeSearchText(message, node) {
+function _graphNodeSearchText(message, node, stateArg) {
   const parts = [];
-  const base = _nodeContent(message, node);
+  const base = _nodeContent(message, node, stateArg);
   if (base) parts.push(base);
   if (message && node.kind === 'answer') parts.push(message.content || '');
   if (message && node.kind === 'module') {
@@ -74,10 +74,14 @@ function _buildGraphSearchIndex(sessionId) {
   const currentId = typeof window.getCurrentSessionId === 'function' ? window.getCurrentSessionId() : '';
   const sid = sessionId || currentId;
   if (!sid) return [];
-  const messages = sid === currentId
+  const state = typeof window.getGraphState === 'function' ? window.getGraphState(sid) : _graphState();
+  let messages = sid === currentId
     ? _getChatHistory()
     : (typeof window.getSessionMessages === 'function' ? window.getSessionMessages(sid) : []);
-  const state = typeof window.getGraphState === 'function' ? window.getGraphState(sid) : _graphState();
+  // C-1：本机消息缓存可能已被 LRU 淘汰，搜索直接从图状态投影兜底，绝不因缺缓存漏节点
+  if ((!messages || !messages.length) && typeof projectGraphStateToMessages === 'function') {
+    messages = projectGraphStateToMessages(state);
+  }
   const version = _graphSearchIndexVersion(messages, state);
   const cached = graphSearchIndexCache.get(sid);
   if (cached && cached.version === version) return cached.entries;
@@ -86,7 +90,7 @@ function _buildGraphSearchIndex(sessionId) {
   const entries = [];
   for (const node of data.nodes) {
     const message = node.messageIndex >= 0 ? messages[node.messageIndex] : null;
-    const text = _graphNodeSearchText(message, node);
+    const text = _graphNodeSearchText(message, node, state);
     if (!text) continue;
     entries.push({
       sessionId: sid,

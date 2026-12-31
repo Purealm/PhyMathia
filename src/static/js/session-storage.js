@@ -214,25 +214,14 @@
             (typeof _streamingSessionId === 'function' ? _streamingSessionId() : ''),
             SESSION_LOCAL_CACHE_KEEP);
           const pullIds = [];
-          const pushGapIds = new Set();
-          // 每轮重建：补传成功后服务端 msgSaved 翻真，下一轮不再入名单，LRU 护栏
-          // 同步解除（否则缺口会话的本机副本永远不回收，T348 空间封顶失效）
+          // C-1：停 T356 _serverMsgGapSids 补传循环（图为主事实源，服务端 /messages-batch
+          // 已由图投影器派生，不再需要反向补传旧消息文件）。
           _serverMsgGapSids.clear();
-          // T356：服务端确认缺消息文件（msgSaved=false，服务端在会话列表里标注）而
-          // 本地有消息的会话＝历史缺口（写穿欠账/跨机迁移），进补传名单。旧口径下
-          // 同步只拉不补，「服务端不比本地新＋本地键还在」的缺口画布永无补传窗口。
-          // 本地有货的判据用原串长度（'[]'＝空），不为筛名单解析 JSON。
           for (const sid of serverSessionIds) {
             const localTime = (localSessions[sid] && localSessions[sid].updatedAt) || 0;
             if ((serverSessions[sid].updatedAt || 0) > localTime
               || (localStorage.getItem('phymathia_msgs_' + sid) === null && lruKeepSids.has(sid))) {
               pullIds.push(sid);
-            } else if (serverSessions[sid].msgSaved === false
-              && !_tombstonedSids.has(sid)
-              && !(localSessions[sid] && localSessions[sid].provisional)
-              && (localStorage.getItem('phymathia_msgs_' + sid) || '').length > 2) {
-              pushGapIds.add(sid);
-              _serverMsgGapSids.add(sid);
             }
           }
           // T305：图内容量批拉与消息批量拉取并行（图状态按需加载，空徽标需要
@@ -258,41 +247,28 @@
           for (const sid of allSessionIds) {
             try {
               const isServerSession = serverSessionIds.includes(sid);
-              // 时间戳与本地持平且本地已有消息：两边已收敛，parse/stringify 全跳
-              // T356：补传名单里的会话也放行——serverMessages 没拉它时按空数组处理，
-              // merge 结果＝本地全量，下方「与 serverMsgs 不一致就推回」自然完成补传
-              if (isServerSession && !pullIds.includes(sid) && !pushGapIds.has(sid)) continue;
+              if (isServerSession && !pullIds.includes(sid)) continue;
               const localMsgsRaw = localStorage.getItem('phymathia_msgs_' + sid);
               const localMsgs = localMsgsRaw ? JSON.parse(localMsgsRaw) : [];
 
               if (isServerSession) {
+                // C-1：服务端 /messages-batch 来自画布图投影器；直接以服务端投影刷新本地
+                // 读取缓存，不再做并集回传 POST /messages（彻底停双写与防已删消息复活）。
                 const serverMsgs = Array.isArray(serverMessages[sid]) ? serverMessages[sid] : [];
-                // 逐条合并（按 timestamp 身份）：两边各自独有的消息都保留、
-                // 字段互补——不再「条数多者胜」整份丢掉少的一边独有的消息
-                const mergedMsgs = _mergeMessageLists(localMsgs, serverMsgs);
-                const mergedJson = JSON.stringify(mergedMsgs);
-                if (mergedJson !== JSON.stringify(localMsgs)) {
-                  safeLocalStorageSet('phymathia_msgs_' + sid, mergedJson);
+                const nextJson = JSON.stringify(serverMsgs);
+                if (nextJson !== JSON.stringify(localMsgs)) {
+                  safeLocalStorageSet('phymathia_msgs_' + sid, nextJson);
                   _emptyBadgeCache.delete(sid);
                   changed = true;
                 }
-                // 并集推回服务端，两边收敛一致
-                if (mergedJson !== JSON.stringify(serverMsgs)) {
-                  try {
-                    const pushed = await _saveMessagesToServer(sid, mergedMsgs);
-                    if (!pushed) uploadFailed = true;
-                  } catch(e) { uploadFailed = true; console.warn('[Storage] Upload failed:', e); }
-                }
               }
-              // 服务端不存在的 session（本地独有），保留本地数据，同时上传到服务端
-              // （T271：墓碑在册的不传——那是删除竞态的残留，传了就是复活）
+              // 服务端不存在的 session（本地独有），只上传会话元数据（图状态走 /api/kv/graph:<sid>）
               if (!isServerSession && localMsgs.length > 0 && !_tombstonedSids.has(sid)
                 && !(localSessions[sid] && localSessions[sid].provisional)) {
                 console.log(`[Storage] Uploading local-only session ${sid} to server`);
                 try {
                   const sOk = await _postToServer('/api/sessions', localSessions[sid] || { id: sid, title: '未命名画布', sessionId: sid });
-                  const mOk = await _saveMessagesToServer(sid, localMsgs);
-                  if (!sOk || !mOk) uploadFailed = true;
+                  if (!sOk) uploadFailed = true;
                   else _lastServerSessionIds.add(sid);
                 } catch(e) { uploadFailed = true; console.warn('[Storage] Upload local session failed:', e); }
               }
@@ -534,15 +510,7 @@
         // 流还在别的画布上写、人已经在这张上干活时，照推照拉（否则用户在这张画布上
         // 一干几分钟都不同步，跨标签页的改动也看不见）。
         if (isStreaming && _streamingSessionId() === currentSessionId) return;
-        // 只读查阅（P3）：拉取照旧（保持对方数据的实时视图），推送跳过
-        if (!phyIsReadonly() && currentSessionId && chatHistory.length > 0) {
-          // T203：与最近一次成功推送逐字节一致就跳过——显式保存链
-          // （saveCurrentSession）与同步合并推送都经 _saveMessagesToServer 记
-          // 签名，稳态轮询零推送，活跃轮次不再把整份历史每 15 秒重发一遍
-          if (JSON.stringify(chatHistory) !== _lastPushedMsgsSig.get(currentSessionId)) {
-            await _saveMessagesToServer(currentSessionId, chatHistory);
-          }
-        }
+        // C-1：停前端独立写消息（画布图状态经 /api/kv/graph:<sid> 同步，不再每 15 秒推送 chatHistory）
         // P1 轻量摘要预检：先打 1 次 /api/sync/digest（纯 stat/scandir），仅当无本地待补传
         // 数据、无徽标脏标记且服务端指纹与上次成功同步一致时，跳过 6 路全量拉取。
         let skipFullSync = false;
@@ -739,9 +707,7 @@
         // T271：墓碑在册的 id 信标一律跳过——兄弟标签页内存旧副本的卸载回写是
         // 复活通道之一；服务端闸门兜底，这里不发省一次必被拒的请求。
         // 暂定画布同跳：没内容不上名单（信标不走 _saveSessionToServer，须单独拦）
-        if (currentSessionId && !_tombstonedSids.has(currentSessionId) && chatHistory.length > 0) {
-          beacon(`/api/sessions/${currentSessionId}/messages`, { messages: chatHistory });
-        }
+        // C-1：停 beforeunload 消息 beacon（画布图状态已通过 /api/kv/graph:<sid> 持久化，不再回写 /messages）
         // 保存所有会话元数据
         for (const [sid, sdata] of Object.entries(sessions)) {
           if (_tombstonedSids.has(sid) || sdata.provisional) continue;
@@ -791,20 +757,53 @@
       }
     }
 
-    // 加载当前会话的消息
+    function _filterMessagesByGraphState(msgs, state) {
+      if (!Array.isArray(msgs) || !msgs.length) return [];
+      if (!state || typeof state !== 'object') return msgs;
+      const deleted = state.harnessDeleted || {};
+      const delTs = state.deletedMessageTimestamps || {};
+      const overrides = state.harnessNodeOverrides || {};
+      const out = [];
+      for (let i = 0; i < msgs.length; i++) {
+        const m = msgs[i];
+        if (!m || typeof m !== 'object') continue;
+        const tsStr = m.timestamp != null ? String(m.timestamp) : '';
+        if (tsStr && delTs[tsStr]) continue;
+        const digits = tsStr.replace(/[^0-9]/g, '');
+        const nid = digits ? ((m.role === 'user' ? 'q-' : 'a-') + digits) : '';
+        if (nid && deleted[nid]) continue;
+        const ov = nid ? overrides[nid] : null;
+        if (ov && ov.content != null) out.push({ ...m, content: String(ov.content) });
+        else out.push(m);
+      }
+      return out;
+    }
+
+    // 加载当前会话的消息（C-1：本地缓存先过图状态墓碑过滤，缺失/清空时直接从图状态投影）
     function loadSessionMessages(sessionId) {
+      const state = typeof getGraphState === 'function' ? getGraphState(sessionId) : null;
       try {
         const raw = localStorage.getItem('phymathia_msgs_' + sessionId);
-        if (raw) return JSON.parse(raw);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return _filterMessagesByGraphState(parsed, state);
+          }
+        }
       } catch(e) {}
+      if (state && typeof projectGraphStateToMessages === 'function') {
+        const projected = projectGraphStateToMessages(state);
+        if (projected.length > 0) return projected;
+      }
       return [];
     }
     async function saveSessionMessages(sessionId, msgs) {
-      // 本地快速缓存写失败（配额满）不阻断：下一行的服务端同步照常执行，数据不丢
-      safeLocalStorageSet('phymathia_msgs_' + sessionId, JSON.stringify(msgs));
+      // C-1：只刷新本机快速缓存与会话有内容标记，不再独立 POST /api/sessions/<sid>/messages；
+      // 权威持久化统一走画布图状态（/api/kv/graph:<sid>）。
+      safeLocalStorageSet('phymathia_msgs_' + sessionId, JSON.stringify(msgs || []));
       if (Array.isArray(msgs) && msgs.length > 0) _markSessionContented(sessionId);
       _emptyBadgeCache.delete(sessionId);
-      return _saveMessagesToServer(sessionId, msgs); // 传入消息数据而非从 localStorage 重读
+      return true;
     }
 
     // ====== 探索网 UI 状态 ======
@@ -839,6 +838,7 @@
         groups: Array.isArray(p.groups) ? p.groups : [],
         customNodes: Array.isArray(p.customNodes) ? p.customNodes : [],
         harnessDeleted: p.harnessDeleted || {},
+        deletedMessageTimestamps: (p.deletedMessageTimestamps && typeof p.deletedMessageTimestamps === 'object') ? p.deletedMessageTimestamps : {},
         harnessNodeOverrides: p.harnessNodeOverrides || {},
         harnessCheckpoint: p.harnessCheckpoint || null,
         expandedAnswers: p.expandedAnswers || {},
@@ -1097,25 +1097,47 @@
       if (_tombstonedSids.has(sid)) return false;
       let merge = null;
       try { merge = _graphSyncMergePayload(sid, state); } catch (e) { merge = null; }
-      const payloadValue = merge ? { ...state, nodeSigs: merge.next_node_sigs } : state;
-      const bodyPayload = merge
-        ? { value: payloadValue, protocol: 2, graph_merge: { base_node_sigs: merge.base_node_sigs, protocol: 2 } }
-        : { value: payloadValue, protocol: 2 };
       if (typeof __pm570Log === 'function') __pm570Log('post', { sid: String(sid).slice(0, 12), merged: !!merge, baseN: merge && merge.base_node_sigs ? Object.keys(merge.base_node_sigs).length : -1, n: __pm570Fp(state.customNodes) });
       _setGraphSyncStatus('syncing');
       try {
-        const resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload),
-          // 超时兜底（T83）：挂死的保存会卡住切会话时的 _flushGraphStateServerSave
-          signal: AbortSignal.timeout(10000),
-        });
-        if (!resp.ok) {
-          console.warn('[GraphState] Failed to save server state: HTTP', resp.status);
-          _setGraphSyncStatus('error', 'HTTP ' + resp.status);
-          if (typeof showToast === 'function') showToast('画布保存失败（HTTP ' + resp.status + '），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
-          _scheduleGraphStateRetry(sid, state);
+        const buildBody = (st, m) => {
+          const val = m ? { ...st, nodeSigs: m.next_node_sigs } : st;
+          return JSON.stringify(m
+            ? { value: val, protocol: 2, graph_merge: { base_node_sigs: m.base_node_sigs, protocol: 2 } }
+            : { value: val, protocol: 2 });
+        };
+        let resp = null;
+        let degraded413 = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: buildBody(state, merge),
+            // 超时兜底（T83）：挂死的保存会卡住切会话时的 _flushGraphStateServerSave
+            signal: AbortSignal.timeout(10000),
+          });
+          if (resp.status === 413 && attempt === 0 && typeof window._degradeGraphStateFor413 === 'function') {
+            let changed = false;
+            try { changed = !!window._degradeGraphStateFor413(state); } catch (e) { changed = false; }
+            if (changed) {
+              degraded413 = true;
+              try { merge = _graphSyncMergePayload(sid, state); } catch (e) { merge = null; }
+              if (typeof __pm570Log === 'function') __pm570Log('post-413-degrade', { sid: String(sid).slice(0, 12), n: __pm570Fp(state.customNodes) });
+              continue;
+            }
+          }
+          break;
+        }
+        if (!resp || !resp.ok) {
+          const status = resp ? resp.status : 0;
+          console.warn('[GraphState] Failed to save server state: HTTP', status);
+          _setGraphSyncStatus('error', 'HTTP ' + status);
+          if (typeof showToast === 'function') {
+            if (degraded413) showToast('画布体积超过服务端上限，自动精简历史消息后仍保存失败，请减少画布大节点', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+            else if (status === 413) showToast('画布内容过大，保存失败（新消息已保留在本机，可精简旧消息或大节点）', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+            else showToast('画布保存失败（HTTP ' + status + '），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+          }
+          if (status !== 413) _scheduleGraphStateRetry(sid, state);
           return false;
         }
         let ack = null;
@@ -1156,6 +1178,10 @@
         clearTimeout(_graphStateRetryTimer);
         _graphStateRetryTimer = null;
         _setGraphSyncStatus('saved');
+        if (degraded413) {
+          if (typeof showToast === 'function') showToast('画布内容超过容量上限，已精简较早消息后保存（最新消息保留）', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
+          safeLocalStorageSet('phymathia_graph_' + sid, JSON.stringify(state));
+        }
         _notifyGraphUpdated(sid);
         return true;
       } catch (err) {

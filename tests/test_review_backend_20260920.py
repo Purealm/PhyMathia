@@ -79,11 +79,13 @@ class MessagesEmptyListNoWipeTest(RouteTestBase):
         self.assertEqual(resp.status_code, 200)
         after = self.client.get("/api/sessions/sess_keep/messages").json()
         self.assertEqual(len(after), len(history))
-        # 正常保存路径不受影响：更长的合法列表照常写入
+        # C-1 停双写：废弃的 POST /messages 返回 200 (written=False) 且不改写遗留消息文件
         longer = history + [{"role": "user", "content": "新问题"}]
-        self.client.post("/api/sessions/sess_keep/messages", json={"messages": longer})
+        resp2 = self.client.post("/api/sessions/sess_keep/messages", json={"messages": longer})
+        self.assertEqual(resp2.status_code, 200)
+        self.assertFalse(resp2.json().get("written"))
         after = self.client.get("/api/sessions/sess_keep/messages").json()
-        self.assertEqual(len(after), len(longer))
+        self.assertEqual(len(after), len(history))
 
 
 class ResolveApiKeySsrfTest(RouteTestBase):

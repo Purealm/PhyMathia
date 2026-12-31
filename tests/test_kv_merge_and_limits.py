@@ -387,10 +387,8 @@ def test_save_messages_content_truncated(acc_env):
     ]
     resp = asyncio.run(session_routes.api_save_messages(
         "sess_cap_msg", _fake_request({"messages": messages}), Response()))
-    assert resp["ok"] is True
-    stored = storage._read_json(accounts.resolve_paths().messages_dir / "sess_cap_msg.json", [])
-    assert len(stored[1]["content"]) == session_routes._MESSAGE_CONTENT_MAX_CHARS
-    assert stored[0]["content"] == "问"  # 正常消息原样
+    assert resp["ok"] is True and resp["written"] is False
+    assert not (accounts.resolve_paths().messages_dir / "sess_cap_msg.json").exists()
 
 
 def test_save_messages_count_capped(acc_env):
@@ -422,7 +420,7 @@ def test_save_messages_top_level_list_still_ok(acc_env):
     resp = asyncio.run(session_routes.api_save_messages(
         "sess_top_list",
         _fake_request([{"role": "user", "content": "hi", "timestamp": 1}]), Response()))
-    assert resp["ok"] is True and resp["count"] == 1 and resp["written"] is True
+    assert resp["ok"] is True and resp["written"] is False and resp["readOnly"] is True and resp["deprecated"] is True and resp["count"] == 0 and resp["messages"] == []
 
 
 def _knowledge_item(kid, size=0):

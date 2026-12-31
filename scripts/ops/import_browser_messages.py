@@ -15,8 +15,9 @@
     python3 scripts/ops/import_browser_messages.py browser_msgs.json --account default
     python3 scripts/ops/import_browser_messages.py browser_msgs.json --dry-run
 
-合并口径：与服务端现有消息按 timestamp 身份并集合并——两边各自独有的都保留、
-字段互补，不覆盖、不删除。空数组跳过。
+合并口径：与服务端现有投影消息按 timestamp 身份并集合并——两边各自独有的都保留、
+字段互补，不覆盖、不删除。C-1 起合并结果写入画布图 `graph:<sid>` 的
+`fromMessage` 节点（图为主事实源），并归档由统一图投影生成。空数组跳过。
 """
 
 import argparse
@@ -27,7 +28,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from server import context, storage  # noqa: E402
+from server import backup, context, storage  # noqa: E402
+
+_MAX_MESSAGE_CHARS = 300_000
+
+
+def _graph_import_messages(messages: list) -> list:
+    """仅把聊天角色消息转入图节点；超长正文按服务端单条上限截断。"""
+    out = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        if str(msg.get("role") or "") not in ("user", "assistant"):
+            continue
+        item = dict(msg)
+        content = item.get("content")
+        if isinstance(content, str) and len(content) > _MAX_MESSAGE_CHARS:
+            item["content"] = content[:_MAX_MESSAGE_CHARS]
+        out.append(item)
+    return out
 
 
 def _normalize_key(key: str) -> str:
@@ -64,23 +83,27 @@ def main() -> int:
             skipped += 1
             continue
         try:
-            path = storage._get_messages_path(sid, args.account)
+            storage._get_messages_path(sid, args.account)
         except ValueError:
             print(f"[跳过] 非法会话 ID：{sid}")
             failed += 1
             continue
 
-        existing = storage._read_json(path, [])
-        existing = existing if isinstance(existing, list) else []
+        existing = context.project_graph_to_messages(sid, args.account)
         merged = context.merge_message_lists(existing, msgs)
         added = len(merged) - len(existing)
-        print(f"[{sid}] 浏览器 {len(msgs)} 条 / 服务端原有 {len(existing)} 条 → 合并 {len(merged)} 条（新增 {added}）")
+        print(f"[{sid}] 浏览器 {len(msgs)} 条 / 服务端投影原有 {len(existing)} 条 → 合并 {len(merged)} 条（新增 {added}）")
         if args.dry_run:
             imported += 1
             continue
         try:
-            storage._write_json(path, merged)
-            archive = storage.write_message_archive(sid, merged, args.account)
+            to_graph = _graph_import_messages(merged)
+            if to_graph:
+                def _merge_graph(current, _msgs=to_graph):
+                    base = current if isinstance(current, dict) else {}
+                    return backup._merge_messages_into_graph_state(base, _msgs)
+                storage.kv_mutate(f"graph:{sid}", _merge_graph, account=args.account)
+            archive = storage.write_message_archive(sid, None, args.account)
             if archive:
                 print(f"    归档：{archive}")
             imported += 1

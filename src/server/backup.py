@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import accounts, config, json_io, model_config_store, storage, trash, usage_stats
+from . import accounts, config, context, json_io, model_config_store, storage, trash, usage_stats
 from .accounts import DEFAULT_ACCOUNT
 from .context import _merge_message_fields, _message_identity, merge_message_lists
 from .knowledge import (
@@ -859,6 +859,99 @@ def _registered_accounts_for_backup() -> list:
     return out
 
 
+def _graph_state_from_kv(kv_data, sid: str, sessions: dict):
+    """从备份/导出的 kv 合并视图里找该会话的画布图状态（兼容别名 graph:<sessionId>）。"""
+    if not isinstance(kv_data, dict):
+        return None
+    candidates = [sid]
+    entry = sessions.get(sid) if isinstance(sessions, dict) else None
+    if isinstance(entry, dict):
+        alias = str(entry.get("sessionId") or "")
+        if alias and alias != sid:
+            candidates.append(alias)
+    for cand in candidates:
+        graph = kv_data.get(f"graph:{cand}")
+        if isinstance(graph, dict):
+            return graph
+    plain = kv_data.get("graph")
+    return plain if isinstance(plain, dict) else None
+
+
+_MESSAGE_GRAPH_FIELDS = (
+    "branchType", "branch", "branchId", "branchLabel", "parentId",
+    "sourceModule", "moduleKey", "fromPort", "position", "duration",
+    "summary", "summary_detail", "attribute", "modules", "interrupted", "aborted",
+)
+
+
+def _message_to_graph_node(msg: dict) -> dict:
+    """与前端 session.js `_messageToGraphCustomNode` 同口径的 fromMessage 节点。"""
+    role = "user" if str(msg.get("role") or "") == "user" else "assistant"
+    kind = "user" if role == "user" else "answer"
+    ts = msg.get("timestamp")
+    if ts is None:
+        ts = int(time.time() * 1000)
+    digits = re.sub(r"[^0-9]", "", str(ts))
+    if not digits:
+        digits = uuid.uuid4().hex[:6]
+    node = {
+        "id": ("q-" if role == "user" else "a-") + digits,
+        "kind": kind,
+        "role": role,
+        "fromMessage": True,
+        "content": str(msg.get("content") or ""),
+        "timestamp": ts,
+        "legacyTimestamp": msg.get("legacyTimestamp") if msg.get("legacyTimestamp") is not None else ts,
+        "createdAt": ts,
+    }
+    for field in _MESSAGE_GRAPH_FIELDS:
+        val = msg.get(field)
+        if val not in (None, ""):
+            node[field] = val
+    return node
+
+
+def _merge_messages_into_graph_state(state: dict, messages: list) -> dict:
+    """把消息列表合并进画布图状态（graph 主事实源）：按 id 或时间戳+角色更新/追加
+    fromMessage 节点，并清掉恢复消息对应的删除墓碑（与前端 mergeMessagesIntoGraphState 同口径）。"""
+    next_state = dict(state) if isinstance(state, dict) else {}
+    raw_nodes = next_state.get("customNodes")
+    nodes = list(raw_nodes) if isinstance(raw_nodes, list) else []
+    harness_deleted = dict(next_state.get("harnessDeleted")) if isinstance(next_state.get("harnessDeleted"), dict) else None
+    deleted_ts = dict(next_state.get("deletedMessageTimestamps")) if isinstance(next_state.get("deletedMessageTimestamps"), dict) else None
+    for msg in (messages or []):
+        if not isinstance(msg, dict):
+            continue
+        cn = _message_to_graph_node(msg)
+        idx = -1
+        for i, n in enumerate(nodes):
+            if not isinstance(n, dict) or not n.get("fromMessage"):
+                continue
+            if (str(n.get("id") or "") == str(cn["id"])
+                    or (n.get("timestamp") is not None
+                        and str(n.get("timestamp")) == str(cn["timestamp"])
+                        and str(n.get("role") or "") == str(cn["role"] or ""))):
+                idx = i
+                break
+        if idx >= 0:
+            merged = dict(nodes[idx])
+            merged.update(cn)
+            nodes[idx] = merged
+        else:
+            nodes.append(cn)
+        if harness_deleted is not None and cn["id"] in harness_deleted:
+            harness_deleted.pop(cn["id"], None)
+        if deleted_ts is not None and str(cn["timestamp"]) in deleted_ts:
+            deleted_ts.pop(str(cn["timestamp"]), None)
+    if nodes or "customNodes" in next_state:
+        next_state["customNodes"] = nodes
+    if harness_deleted is not None:
+        next_state["harnessDeleted"] = harness_deleted
+    if deleted_ts is not None:
+        next_state["deletedMessageTimestamps"] = deleted_ts
+    return next_state
+
+
 def _collect_account_section(account: str, device_id: str = None, include_files: bool = True,
                              strict: bool = False) -> dict:
     """收集单账号学习资产（不含模型/用量/附件这三类跨账号或共享内容）。"""
@@ -866,6 +959,9 @@ def _collect_account_section(account: str, device_id: str = None, include_files:
     sessions = _read_backup_json(paths.sessions_path, {}, strict=strict)
     if not isinstance(sessions, dict):
         sessions = {}
+    # C-1：消息段以图为主事实源导出（graph:<sid> 投影 + 旧 messages 只读兼容合并），
+    # 与 GET /messages 读到的聊天完全一致；kv 段先读好供投影复用（strict 仍逐文件严格读）。
+    kv_data = _kv_all_data_backup(account, strict=strict)
     messages = {}
     for sid in sessions:
         if not isinstance(sessions[sid], dict):
@@ -877,13 +973,23 @@ def _collect_account_section(account: str, device_id: str = None, include_files:
             # 整个导出 500——写入口已加同口径校验，这里只做纵深防御
             continue
         value = _read_backup_json(path, [], strict=strict)
-        messages[sid] = value if isinstance(value, list) else []
+        legacy_msgs = value if isinstance(value, list) else []
+        graph_state = _graph_state_from_kv(kv_data, sid, sessions)
+        if graph_state is not None:
+            messages[sid] = context.project_graph_state_to_messages(graph_state, legacy_msgs)
+        else:
+            messages[sid] = [dict(m) for m in legacy_msgs if isinstance(m, dict)]
     for path in sorted(paths.messages_dir.glob("*.json")):
         sid = path.stem
         if sid in messages:
             continue
         value = _read_backup_json(path, [], strict=strict)
-        messages[sid] = value if isinstance(value, list) else []
+        legacy_msgs = value if isinstance(value, list) else []
+        graph_state = _graph_state_from_kv(kv_data, sid, sessions)
+        if graph_state is not None:
+            messages[sid] = context.project_graph_state_to_messages(graph_state, legacy_msgs)
+        else:
+            messages[sid] = [dict(m) for m in legacy_msgs if isinstance(m, dict)]
     profiles = {}
     # 画像按账号隔离（2026-10-07）：只带走本账号归属的设备画像——旧口径全量
     # 打包会把邻账号的画像一并塞进备份文件、恢复时还会覆盖对方（A 的备份
@@ -901,7 +1007,7 @@ def _collect_account_section(account: str, device_id: str = None, include_files:
         "knowledge": _read_backup_json(paths.knowledge_path, {}, strict=strict),
         "formulas": _read_backup_json(paths.formulas_path, {}, strict=strict),
         # 合并视图：主文件 + data/kv/ 会话文件（graph:<sid> 等会话键已拆分存放）
-        "kv": _kv_all_data_backup(account, strict=strict),
+        "kv": kv_data,
         "profiles": profiles,
         # 586 覆盖补齐：技能与技能开关、回收站（模型槽位/用量/素材见外层）
         "skills": _collect_skills(account),
@@ -1007,7 +1113,7 @@ def _restore_sessions(data: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
 
 def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                       conflict: str = "newer", decisions: dict = None,
-                      touched_sids: list = None) -> int:
+                      touched_sids: list = None, final_by_sid: dict = None) -> int:
     paths = accounts.resolve_paths(account)
     if replace:
         paths.messages_dir.mkdir(parents=True, exist_ok=True)
@@ -1039,7 +1145,8 @@ def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = 
         else:
             # 584：消息按时间戳逐条合并，而不是整份覆盖。默认现有服务端数据
             # 在前（内容冲突时现有版本赢）；用户显式选「以备份为准」时备份在前。
-            existing = _read_json(msgs_path, [])
+            # C-1：现有消息以图投影为准（含旧消息文件只读兼容），不再只读旧文件。
+            existing = context.project_graph_to_messages(sid, account)
             if not isinstance(existing, list):
                 existing = []
             if conflict == "backup":
@@ -1070,6 +1177,8 @@ def _restore_messages(data: dict, sessions: dict, replace: bool, account: str = 
             else:
                 final_msgs = merge_message_lists(existing, msgs)
         _write_json(msgs_path, final_msgs)
+        if final_by_sid is not None:
+            final_by_sid[sid] = final_msgs
         if touched_sids is not None and sid not in touched_sids:
             touched_sids.append(sid)
         count += len(final_msgs)
@@ -1094,11 +1203,10 @@ def _rebuild_restored_archives(touched_sids: list, saved_sessions: dict, replace
         sids_to_build = list(touched_sids)
     for sid in sids_to_build:
         try:
-            msgs_path = _get_messages_path(sid, account)
-            msgs = _read_json(msgs_path, []) if msgs_path.exists() else []
-            # 先按 sid 尾 8 位清旧文件：标题改过会换文件名，且内容空时不残留旧归档
+            # 先按 sid 尾 8 位清旧文件：标题改过会换文件名，且内容空时不残留旧归档。
+            # C-1：消息由统一图投影派生（messages=None），不只读旧消息文件。
             storage.remove_message_archive(sid, account)
-            storage.write_message_archive(sid, msgs, account)
+            storage.write_message_archive(sid, None, account)
         except Exception as exc:  # noqa: BLE001 - 归档是副本，写失败不影响恢复结果
             logger.warning(f"restore: rebuild message archive for {sid} failed: {exc}")
 
@@ -1712,9 +1820,11 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                                       decisions=decisions)
     saved_sessions = _read_json(paths.sessions_path, {})
     touched_message_sids: list = []
+    restored_messages: dict = {}
     message_count = _restore_messages(backup.get("messages") or {}, saved_sessions, replace,
                                       account, conflict=conflict, decisions=decisions,
-                                      touched_sids=touched_message_sids)
+                                      touched_sids=touched_message_sids,
+                                      final_by_sid=restored_messages)
 
     knowledge = _normalize_knowledge(backup.get("knowledge") or {})
     # 手编备份 JSON 能带 NaN/Infinity（json.loads 收得进）——恢复回写前统一落
@@ -1819,6 +1929,24 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
             kv_data = filtered_kv
         # 拆分路由落盘：全局键合并主文件、会话键按 sid 进 data/kv/；replace 先清两边
         kv_restore_bulk(kv_data, replace, account)
+
+    # C-1：恢复出的消息（备份导出段 + 旧备份兼容段，已完成合并/逐项选择决策）回写进
+    # graph:<sid> 的 fromMessage 节点，保证图主事实源与旧消息文件一致。
+    for sid, final_msgs in restored_messages.items():
+        if not isinstance(final_msgs, list) or not final_msgs:
+            continue
+        try:
+            def _merge_graph_existing(current, _msgs=final_msgs):
+                base = current if isinstance(current, dict) else {}
+                return _merge_messages_into_graph_state(base, _msgs)
+            storage.kv_mutate(f"graph:{sid}", _merge_graph_existing, account=account)
+            # 旧消息文件是只读兼容影子：恢复后统一落成图投影形状，保证磁盘文件、
+            # GET /api/sessions/<sid>/messages 与下次备份导出的消息段完全一致。
+            canonical = context.project_graph_to_messages(sid, account)
+            _write_json(_get_messages_path(sid, account), canonical)
+        except Exception as exc:  # noqa: BLE001 - 图写回失败向上抛，由外层恢复事务回滚
+            logger.warning(f"restore: merge messages into graph for {sid} failed: {exc}")
+            raise
 
     profiles = backup.get("profiles") or {}
     profile_count = 0

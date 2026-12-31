@@ -185,6 +185,9 @@
       all[id] = meta;
       var allJson = JSON.stringify(all);
       var msgsJson = JSON.stringify(msgs);
+      if (Array.isArray(msgs) && msgs.length && typeof window.mergeMessagesIntoGraphState === 'function') {
+        state = window.mergeMessagesIntoGraphState(state, msgs);
+      }
       var graphJson = JSON.stringify(state);
       if (typeof safeLocalStorageSet === 'function') {
         localOk.sessions = safeLocalStorageSet(SESSIONS_KEY, allJson) === true;
@@ -200,11 +203,10 @@
       .filter(function (k) { return !localOk[k]; })
       .map(function (k) { return k === 'msgs' ? 'messages' : k; });
 
-    // 服务端三写——逐个检查 res.ok（allSettled 之外还要看响应状态，不能假装成功）
+    // C-1：服务端双写收口为 sessions + graph（消息已随 fromMessage 节点并入 graph:<id>，停写废弃的 POST /messages）
     var jsonHead = { 'Content-Type': 'application/json' };
     var serverReqs = [
       { key: 'sessions', req: fetch('/api/sessions', { method: 'POST', headers: jsonHead, body: JSON.stringify({ ...meta, id: id }) }) },
-      { key: 'messages', req: fetch('/api/sessions/' + encodeURIComponent(id) + '/messages', { method: 'POST', headers: jsonHead, body: JSON.stringify({ messages: msgs }) }) },
       { key: 'graph', req: fetch('/api/kv/' + encodeURIComponent('graph:' + id), { method: 'POST', headers: jsonHead, body: JSON.stringify({ value: state }) }) },
     ];
     var serverOk = { sessions: false, messages: false, graph: false };
@@ -212,6 +214,7 @@
     serverResults.forEach(function (r, i) {
       serverOk[serverReqs[i].key] = r.status === 'fulfilled' && !!(r.value && r.value.ok);
     });
+    serverOk.messages = serverOk.graph;
     var serverFailed = ['sessions', 'messages', 'graph'].filter(function (k) { return !serverOk[k]; });
 
     // 决定是否切换：本地 sessions 或服务端 sessions 至少一处成功才切；都失败则不切换、不留空画布

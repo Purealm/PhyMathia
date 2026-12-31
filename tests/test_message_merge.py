@@ -120,9 +120,12 @@ class SaveMessagesRouteTest(unittest.TestCase):
             {"role": "assistant", "content": "旧回复", "timestamp": 2, "summary": ""},
         ])
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json().get("written"), False)
+        self.assertEqual(resp.headers.get("X-Phy-Deprecated"), "graph-projection")
+        # C-1 停双写：POST /messages 不再并集回写覆盖旧 messages/<sid>.json
         saved = self._saved(sid)
-        self.assertEqual([m["content"] for m in saved], ["旧消息", "旧回复", "新消息"])
-        self.assertEqual(saved[1]["summary"], "服务端摘要")  # 不被空 summary 覆盖
+        self.assertEqual([m["content"] for m in saved], ["旧消息", "旧回复"])
+        self.assertEqual(saved[1]["summary"], "服务端摘要")
 
     def test_post_empty_list_never_wipes(self):
         from fastapi.testclient import TestClient

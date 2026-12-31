@@ -176,8 +176,15 @@ def capture_session(paths: accounts.AccountPaths, session_id: str, messages_path
     if item_dir.exists():
         shutil.rmtree(item_dir, ignore_errors=True)
     item_dir.mkdir(parents=True, exist_ok=True)
+    legacy_msgs = payloads.get("messages.json")
+    legacy_msgs = legacy_msgs if isinstance(legacy_msgs, list) else []
+    captured_graph = _snapshot_graph_state(payloads, match_variants)
+    if captured_graph is not None:
+        message_count = len(context.project_graph_state_to_messages(captured_graph, legacy_msgs))
+    else:
+        message_count = len(legacy_msgs)
     counts = {
-        "messages": len(payloads.get("messages.json") or []) if isinstance(payloads.get("messages.json"), list) else 0,
+        "messages": message_count,
         "knowledge": len(payloads.get("knowledge.json") or {}),
         "formulas": len(payloads.get("formulas.json") or {}),
     }
@@ -214,6 +221,74 @@ def capture_all(paths: accounts.AccountPaths) -> int:
         if capture_session(paths, sid):
             captured += 1
     return captured
+
+
+def _snapshot_graph_state(payloads: dict, variants: set):
+    """从捕获的 kv 快照里找出本会话的 graph 状态（用于消息计数/恢复判断）。"""
+    for name, kv in payloads.items():
+        if not name.startswith("kv__") or not isinstance(kv, dict):
+            continue
+        for variant in sorted(variants):
+            g = kv.get(f"graph:{variant}")
+            if isinstance(g, dict):
+                return g
+        if isinstance(kv.get("graph"), dict):
+            return kv["graph"]
+    return None
+
+
+def _node_identity(node: dict):
+    nid = str(node.get("id") or "")
+    if nid:
+        return ("id", nid)
+    ts = node.get("timestamp")
+    if ts in (None, "", 0):
+        ts = node.get("legacyTimestamp") or node.get("createdAt") or ""
+    return ("ts", str(node.get("kind") or ""), str(node.get("role") or ""), str(ts), str(node.get("content") or "")[:120])
+
+
+def _merge_graph_snapshot(current, snap):
+    """恢复图快照：活的优先。当前图键不存在时由外层整份 setdefault 回填；键已存在
+    （如后端清空保留了普通画布节点、或用户清空后又编辑了普通节点）时只把快照里的
+    fromMessage 消息节点与消息墓碑/覆写合并回去，当前节点与当前消息一律保留。"""
+    if not isinstance(current, dict) or not isinstance(snap, dict):
+        return current
+    merged = dict(current)
+    cur_nodes = current.get("customNodes")
+    cur_nodes = list(cur_nodes) if isinstance(cur_nodes, list) else []
+    seen = {_node_identity(n) for n in cur_nodes if isinstance(n, dict)}
+    snap_nodes = snap.get("customNodes")
+    additions = []
+    if isinstance(snap_nodes, list):
+        for n in snap_nodes:
+            if not isinstance(n, dict) or not n.get("fromMessage"):
+                continue
+            ident = _node_identity(n)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            additions.append(n)
+    if additions:
+        merged["customNodes"] = cur_nodes + additions
+    for field in ("deletedMessageTimestamps", "harnessNodeOverrides", "harnessDeleted"):
+        snap_val = snap.get(field)
+        cur_val = current.get(field)
+        if isinstance(snap_val, dict):
+            combined = dict(cur_val) if isinstance(cur_val, dict) else {}
+            changed = False
+            for k, v in snap_val.items():
+                if k not in combined:
+                    combined[k] = v
+                    changed = True
+            if changed:
+                merged[field] = combined
+        elif isinstance(snap_val, list):
+            combined_list = list(cur_val) if isinstance(cur_val, list) else []
+            have = {json.dumps(x, ensure_ascii=False, sort_keys=True) for x in combined_list}
+            added = [x for x in snap_val if json.dumps(x, ensure_ascii=False, sort_keys=True) not in have]
+            if added:
+                merged[field] = combined_list + added
+    return merged
 
 
 def _session_variants(session_id: str, entry) -> tuple:
@@ -399,7 +474,10 @@ def _restore_payload_data(paths: accounts.AccountPaths, item_dir: Path, sid: str
 
         def kv_merge(data, _snap=snap):
             for k, v in _snap.items():
-                data.setdefault(k, v)
+                if k in data and str(k).startswith("graph:"):
+                    data[k] = _merge_graph_snapshot(data.get(k), v)
+                else:
+                    data.setdefault(k, v)
             return data
 
         storage._mutate_json(paths.kv_dir / f"{variant}.json", kv_merge)
@@ -486,6 +564,11 @@ def _restore_cleared_messages(paths: accounts.AccountPaths, item_id: str, meta: 
         current = storage._read_json(msgs_path, [])
         if isinstance(current, list) and current:
             raise TrashConflictError("画布里已有新消息，恢复会覆盖它们，已中止")
+        current_graph = context._load_graph_state(sid, paths.account)
+        if isinstance(current_graph, dict):
+            projected = context.project_graph_state_to_messages(current_graph, [])
+            if projected:
+                raise TrashConflictError("画布里已有新消息，恢复会覆盖它们，已中止")
         _restore_payload_data(paths, trash_root(paths) / item_id, sid)
         shutil.rmtree(trash_root(paths) / item_id, ignore_errors=True)
     return sid

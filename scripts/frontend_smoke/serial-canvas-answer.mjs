@@ -1908,6 +1908,24 @@ check('answer 卡展开全文：可展开判定＋预览/展开两态渲染接�
   return true;
 });
 
+check('C-1 P3: _graphAnswerExpandRaw 无消息投影时回退 node.content，覆写/消息仍优先', () => {
+  const nodeText = '图节点正文。'.repeat(60);
+  const msgText = '消息正文。'.repeat(60);
+  const ovText = '覆写正文。'.repeat(60);
+  const node = { id: 'a-p3-fallback', kind: 'answer', messageIndex: 0, timestamp: 77, content: nodeText };
+  sandbox.window.getGraphState = () => ({});
+  const rawFallback = sandbox._graphAnswerExpandRaw(node, null);
+  if (rawFallback !== nodeText) throw new Error('无 message 时未回退 node.content：' + rawFallback.slice(0, 30));
+  if (!sandbox._graphAnswerExpandable(node, null)) throw new Error('回退 node.content 后长回答应可展开');
+  const rawMsg = sandbox._graphAnswerExpandRaw(node, { role: 'assistant', content: msgText, timestamp: 78 });
+  if (rawMsg !== msgText) throw new Error('有 message 时不应改用 node.content');
+  sandbox.window.getGraphState = () => ({ harnessNodeOverrides: { 'a-p3-fallback': { content: ovText } } });
+  const rawOverride = sandbox._graphAnswerExpandRaw(node, null);
+  if (rawOverride !== ovText) throw new Error('覆写正文应优先于 node.content');
+  sandbox.window.getGraphState = () => ({});
+  return true;
+});
+
 check('socratic 反馈卡剥建议追问：预览/展开都不再重复，派生解析仍吃原文', () => {
   // 真机取样的格式：正文 → 空行 → 1. [基础]…2. [进阶]…3. [拓展]… → 空行 → <socratic_meta/>
   const feedback = '你的判断完全正确——我们把它再往下压实一层。\n\n'
@@ -2532,31 +2550,17 @@ checkSync('15秒同步：本地消息键缺失时即使时间戳持平也要从�
 // _saveMessagesToServer 在 resp.ok 时记签名，失败不记、下一拍照常重试；
 // beforeunload beacon 兜底不走这条。此前每拍无条件推整份 chatHistory，服务端
 // 虽有合并短路兜底，网络传输与服务端读并每 15 秒白干一遍。
-checkSync('15秒推送：稳态零推送，内容变化才推整份历史，失败不记签名会重试', async () => {
+checkSync('15秒推送（C-1 停双写）：周期同步只拉取不推 /api/sessions/{sid}/messages', async () => {
   const prevFetch = sandbox.fetch;
   const prevSid = syncEval('currentSessionId');
   const prevHist = syncEval('JSON.stringify(chatHistory)');
   const posts = [];
-  let failPost = false;
-  // #510②：消息保存的 stored 走 X-Phy-Stored 响应头。null＝旧服务端/桩缺口（头缺失按成功）；
-  // '0'＝服务端没真存下，不得记签名；'1'＝真存下，记签名后稳态零推送。
-  let storedHeader = null;
-  const msgReply = () => {
-    const resp = syncOkJson({ ok: true });
-    if (storedHeader !== null) {
-      resp.headers = {
-        get: (name) => (String(name).toLowerCase() === 'x-phy-stored' ? storedHeader : null),
-      };
-    }
-    return resp;
-  };
   sandbox.fetch = async (url, init) => {
     const u = String(url);
     const method = (init && init.method) || 'GET';
     if (method === 'POST' && u === '/api/sessions/s1/messages') {
-      if (failPost) return { ok: false, status: 500, json: async () => ({}) };
       posts.push(JSON.parse(init.body));
-      return msgReply();
+      return syncOkJson({ ok: true, written: false });
     }
     if (u === '/api/sessions') return syncOkJson({ s1: { id: 's1', title: '甲', sessionId: 'p1', updatedAt: 100 } });
     if (u === '/api/knowledge') return syncOkJson({});
@@ -2569,50 +2573,10 @@ checkSync('15秒推送：稳态零推送，内容变化才推整份历史，失�
     syncEval('currentSessionId = "s1"');
     syncEval('chatHistory = [{ role: "user", content: "hi", timestamp: 1 }]');
     await syncEval('_periodicSyncTick()');
-    if (posts.length !== 1) throw new Error('签名未知的首拍应推送一次，实际 ' + posts.length);
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 1) throw new Error('内容未变的第二拍不该再推（T203 核心），多推了 ' + (posts.length - 1) + ' 次');
     syncEval('chatHistory.push({ role: "assistant", content: "new", timestamp: 2 })');
     await syncEval('_periodicSyncTick()');
-    if (posts.length !== 2) throw new Error('内容变化后应恢复推送，实际 ' + posts.length);
-    if (!Array.isArray(posts[1].messages) || posts[1].messages.length !== 2) {
-      throw new Error('应推整份 chatHistory：' + JSON.stringify(posts[1]));
-    }
-    // 推送失败不记签名：内容再变后失败一拍、下一拍必须重试，成功后恢复安静
-    syncEval('chatHistory.push({ role: "user", content: "again", timestamp: 3 })');
-    failPost = true;
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 2) throw new Error('失败拍不该记成功');
-    failPost = false;
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 3) throw new Error('失败后的下一拍应重试，实际 ' + posts.length);
-    if (posts[2].messages.length !== 3) throw new Error('重试应带最新整份历史');
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 3) throw new Error('重试成功后应恢复稳态零推送');
-    // #510②：stored='0' 不得记签名——同一内容下一拍必须重推；只有 stored='1' 才记签名收敛。
-    // 此前本桩无 headers，session-storage 的读头分支只走到「头缺失→按成功」兼容支。
-    syncEval('chatHistory.push({ role: "assistant", content: "stored-zero", timestamp: 4 })');
-    storedHeader = '0';
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 4) throw new Error('内容变化后首拍应推送（stored=0），实际 ' + posts.length);
-    if (!Array.isArray(posts[3].messages) || posts[3].messages.length !== 4) {
-      throw new Error('stored=0 首拍应带最新整份历史：' + JSON.stringify(posts[3]));
-    }
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 5) {
-      throw new Error('X-Phy-Stored=0 不应记签名，同一内容下一拍必须重推，实际只推了 ' + (posts.length - 4) + ' 次');
-    }
-    if (JSON.stringify(posts[4]) !== JSON.stringify(posts[3])) {
-      throw new Error('stored=0 重推的应是同一份内容：' + JSON.stringify(posts[4]));
-    }
-    storedHeader = '1';
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 6) {
-      throw new Error('上一拍 stored=0 未记签名，切到 stored=1 这拍应重推并记签名，实际 ' + posts.length);
-    }
-    await syncEval('_periodicSyncTick()');
-    if (posts.length !== 6) {
-      throw new Error('stored=1 记下签名后稳态应零推送，实际多推了 ' + (posts.length - 6) + ' 次');
+    if (posts.length !== 0) {
+      throw new Error('C-1 已停止消息双写，_periodicSyncTick 不应再 POST /messages，实际 ' + posts.length);
     }
   } finally {
     sandbox.fetch = prevFetch;

@@ -11,6 +11,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -203,9 +204,11 @@ class _HTTPChecks(unittest.TestCase):
             }
         self.assertEqual(self.request("POST", "/api/sessions", json=sessions), {"ok": True, "count": 2})
         for sid, items in messages.items():
-            # T356 起消息保存响应带 written（这轮真落盘了没有）——200 从此不等于「已存」
+            # C-1 起 POST /messages 停双写（过渡 200, written=False）；此处直接播种遗留消息文件以验证备份导入/导出往返
             self.assertEqual(self.request("POST", f"/api/sessions/{sid}/messages", json={"messages": items}),
-                             {"ok": True, "count": 2, "written": True})
+                             {"ok": True, "deprecated": True, "readOnly": True, "written": False, "count": 0, "messages": []})
+            from server import storage as _st
+            _st._write_json(_st._get_messages_path(sid), items)
         self.assertEqual(self.request("POST", "/api/knowledge", json={"items": knowledge}),
                          {"ok": True, "count": 2})
         self.assertEqual(self.request("POST", "/api/formulas", json={"items": list(formulas.values())}),
@@ -224,7 +227,7 @@ class _HTTPChecks(unittest.TestCase):
         self.assertEqual([f["fact"] for f in profile["facts"]], ["我是高二学生"])
         self.assertEqual([f["fact"] for f in profile["pending"]], ["喜欢天体物理"])
         self.assertEqual(profile["explicit"]["style"]["detail"], "详细")
-        return {"version": 3, "sessions": sessions, "messages": messages,
+        return {"version": 4, "scope": "account", "sessions": sessions, "messages": messages,
                 "knowledge": knowledge, "formulas": formulas, "kv": kv,
                 "profiles": {self.device: profile},
                 # 586：覆盖补齐的六类——本夹具都没播种，导出应是空壳/默认态
@@ -242,7 +245,7 @@ class _HTTPChecks(unittest.TestCase):
         # Only these fields really change: export generation time and
         # save_profile's top-level updatedAt during import. Do NOT strip nested
         # fact/history timestamps, session times, message times or KV times.
-        result.pop("exportedAt")
+        result.pop("exportedAt", None)
         # 586：回收站也进了备份，但 roundtrip 中途的 DELETE 会新增墓碑文件
         # （_deleted_*.json）——那是删除链的正常产物、与导入无关，回收站的
         # 恢复口径由 tests/test_backup_coverage.py 单独覆盖。
@@ -251,8 +254,66 @@ class _HTTPChecks(unittest.TestCase):
             profile.pop("updatedAt")
         return result
 
+    @staticmethod
+    def _graph_projected_message(msg):
+        """C-1：遗留消息恢复进 graph fromMessage 节点后，投影/导出/落盘统一的新形状。"""
+        role = "user" if msg.get("role") == "user" else "assistant"
+        kind = "user" if role == "user" else "answer"
+        ts = msg.get("timestamp")
+        digits = re.sub(r"[^0-9]", "", str(ts or ""))
+        node_id = ("q-" if role == "user" else "a-") + digits
+        item = {"role": role, "content": str(msg.get("content") or "")}
+        if ts is not None:
+            item["timestamp"] = ts
+        legacy_ts = msg.get("legacyTimestamp") if msg.get("legacyTimestamp") is not None else ts
+        if legacy_ts is not None:
+            item["legacyTimestamp"] = legacy_ts
+        if node_id:
+            item["nodeId"] = node_id
+        for field in (
+            "branchType", "branch", "branchId", "branchLabel",
+            "parentId", "sourceModule", "moduleKey", "fromPort",
+            "position", "duration", "summary", "summary_detail", "attribute",
+            "modules", "interrupted", "aborted",
+        ):
+            val = msg.get(field)
+            if val not in (None, ""):
+                item[field] = val
+        node = {
+            "id": node_id, "kind": kind, "role": role, "fromMessage": True,
+            "content": item["content"], "timestamp": ts,
+            "legacyTimestamp": legacy_ts, "createdAt": ts,
+        }
+        for field in (
+            "branchType", "branch", "branchId", "branchLabel",
+            "parentId", "sourceModule", "moduleKey", "fromPort",
+            "position", "duration", "summary", "summary_detail", "attribute",
+            "modules", "interrupted", "aborted",
+        ):
+            val = msg.get(field)
+            if val not in (None, ""):
+                node[field] = val
+        return item, node
+
+    def expected_after_restore(self, expected):
+        result = copy.deepcopy(expected)
+        projected_messages = {}
+        graphs = {}
+        for sid, items in expected["messages"].items():
+            projected_items, nodes = [], []
+            for item in items:
+                pmsg, node = self._graph_projected_message(item)
+                projected_items.append(pmsg)
+                nodes.append(node)
+            projected_messages[sid] = projected_items
+            graphs[f"graph:{sid}"] = {"customNodes": nodes}
+        result["messages"] = projected_messages
+        result["kv"] = {**expected["kv"], **graphs}
+        return result
+
     def roundtrip(self, mode):
         expected = self.seed()
+        after_expected = self.expected_after_restore(expected)
         before = self.request("GET", "/api/backup/export")
         self.assertEqual(set(before), set(expected) | {"exportedAt"})
         self.assertIsInstance(before["exportedAt"], (int, float))
@@ -282,11 +343,12 @@ class _HTTPChecks(unittest.TestCase):
         self.assertGreater(after["exportedAt"], before["exportedAt"])
         self.assertGreater(after["profiles"][self.device]["updatedAt"],
                            before["profiles"][self.device]["updatedAt"])
-        self.assertEqual(self.stable_backup(after), self.stable_backup(before))
+        self.assertEqual(self.stable_backup(after), self.stable_backup(after_expected))
         for section, filename in (("sessions", "sessions.json"), ("knowledge", "knowledge.json"),
                                   ("formulas", "formulas.json"), ("kv", "kv_store.json")):
+            # 恢复出的 graph:<sid> 走拆分落盘（data/kv/），kv_store.json 只留全局键
             self.assertEqual(self.disk(filename), expected[section])
-        for sid, items in expected["messages"].items():
+        for sid, items in after_expected["messages"].items():
             self.assertEqual(self.disk(f"messages/{sid}.json"), items)
             self.assertEqual(self.request("GET", f"/api/sessions/{sid}/messages"), items)
         self.assertEqual(self.disk(profile_path), after["profiles"][self.device])

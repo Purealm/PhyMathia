@@ -17,6 +17,138 @@ function _graphNodeId(kind, timestamp, moduleKey) {
   return kind + '-' + ts + (moduleKey ? '-' + moduleKey : '');
 }
 
+// C-1 统一图投影器（前端同口径）：从 graphState 派生消息列表（图主、消息派生）。
+// 过滤 hidden / harnessDeleted / deletedMessageTimestamps，应用 harnessNodeOverrides，
+// 保留 timestamp / legacyTimestamp / branchType / branchId / parentId 等字段并按时间排序。
+function projectGraphStateToMessages(state) {
+  if (!state || typeof state !== 'object') return [];
+  const rawDeleted = state.harnessDeleted;
+  const harnessDeleted = Array.isArray(rawDeleted)
+    ? rawDeleted.reduce((acc, id) => { if (id) acc[String(id)] = true; return acc; }, {})
+    : (rawDeleted && typeof rawDeleted === 'object' ? rawDeleted : {});
+  const rawDeletedTs = state.deletedMessageTimestamps;
+  const deletedTsMap = Array.isArray(rawDeletedTs)
+    ? rawDeletedTs.reduce((acc, ts) => { if (ts != null && ts !== '') acc[String(ts)] = true; return acc; }, {})
+    : (rawDeletedTs && typeof rawDeletedTs === 'object' ? rawDeletedTs : {});
+  const overrides = state.harnessNodeOverrides || {};
+  const customNodes = Array.isArray(state.customNodes) ? state.customNodes : [];
+
+  // D-L5-1：预聚合未删 module 子节点（支持 parentId / messageTimestamp / timestamp 与 connections 连线）
+  const connParents = {};
+  const rawConns = Array.isArray(state.connections) ? state.connections : [];
+  for (let i = 0; i < rawConns.length; i++) {
+    const edge = rawConns[i];
+    if (!edge || typeof edge !== 'object') continue;
+    const src = edge.from != null ? edge.from : edge.source;
+    const dst = edge.to != null ? edge.to : edge.target;
+    if (src != null && src !== '' && dst != null && dst !== '') {
+      const dk = String(dst);
+      if (!connParents[dk]) connParents[dk] = [];
+      connParents[dk].push(String(src));
+    }
+  }
+  const modulesByParent = {};
+  for (let i = 0; i < customNodes.length; i++) {
+    const cn = customNodes[i];
+    if (!cn || typeof cn !== 'object' || String(cn.kind || '') !== 'module') continue;
+    const mnid = String(cn.id || '');
+    if (cn.hidden || (mnid && harnessDeleted[mnid])) continue;
+    let mcontent = cn.content;
+    const mov = mnid ? overrides[mnid] : null;
+    if (mov && mov.content != null) mcontent = String(mov.content);
+    const mstr = String(mcontent || '').trim();
+    if (!mstr) continue;
+    const label = String(cn.title || cn.label || cn.moduleKey || '').trim();
+    const chunk = label ? ('### ' + label + '\n\n' + mstr) : mstr;
+    const pkeys = [cn.parentId, cn.messageTimestamp, cn.timestamp].concat(mnid && connParents[mnid] ? connParents[mnid] : []);
+    const seenPk = {};
+    for (let k = 0; k < pkeys.length; k++) {
+      if (pkeys[k] !== undefined && pkeys[k] !== null && pkeys[k] !== '') {
+        const pk = String(pkeys[k]);
+        if (seenPk[pk]) continue;
+        seenPk[pk] = true;
+        if (!modulesByParent[pk]) modulesByParent[pk] = [];
+        modulesByParent[pk].push(chunk);
+      }
+    }
+  }
+
+  function _derivedId(role, tsVal) {
+    if (tsVal === undefined || tsVal === null || tsVal === '') return '';
+    const digits = String(tsVal).replace(/[^0-9]/g, '');
+    if (!digits) return '';
+    return (role === 'user' ? 'q-' : 'a-') + digits;
+  }
+
+  const out = [];
+  for (let i = 0; i < customNodes.length; i++) {
+    const cn = customNodes[i];
+    if (!cn || typeof cn !== 'object') continue;
+    // 严格投影边界：只投影 fromMessage=true 的聊天消息承载节点，绝不把画布上的普通流程节点
+    // （user-custom-* / answer-custom-*）误投影为聊天消息，避免污染上下文与画布重复节点。
+    if (!cn.fromMessage) continue;
+    const nid = String(cn.id || '');
+    if (cn.hidden || (nid && harnessDeleted[nid])) continue;
+    const kind = String(cn.kind || '');
+    let role = '';
+    if (kind === 'user') role = 'user';
+    else if (kind === 'answer' || kind === 'direct') role = 'assistant';
+    else if (cn.role === 'user' || cn.role === 'assistant') role = cn.role;
+    else continue;
+
+    const ts = (cn.timestamp !== undefined && cn.timestamp !== null && cn.timestamp !== '' && cn.timestamp !== 0)
+      ? cn.timestamp
+      : (cn.legacyTimestamp || cn.createdAt || '');
+    const legacyTs = cn.legacyTimestamp;
+    const tsStr = String(ts || '');
+    if (tsStr && deletedTsMap[tsStr]) continue;
+    if (legacyTs !== undefined && legacyTs !== null && legacyTs !== '' && deletedTsMap[String(legacyTs)]) continue;
+
+    const derivedId = _derivedId(role, ts);
+    const derivedLegacyId = _derivedId(role, legacyTs);
+    if ((derivedId && harnessDeleted[derivedId]) || (derivedLegacyId && harnessDeleted[derivedLegacyId])) continue;
+
+    let content = cn.content;
+    if ((content === undefined || content === null || content === '') && role === 'assistant') {
+      const agg = (nid && modulesByParent[nid]) || (derivedId && modulesByParent[derivedId])
+        || (tsStr && modulesByParent[tsStr]) || (legacyTs != null && modulesByParent[String(legacyTs)]) || null;
+      const analysisTxt = (kind === 'answer' && !cn.manual) ? String(cn.analysis || '').trim() : '';
+      if (agg && agg.length) content = (analysisTxt ? (analysisTxt + '\n\n') : '') + agg.join('\n\n');
+      else if (analysisTxt) content = analysisTxt;
+    }
+    const ovKeys = [nid, derivedId, derivedLegacyId];
+    for (let k = 0; k < ovKeys.length; k++) {
+      const ov = ovKeys[k] ? overrides[ovKeys[k]] : null;
+      if (ov && ov.content != null) { content = String(ov.content); break; }
+    }
+    const contentStr = String(content || '');
+
+    const msg = { role: role, content: contentStr };
+    if (ts !== '' && ts !== null && ts !== undefined) msg.timestamp = ts;
+    if (legacyTs !== undefined && legacyTs !== null && legacyTs !== '') msg.legacyTimestamp = legacyTs;
+    if (nid) msg.nodeId = nid;
+    const fields = ['branchType', 'branch', 'branchId', 'branchLabel', 'parentId',
+      'sourceModule', 'moduleKey', 'fromPort', 'position', 'duration', 'summary', 'summary_detail', 'attribute',
+      'modules', 'interrupted', 'aborted'];
+    for (let f = 0; f < fields.length; f++) {
+      const k = fields[f];
+      if (cn[k] !== undefined && cn[k] !== null && cn[k] !== '') msg[k] = cn[k];
+    }
+    out.push({ msg: msg, idx: i });
+  }
+  out.sort((a, b) => {
+    const ta = Number(a.msg.timestamp != null ? a.msg.timestamp : a.msg.legacyTimestamp);
+    const tb = Number(b.msg.timestamp != null ? b.msg.timestamp : b.msg.legacyTimestamp);
+    const fa = Number.isFinite(ta);
+    const fb = Number.isFinite(tb);
+    if (fa && fb && ta !== tb) return ta - tb;
+    if (fa !== fb) return fa ? -1 : 1;
+    return a.idx - b.idx;
+  });
+  return out.map(item => item.msg);
+}
+if (typeof window !== 'undefined') window.projectGraphStateToMessages = projectGraphStateToMessages;
+
 function _graphGroupById(groupId) {
   return graphView.groups.find(group => group.id === groupId) || null;
 }
@@ -233,7 +365,9 @@ function _graphAnswerExpandRaw(node, message) {
   const state = typeof _graphState === 'function' ? _graphState() : {};
   const ov = ((state && state.harnessNodeOverrides) || {})[node.id];
   if (ov && ov.content != null) return _graphAnswerDisplayContent(String(ov.content), message, node);
-  return message ? _graphAnswerDisplayContent(String(message.content || ''), message, node) : '';
+  if (message) return _graphAnswerDisplayContent(String(message.content || ''), message, node);
+  // C-1：消息投影缺失（图节点独立存在/旧消息 eviction）时回退 node.content，与 _nodeContent 同口径
+  return _graphAnswerDisplayContent(String((node && node.content) || ''), message, node);
 }
 
 // 有 <summary> 的回答整段直出（_nodeContent 不截断），无需展开；剥掉建议追问后仍 >240 字
@@ -595,6 +729,7 @@ function _buildGraphData(messages, state) {
   const nodeById = {};
   const hiddenMap = state.hidden || {};
   const harnessDeleted = state.harnessDeleted || {};
+  const deletedTsMap = state.deletedMessageTimestamps || {};
   const collapsedMap = state.collapsed || {};
   const savedPositions = state.layoutVersion === LAYOUT_VERSION ? (state.positions || {}) : {};
   const pinnedMap = state.pinned || {};
@@ -614,7 +749,7 @@ function _buildGraphData(messages, state) {
       const isBranch = msg.branchType && msg.branchType !== 'main';
       const isRoot = !isBranch && !rootQuestionId;
       const id = _graphNodeId('q', msg.timestamp);
-      if (harnessDeleted[id]) continue;
+      if (harnessDeleted[id] || (msg.timestamp != null && deletedTsMap[String(msg.timestamp)])) continue;
       let depth = 0;
       let targetAngle = 0;
       let parentQuestionId = null;
@@ -686,6 +821,7 @@ function _buildGraphData(messages, state) {
         isBranch,
         messageIndex: i,
         timestamp: msg.timestamp,
+        content: msg.content || '',
         moduleKey: msg.sourceModule || '',
         attribute: msg.attribute || '',
         branchType: msg.branchType || 'main',
@@ -740,7 +876,7 @@ function _buildGraphData(messages, state) {
       const parentQuestionId = lastUserNode ? lastUserNode.id : (rootQuestionId || null);
       const parentQuestion = parentQuestionId ? nodeById[parentQuestionId] : null;
       const id = _graphNodeId('a', msg.timestamp);
-      if (harnessDeleted[id]) continue;
+      if (harnessDeleted[id] || (msg.timestamp != null && deletedTsMap[String(msg.timestamp)])) continue;
       const isBranchAnswer = !!(msg.branchType && msg.branchType !== 'main');
       const isRootAnswer = !rootAnswerId && !isBranchAnswer;
       const depth = parentQuestion ? parentQuestion.depth + 1 : 1;
@@ -767,6 +903,7 @@ function _buildGraphData(messages, state) {
         isBranch: isBranchAnswer,
         messageIndex: i,
         timestamp: msg.timestamp,
+        content: msg.content || '',
         moduleKey: '',
         branchType: msg.branchType || 'main',
         branchLabel: msg.branchLabel || '',
@@ -818,6 +955,7 @@ function _buildGraphData(messages, state) {
           isBranch: node.isBranch,
           messageIndex: i,
           timestamp: msg.timestamp,
+          content: key === 'viz' ? (sections.viz || '') : _stripModuleHeading(sections[key] || '', key),
           moduleKey: key,
           branchType: msg.branchType || 'main',
           branchLabel: msg.branchLabel || '',
@@ -933,7 +1071,9 @@ function _buildGraphData(messages, state) {
     nodeById[node.id] = node;
   }
   (state.customNodes || []).forEach(cn => {
-    if (harnessDeleted[cn.id] || cn.hidden || nodeById[cn.id]) return;
+    // C-1：fromMessage=true 节点仅作为图内消息存储载体，由上面的 messages 链生成 q-/a- 卡片，
+    // 此处必须跳过，防止同条消息在画布上出现重复节点。
+    if (!cn || cn.fromMessage || harnessDeleted[cn.id] || cn.hidden || nodeById[cn.id]) return;
     materializeCustom(cn);
   });
 
@@ -1050,16 +1190,16 @@ function _stripModuleHeading(content, moduleKey) {
 // stateArg（2026-10-24）：历史对比要按"那个版本自己的覆盖表"取正文，不能读当前画布的
 // _graphState()——否则旧版本会被当前覆盖污染，比出来的差异是假的。不传＝原行为。
 function _nodeContent(message, node, stateArg) {
-  if (!message) return node.content || '';
-    const _state = (stateArg && typeof stateArg === 'object')
-      ? stateArg
-      : (typeof _graphState === 'function' ? _graphState() : {});
-    const _ov = ((_state && _state.harnessNodeOverrides) || {})[node.id];
-    if (_ov && _ov.content != null) {
-      const _text = String(_ov.content);
-      if (node.kind === 'answer') return _graphAnswerPreview(_graphAnswerDisplayContent(_text, message, node));
-      return _text;
-    }
+  const _state = (stateArg && typeof stateArg === 'object')
+    ? stateArg
+    : (typeof _graphState === 'function' ? _graphState() : {});
+  const _ov = ((_state && _state.harnessNodeOverrides) || {})[node && node.id];
+  if (_ov && _ov.content != null) {
+    const _text = String(_ov.content);
+    if (node.kind === 'answer') return _graphAnswerPreview(_graphAnswerDisplayContent(_text, message, node));
+    return _text;
+  }
+  if (!message) return (node && node.content) || '';
   if (node.kind === 'user') return message.content || '';
   if (node.kind === 'answer') {
     const summary = _graphSummary(_graphFormulaDelimit(message.content));

@@ -23,17 +23,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 
-from server import accounts, storage  # noqa: E402
+from server import accounts, context, storage  # noqa: E402
 
 
-def _load_messages(path: Path):
-    if not path.exists():
-        return []
+def _load_messages(sid: str, account: str):
+    """C-1：消息统一走图投影（图内 fromMessage 节点 + 旧消息兼容层），不再直读旧文件。"""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+        msgs = context.project_graph_to_messages(sid, account)
+    except Exception:
         return []
-    return data if isinstance(data, list) else []
+    return msgs if isinstance(msgs, list) else []
 
 
 def main() -> int:
@@ -62,7 +61,7 @@ def main() -> int:
             continue
         written = skipped = 0
         for sid, meta in sessions.items():
-            msgs = _load_messages(paths.messages_dir / f"{sid}.json")
+            msgs = _load_messages(sid, account)
             nodes = storage._graph_nodes(sid, account)
             if not msgs and not nodes:
                 skipped += 1
@@ -71,7 +70,8 @@ def main() -> int:
             if args.dry_run:
                 print(f"[计划] {account}/{sid} 《{title}》 节点 {len(nodes)} · 消息 {len(msgs)}")
             else:
-                target = storage.write_message_archive(sid, msgs, account)
+                # messages=None → write_message_archive 内部走统一图投影，已迁移会话不丢 fromMessage 正文
+                target = storage.write_message_archive(sid, None, account)
                 if target:
                     print(f"[写入] {target.name}  节点 {len(nodes)} · 消息 {len(msgs)}")
                 else:

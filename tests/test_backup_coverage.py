@@ -22,6 +22,7 @@ from route_test_base import RouteTestBase
 from server import accounts as accounts_mod
 from server import backup as backup_mod
 from server import config as config_mod
+from server import storage as storage_mod
 
 
 def _read(path):
@@ -366,6 +367,69 @@ class BackupCoverageTest(RouteTestBase):
         backup_mod._restore_backup(legacy, False, account="alice")
         entries = [json.loads(line) for line in usage_file.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(len(entries), 1)
+
+    def test_export_messages_follow_graph_projection_and_compat_legacy(self):
+        """P2-2：消息段以图主事实源导出（图投影+旧文件兼容），删除墓地不复活、普通节点不误入。"""
+        sid = "sess_graph_src"
+        self._write_text(self.root / "sessions.json", json.dumps({
+            sid: {"id": sid, "title": "图会话", "updatedAt": 10},
+        }))
+        storage_mod.kv_write(f"graph:{sid}", {
+            "customNodes": [
+                {"id": "user-custom-1", "kind": "user", "content": "流程节点不是聊天"},
+                {"id": "q-1", "kind": "user", "fromMessage": True, "content": "图内问题", "timestamp": 100},
+                {"id": "a-2", "kind": "answer", "fromMessage": True, "content": "图内回答", "timestamp": 200},
+                {"id": "a-3", "kind": "answer", "fromMessage": True, "content": "已被删", "timestamp": 300},
+            ],
+            "deletedMessageTimestamps": {"300": True},
+        }, account="default")
+        # 旧文件只读兼容：一条同时间戳旧副本不重复、一条未入图旧消息保留，已删的不复活
+        storage_mod._write_json(self.root / "messages" / f"{sid}.json", [
+            {"role": "user", "content": "旧副本", "timestamp": 100},
+            {"role": "assistant", "content": "旧消息孤儿", "timestamp": 400},
+            {"role": "assistant", "content": "旧墓碑", "timestamp": 300},
+        ])
+        payload = backup_mod._build_backup_payload("default")
+        msgs = payload["messages"][sid]
+        self.assertEqual([m["content"] for m in msgs], ["图内问题", "图内回答", "旧消息孤儿"])
+        self.assertNotIn("流程节点不是聊天", [m["content"] for m in msgs])
+        self.assertIn(f"graph:{sid}", payload["kv"])
+
+    def test_restore_legacy_messages_writes_graph_nodes_and_canonical_shadow(self):
+        """P2-2：旧备份只有 messages 段（无 graph kv）也能恢复，消息写入图 fromMessage 节点，
+        导出/投影/旧消息影子文件三者一致。"""
+        self._write_text(self.root / "sessions.json", json.dumps({
+            "sess_legacy_bak": {"id": "sess_legacy_bak", "title": "旧包", "updatedAt": 10},
+        }))
+        legacy_backup = {
+            "version": 3,
+            "sessions": {"sess_legacy_bak": {"id": "sess_legacy_bak", "title": "旧包", "updatedAt": 10}},
+            "messages": {"sess_legacy_bak": [
+                {"id": "u1", "role": "user", "content": "老问题", "timestamp": 1000},
+                {"id": "a1", "role": "assistant", "content": "老回答", "timestamp": 2000,
+                 "summary": "摘要"},
+            ]},
+            "knowledge": {}, "formulas": {}, "kv": {}, "profiles": {}, "skills": {},
+            "skillsState": {}, "models": {}, "trash": {}, "usage": [], "uploads": {},
+        }
+        result = backup_mod._restore_backup(legacy_backup, replace=True)
+        self.assertEqual(result["messages"], 2)
+        graph = storage_mod.kv_read("graph:sess_legacy_bak", {}, account="default")
+        fms = [n for n in graph.get("customNodes", []) if isinstance(n, dict) and n.get("fromMessage")]
+        self.assertEqual([n["content"] for n in fms], ["老问题", "老回答"])
+        self.assertTrue(all(n["id"].startswith(("q-", "a-")) for n in fms))
+        exported = backup_mod._build_backup_payload("default")
+        projected = exported["messages"]["sess_legacy_bak"]
+        self.assertEqual([m["content"] for m in projected], ["老问题", "老回答"])
+        self.assertEqual([m["nodeId"] for m in projected], ["q-1000", "a-2000"])
+        self.assertEqual(projected[1]["summary"], "摘要")
+        disk = _read(self.root / "messages" / "sess_legacy_bak.json")
+        self.assertEqual(disk, projected)
+        # 再恢复一次（幂等，不重复节点）
+        backup_mod._restore_backup(exported, replace=False, conflict="backup")
+        graph2 = storage_mod.kv_read("graph:sess_legacy_bak", {}, account="default")
+        fms2 = [n for n in graph2.get("customNodes", []) if isinstance(n, dict) and n.get("fromMessage")]
+        self.assertEqual(len(fms2), 2)
 
     def test_machine_backup_restore_roundtrip(self):
         _register("alice")

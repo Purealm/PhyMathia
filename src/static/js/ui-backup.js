@@ -261,15 +261,81 @@ window.exportDiagnosticsBundle = exportDiagnosticsBundle;
 // 浏览器 phymathia_msgs_ 只是 LRU 缓存（只留最近 5 个会话），权威副本在服务端
 // data/users/<账号>/messages/，可读副本在 data/history/。这里让用户看见本机还剩
 // 多少条，并能一键推回服务端——保存接口落盘后会同步刷可读归档。
+function _graphLocalMessageCount(state) {
+  if (!state || typeof state !== 'object' || !Array.isArray(state.customNodes)) return 0;
+  if (typeof window !== 'undefined' && typeof window.projectGraphStateToMessages === 'function') {
+    try {
+      const projected = window.projectGraphStateToMessages(state);
+      if (Array.isArray(projected)) return projected.length;
+    } catch (e) { /* 投影失败时回落数 fromMessage 节点 */ }
+  }
+  let count = 0;
+  for (const n of state.customNodes) {
+    if (n && n.fromMessage) count++;
+  }
+  return count;
+}
+
 function _localHistoryEntries() {
-  const out = [];
+  const bySid = {};
   lsKeys().forEach(key => {
-    if (!key.startsWith('phymathia_msgs_')) return;
-    const sid = key.slice('phymathia_msgs_'.length);
-    const msgs = _safeParseJSON(localStorage.getItem(key), []);
-    if (sid && Array.isArray(msgs) && msgs.length) out.push({ sid: sid, count: msgs.length });
+    if (key.startsWith('phymathia_msgs_')) {
+      const sid = key.slice('phymathia_msgs_'.length);
+      const msgs = _safeParseJSON(localStorage.getItem(key), []);
+      if (sid && Array.isArray(msgs) && msgs.length) bySid[sid] = { sid: sid, count: msgs.length };
+      return;
+    }
+    if (!key.startsWith('phymathia_graph_')) return;
+    // 设置键与撤销历史键不是会话画布，别误当纯图会话统计
+    if (key === 'phymathia_graph_text_scale' || key.startsWith('phymathia_graph_history_')) return;
+    const sid = key.slice('phymathia_graph_'.length);
+    if (!sid) return;
+    const state = _safeParseJSON(localStorage.getItem(key), null);
+    const count = _graphLocalMessageCount(state);
+    if (count > 0) {
+      const prev = bySid[sid];
+      bySid[sid] = { sid: sid, count: prev ? Math.max(prev.count, count) : count };
+    }
   });
-  return out.sort(function (a, b) { return b.count - a.count; });
+  return Object.keys(bySid).map(sid => bySid[sid])
+    .sort(function (a, b) { return b.count - a.count; });
+}
+
+// C-1：备份/恢复的图状态 POST 统一走 protocol:2 + 节点级合并，禁止裸整图覆盖服务端。
+function _graphMergePostBody(state, baseNodeSigs) {
+  const source = (state && typeof state === 'object' && !Array.isArray(state)) ? state : {};
+  const base = (baseNodeSigs && typeof baseNodeSigs === 'object' && !Array.isArray(baseNodeSigs))
+    ? baseNodeSigs : {};
+  const mergeFn = typeof _graphSyncMergePayload === 'function'
+    ? _graphSyncMergePayload
+    : (typeof window !== 'undefined' && typeof window._graphSyncMergePayload === 'function'
+      ? window._graphSyncMergePayload : null);
+  let nextSigs = null;
+  if (mergeFn) {
+    try {
+      const probe = { ...source, nodeSigs: base };
+      const merge = mergeFn('', probe);
+      if (merge && merge.next_node_sigs && typeof merge.next_node_sigs === 'object') {
+        nextSigs = merge.next_node_sigs;
+      }
+    } catch (e) { nextSigs = null; }
+  }
+  if (!nextSigs) {
+    nextSigs = {};
+    const sigFn = typeof _graphNodeSig === 'function' ? _graphNodeSig
+      : (typeof window !== 'undefined' && typeof window._graphNodeSig === 'function'
+        ? window._graphNodeSig : null);
+    if (sigFn && Array.isArray(source.customNodes)) {
+      for (const n of source.customNodes) {
+        if (n && n.id != null) nextSigs[String(n.id)] = sigFn(n);
+      }
+    }
+  }
+  return {
+    value: { ...source, nodeSigs: nextSigs },
+    protocol: 2,
+    graph_merge: { base_node_sigs: base, protocol: 2 },
+  };
 }
 
 function updateHistoryBackupStats() {
@@ -290,25 +356,77 @@ async function backupLocalHistories() {
   }
   const btn = document.getElementById('historyBackupBtn');
   if (btn) { btn.disabled = true; btn.textContent = '备份中…'; }
-  let ok = 0, fail = 0;
+  let ok = 0, fail = 0, getFailed = 0;
   for (const item of entries) {
     const msgs = _safeParseJSON(localStorage.getItem('phymathia_msgs_' + item.sid), []);
-    if (!Array.isArray(msgs) || !msgs.length) continue;
+    const localRaw = _safeParseJSON(localStorage.getItem('phymathia_graph_' + item.sid), null);
+    const localGraph = (localRaw && typeof localRaw === 'object' && !Array.isArray(localRaw)) ? localRaw : null;
+    const hasLocalMsgs = Array.isArray(msgs) && msgs.length > 0;
+    const hasLocalGraphMsgs = !!localGraph && _graphLocalMessageCount(localGraph) > 0;
+    if (!hasLocalMsgs && !hasLocalGraphMsgs) continue;
     try {
-      // account_id 由 config.js 的 fetch 包装自动补，此处不必手拼
-      const resp = await fetch('/api/sessions/' + encodeURIComponent(item.sid) + '/messages', {
+      // C-1：停写已废弃的 POST /messages，改为合并进 graph:<sid> 主事实源后写 /api/kv/graph:<sid>。
+      // 先读服务端现值：读取失败绝不拿本机旧图覆盖服务端，记失败并跳过本会话。
+      let serverState = null;
+      try {
+        const gResp = await fetch('/api/kv/' + encodeURIComponent('graph:' + item.sid), {
+          cache: 'no-cache',
+          signal: AbortSignal.timeout(10000)
+        });
+        if (!gResp || !gResp.ok) { getFailed++; fail++; continue; }
+        let gData = null;
+        try { gData = typeof gResp.json === 'function' ? await gResp.json() : null; } catch (e) { gData = null; }
+        if (gData && gData.value && typeof gData.value === 'object' && !Array.isArray(gData.value)) {
+          serverState = gData.value;
+        }
+      } catch (e) { getFailed++; fail++; continue; }
+
+      let mergedState;
+      let baseSigs;
+      if (serverState) {
+        // 以服务端现值为底合并本机图与消息，保留服务端独有节点/布局，再随 protocol:2 提交
+        if (localGraph && typeof _mergeGraphStatesForHydration === 'function') {
+          try {
+            const merged = _mergeGraphStatesForHydration(localGraph, serverState);
+            mergedState = (merged && merged.state) ? merged.state : { ...serverState };
+          } catch (e) { mergedState = { ...serverState }; }
+        } else {
+          mergedState = { ...serverState };
+        }
+        if (hasLocalMsgs && typeof window.mergeMessagesIntoGraphState === 'function') {
+          mergedState = window.mergeMessagesIntoGraphState(mergedState, msgs);
+        }
+        baseSigs = (serverState.nodeSigs && typeof serverState.nodeSigs === 'object' && !Array.isArray(serverState.nodeSigs))
+          ? serverState.nodeSigs : {};
+      } else {
+        mergedState = localGraph ? { ...localGraph } : {};
+        if (hasLocalMsgs && typeof window.mergeMessagesIntoGraphState === 'function') {
+          mergedState = window.mergeMessagesIntoGraphState(mergedState, msgs);
+        } else if (hasLocalMsgs && Array.isArray(msgs) && !Array.isArray(mergedState.customNodes)) {
+          mergedState.customNodes = [];
+        }
+        baseSigs = (mergedState.nodeSigs && typeof mergedState.nodeSigs === 'object' && !Array.isArray(mergedState.nodeSigs))
+          ? mergedState.nodeSigs : {};
+      }
+      const resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + item.sid), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: msgs }),
+        body: JSON.stringify(_graphMergePostBody(mergedState, baseSigs)),
         signal: AbortSignal.timeout(10000)
       });
-      if (resp.ok) ok++; else fail++;
+      if (resp && resp.ok) ok++; else fail++;
     } catch (e) { fail++; }
   }
   if (btn) { btn.disabled = false; btn.textContent = '备份到项目文件夹'; }
   updateHistoryBackupStats();
   if (typeof showToast === 'function') {
-    showToast(fail ? ('已备份 ' + ok + ' 个会话，' + fail + ' 个失败') : ('已备份 ' + ok + ' 个会话到项目文件夹'));
+    if (fail) {
+      let msg = '已备份 ' + ok + ' 个会话，' + fail + ' 个失败';
+      if (getFailed) msg += '（读取服务端失败 ' + getFailed + ' 个已跳过，未覆盖）';
+      showToast(msg);
+    } else {
+      showToast('已备份 ' + ok + ' 个会话到项目文件夹');
+    }
   }
 }
 window.updateHistoryBackupStats = updateHistoryBackupStats;
@@ -1002,7 +1120,8 @@ async function _pushBackupToExistingApis(data) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data.sessions)
     });
-    for (const [sid, msgs] of Object.entries(data.messages || {})) {
+    const backupMsgsMap = data.messages || {};
+    for (const [sid, msgs] of Object.entries(backupMsgsMap)) {
       if (typeof saveSessionMessages === 'function') await saveSessionMessages(sid, msgs);
     }
     if (data.knowledge) await fetch('/api/knowledge', {
@@ -1015,13 +1134,32 @@ async function _pushBackupToExistingApis(data) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items: Object.values(data.formulas) })
     });
-    const graphEntries = Object.entries(data.graphs || {});
-    for (const [sid, state] of graphEntries) {
-      if (sid.startsWith('history_')) continue; // 旧备份混入的历史快照走 graphHistories 通道
+    // C-1：恢复备份时把 data.messages 合并入对应 graph:<sid>（无图会话也建图承接），
+    // 纯图会话（data.graphs / 旧备份 kv:graph:*）同样覆盖；统一 protocol:2+节点合并，不裸覆写。
+    const graphSids = new Set([
+      ...Object.keys(data.graphs || {}).filter(sid => !sid.startsWith('history_')),
+      ...Object.keys(backupMsgsMap),
+    ]);
+    const kvObj = (data.kv && typeof data.kv === 'object' && !Array.isArray(data.kv)) ? data.kv : {};
+    for (const key of Object.keys(kvObj)) {
+      if (key.startsWith('graph:')) {
+        const sid = key.slice('graph:'.length);
+        if (sid && !sid.startsWith('history_')) graphSids.add(sid);
+      }
+    }
+    for (const sid of graphSids) {
+      let state = (data.graphs && data.graphs[sid]) || kvObj['graph:' + sid] || {};
+      if (!state || typeof state !== 'object' || Array.isArray(state)) state = {};
+      const msgs = backupMsgsMap[sid];
+      if (Array.isArray(msgs) && msgs.length && typeof window.mergeMessagesIntoGraphState === 'function') {
+        state = window.mergeMessagesIntoGraphState(state, msgs);
+      }
+      const baseSigs = (state.nodeSigs && typeof state.nodeSigs === 'object' && !Array.isArray(state.nodeSigs))
+        ? state.nodeSigs : {};
       await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: state })
+        body: JSON.stringify(_graphMergePostBody(state, baseSigs))
       });
     }
     for (const [sid, arr] of Object.entries(data.graphHistories || {})) {
