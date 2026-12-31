@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -77,13 +78,19 @@ _HARNESS_SESSION_KEY: contextvars.ContextVar = contextvars.ContextVar(
 
 
 def _harness_session_key(raw: str) -> str:
-    """消毒 Φ 会话分桶键：1~64 位字母/数字/下划线/连字符原值直用，否则
-    （空、超长、含空格或特殊字符）回退进程级 _HARNESS_SESSION_ID——非法值
-    不进网关头与计量记录。"""
+    """消毒 Φ 会话分桶键：1~64 位字母/数字/下划线/连字符原值直用；空/缺失回退
+    进程级 _HARNESS_SESSION_ID。超长或含空格/特殊字符时（L5-33）改用确定性
+    哈希键（仍为网关安全的 [A-Za-z0-9_-]{1,64}），不再回退进程级 PID 桶导致
+    不同长会话挤进同一缓存桶；输出与输入同确定性，网关头与计量 sessionId 同源。"""
     raw = str(raw or "").strip()
-    if raw and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw):
+    if not raw:
+        return _HARNESS_SESSION_ID
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw):
         return raw
-    return _HARNESS_SESSION_ID
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    if re.fullmatch(r"[A-Za-z0-9_-]+", raw):
+        return raw[:39] + "_" + digest
+    return "phi_" + digest
 
 
 @contextmanager
@@ -204,6 +211,8 @@ def _resolve_model(model: Optional[Dict[str, Any]], account: str = "default") ->
         # T97 推理档位随 model dict 透传（_call_model 不新加形参——测试桩是
         # 固定签名）；相位默认在 review_graph 里补，这里只认模型条目自带值。
         "thinking": str(model.get("thinking") or ""),
+        # L5-33：账号随 model dict 透传给 _call_model 记账（_call_model 不加形参）
+        "account": account,
     }
     if model_config_id:
         resolved["model_config_id"] = model_config_id
@@ -351,6 +360,7 @@ async def _call_model(
     # Φ 分桶按会话（2026-10-01）：网关头与计量标签同源——取 api 层置入的按请求
     # Φ 会话 id，非法/缺失回退进程级 id
     session_key = _harness_session_key(_HARNESS_SESSION_KEY.get())
+    account = model.get("account")
     headers = {"Content-Type": "application/json"}
     if model["api_key"] and model["provider"] != "opencode":
         headers["Authorization"] = f"Bearer {model['api_key']}"
@@ -411,12 +421,14 @@ async def _call_model(
         )
     except HarnessError as exc:
         usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                   session_key, str(exc), usage_stats.elapsed_ms(call_t0))
+                                   session_key, str(exc), usage_stats.elapsed_ms(call_t0),
+                                   account_id=account)
         raise
     except Exception as exc:
         h_err = _transport_exc_to_harness_error(exc)
         usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                   session_key, str(h_err), usage_stats.elapsed_ms(call_t0))
+                                   session_key, str(h_err), usage_stats.elapsed_ms(call_t0),
+                                   account_id=account)
         raise h_err from exc
 
     usage = res.get("usage")
@@ -424,7 +436,8 @@ async def _call_model(
     if not message and not res.get("content") and not res.get("tool_calls"):
         err = HarnessError("模型响应缺少有效内容", code="upstream_empty_content", error_kind="parse")
         usage_stats.record_failure(model["provider"], model["model"], "harness",
-                                   session_key, str(err), usage_stats.elapsed_ms(call_t0))
+                                   session_key, str(err), usage_stats.elapsed_ms(call_t0),
+                                   account_id=account)
         raise err
     logger.info(
         "harness model call: %s/%s tools=%s tool_choice=%s json_mode=%s thinking=%s retry=%s degrade=%s",
@@ -433,7 +446,8 @@ async def _call_model(
     )
     if usage:
         usage_stats.record_usage(model["provider"], model["model"], "harness",
-                                 session_key, usage, duration_ms=usage_stats.elapsed_ms(call_t0))
+                                 session_key, usage, duration_ms=usage_stats.elapsed_ms(call_t0),
+                                 account_id=account)
     # 推理模型（deepseek-v4-flash / hy3 等）两种形态都要防：
     # ① 正文带 <think>…</think> 思考块（思考里还可能草拟残缺 JSON 干扰解析）；
     # ② 正文为空、全文落在 reasoning_content。

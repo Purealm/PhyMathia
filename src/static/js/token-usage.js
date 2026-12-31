@@ -18,7 +18,11 @@
 // 查不到「某天到底调了什么」时来这里翻，失败行标红、悬停看原因；②统计范围
 // 自定义天数（服务端本就支持 1-365，下拉补一个数字输入行）；③分线模式下点
 // 圆环图例聚焦对应模型折线（其余淡化，再点取消）。
-// 口径全局共享（backlog T180 拍板）：不按账号分账，所有账号共用。
+// 口径（2026-12-31 步骤 08-B / T180 改拍落地）：物理一本账 <data-dir>/usage/*.jsonl，
+// 每笔带 accountId 标签（历史旧行与漏传为 null）；面板可切「本机总计（usage_scope=all，
+// 默认）／当前账号（usage_scope=current）」。查询筛选参数名只用 usage_scope——
+// account_id 由前端 fetch 包装自动注入作请求身份。「本次会话消耗」按画布对应的
+// phymathia_... 会话键（sessions[currentSessionId].sessionId）查询，切画布面板开着即刷新。
 // 2026-10-13 四轮（用户点名的美化）：圆环从单块 conic-gradient＋radial mask 重构为
 // SVG 逐扇区 path——单块上没有「块」，做不了逐块动画。悬停某扇区＝该块沿自身中角
 // 向外弹出＋回弹缓动＋投影（浮起），其余各块向环心收缩＋降透明（邻块收缩），
@@ -41,6 +45,8 @@ const TOKEN_USAGE_KIND_LABELS = {
   describe: '知识描述',
   docs: '文档解析',
   harness: 'Φ助手',
+  skill_refs: '技能参考挑选',
+  probe: '模型探活',
   unknown: '其他',
 };
 
@@ -61,6 +67,7 @@ const TOKEN_DONUT_POP = 7;   // 悬停扇区沿中角外移量（viewBox 单位�
 const TOKEN_DONUT_TILT = 7;  // 悬停时整环朝该扇区倾起的最大角度（deg）
 
 let _tokenUsageDays = 30;     // 当前统计范围（1-365 任意天数，预设 7/30/90＋自定义）
+let _tokenUsageScope = 'all'; // T180：'all' 本机总计（默认）｜'current' 当前账号
 let _tokenUsageSplit = false; // 折线图是否按模型分线
 let _tokenUsageCache = null;  // 最近一次拉到的 summarize 结果（切分线不重拉）
 let _tokenUsageLive = null;   // 当前画布上的图表状态快照（morph 起点；空态为 null）
@@ -546,12 +553,20 @@ function _tokenUsageWfRunsHtml(data) {
   return '<div class="token-usage-table token-runs-table">' + head + rows + '</div>';
 }
 
-// 当前画布会话 id（内部）：session.js 顶层 let currentSessionId 是 bundle 共享
-// 词法绑定（不是 window 属性），typeof 守卫读——冒烟沙箱/查看器子集没有它时
-// 回空串，拉取就不带 session 参数（后端回 currentSession=null，卡不渲染）。
+// 当前画布聊天会话 id（内部）：账本里的 sessionId 是发给上游的 phymathia_... 键
+// （sessions[currentSessionId].sessionId / SESSION_ID），不是本地画布指针 sess_...。
+// 全部经 typeof 守卫读 bundle 词法绑定，冒烟沙箱没有时回空串。
 function _currentTokenSessionId() {
-  return (typeof currentSessionId !== 'undefined' && currentSessionId)
+  const localId = (typeof currentSessionId !== 'undefined' && currentSessionId)
     ? String(currentSessionId) : '';
+  if (localId && typeof sessions !== 'undefined' && sessions && typeof sessions === 'object'
+      && sessions[localId] && sessions[localId].sessionId) {
+    return String(sessions[localId].sessionId);
+  }
+  if (typeof SESSION_ID !== 'undefined' && typeof SESSION_ID === 'string' && SESSION_ID) {
+    return SESSION_ID;
+  }
+  return localId;
 }
 
 // 会话查询参数纯函数（冒烟测试直接调用）：会话 id 在场拼 &session=…（encodeURIComponent），
@@ -581,6 +596,15 @@ function _tokenUsageSessionHtml(data) {
     + '<div class="token-session-line">' + line + '</div></div>';
 }
 
+// 本机总计下的未标账号历史记录提示（解释「本机总计」与各账号之和的差额）；
+// 独立 note 行不挂 token-chart-card 类，不占图表卡位（无差额不渲染）。
+function _tokenUsageScopeNoteHtml(data) {
+  const scope = data && data.scope;
+  if (!scope || scope.mode !== 'all' || !Number(scope.unscopedRequests)) return '';
+  return '<div class="token-scope-note">含 ' + Number(scope.unscopedRequests)
+    + ' 条早期未标账号记录（仅计入本机总计，切「当前账号」不计入）</div>';
+}
+
 // 面板主体拼装（冒烟测试直接调用）：汇总卡＋六张卡（趋势/圆环/用途/模型明细/
 // 工作流运行/最近调用明细）；零调用走整体空态。圆环图例只在分线模式下可点（联动聚焦）。
 function _tokenUsageDashboardHtml(data, days, split) {
@@ -590,6 +614,7 @@ function _tokenUsageDashboardHtml(data, days, split) {
       + '用量按天记在本机 data/usage/ 下，聊过天、提取过知识这里就会有数。</div>';
   }
   return '<div class="token-summary-row">' + _tokenUsageSummaryHtml(data.total) + '</div>'
+    + _tokenUsageScopeNoteHtml(data)
     + _tokenUsageSessionHtml(data)
     + '<div class="token-chart-card"><div class="token-chart-title">每日 token 趋势'
     + '<span class="token-chart-sub">纵轴 prompt+completion 合计，横轴按自然日补零，悬停数据点可读当日值</span></div>'
@@ -1128,9 +1153,9 @@ async function renderTokenUsage() {
   }
   let data = null;
   try {
-    // T197：当前画布会话 id 在场才拼 &session=…（后端据此聚合 currentSession 桶）
+    // T197：当前画布 phymathia_... 会话键在场才拼 &session=…；T180：usage_scope 筛选归属
     const sessionParam = _tokenUsageSessionParam(_currentTokenSessionId());
-    const resp = await fetch('/api/usage/stats?days=' + _tokenUsageDays + '&records=' + TOKEN_USAGE_RECORDS_LIMIT + sessionParam, {
+    const resp = await fetch('/api/usage/stats?days=' + _tokenUsageDays + '&records=' + TOKEN_USAGE_RECORDS_LIMIT + '&usage_scope=' + _tokenUsageScope + sessionParam, {
       cache: 'no-cache',
       signal: AbortSignal.timeout(10000),
     });
@@ -1241,6 +1266,38 @@ function setTokenUsageDays(value) {
   renderTokenUsage();
 }
 
+// T180：「本机总计 / 当前账号」切换。非法值归 'all'；同值重按不重拉。
+function _syncTokenScopeButtons() {
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  const allBtn = document.getElementById('tokenScopeAllBtn');
+  const curBtn = document.getElementById('tokenScopeCurrentBtn');
+  [[allBtn, 'all'], [curBtn, 'current']].forEach(pair => {
+    const el = pair[0];
+    if (el && el.classList) {
+      const active = _tokenUsageScope === pair[1];
+      el.classList.toggle('active', active);
+      if (el.setAttribute) el.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  });
+}
+
+function setTokenUsageScope(mode) {
+  const next = mode === 'current' ? 'current' : 'all';
+  const changed = next !== _tokenUsageScope;
+  _tokenUsageScope = next;
+  _syncTokenScopeButtons();
+  if (changed) renderTokenUsage();
+}
+
+// 切画布联动：面板开着（#tokenDialog.show）才重拉「本次会话消耗」与当前视图；
+// 关面板时零请求（session.js setCurrentSessionId 调用 window._onTokenUsageCanvasSwitched）。
+function _onTokenUsageCanvasSwitched() {
+  const dlg = (typeof document !== 'undefined' && document.getElementById)
+    ? document.getElementById('tokenDialog') : null;
+  if (!dlg || !dlg.classList || typeof dlg.classList.contains !== 'function') return;
+  if (dlg.classList.contains('show')) renderTokenUsage();
+}
+
 // 「按模型分线」勾选框在 index.html 静态工具栏里（重渲染只换 body，勾选态不丢），
 // 切换只用缓存重画＋morph、不重拉接口；缓存未就绪时兜底走一次完整渲染。
 function toggleTokenUsageSplit() {
@@ -1281,6 +1338,10 @@ if (typeof window !== 'undefined') {
   window._tokenUsageWfRunsHtml = _tokenUsageWfRunsHtml;
   window._tokenUsageSessionHtml = _tokenUsageSessionHtml;
   window._tokenUsageSessionParam = _tokenUsageSessionParam;
+  window._tokenUsageScopeNoteHtml = _tokenUsageScopeNoteHtml;
+  window._currentTokenSessionId = _currentTokenSessionId;
+  window._onTokenUsageCanvasSwitched = _onTokenUsageCanvasSwitched;
+  window.setTokenUsageScope = setTokenUsageScope;
   window._tokenRecordTime = _tokenRecordTime;
   window._tokenUsageDashboardHtml = _tokenUsageDashboardHtml;
   window.renderTokenUsage = renderTokenUsage;

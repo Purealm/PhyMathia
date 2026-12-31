@@ -77,6 +77,8 @@ async def post_chat_completion(
     timeout=httpx.USE_CLIENT_DEFAULT,
     retry_delays=None,
     max_retries: int = 2,
+    account_id=None,
+    semantic_validator=None,
 ) -> dict:
     """聊天补全出网样板（T222 收口三处复制：extract / describe / docs）。
 
@@ -91,7 +93,11 @@ async def post_chat_completion(
     client 的 60s（对话级出网）；文档/图片解析传 120.0（大输入慢，documents
     长期口径）。传 None 会禁用超时，勿用。
 
-    失败先记账（record_failure）再原样 raise，调用方的回退/报错行为不变。"""
+    失败先记账（record_failure）再原样 raise，调用方的回退/报错行为不变。
+    account_id（T180）：末尾可选关键字，透传给 record_usage/record_failure（漏传落 null）。
+    semantic_validator（L5-33 200 语义失败收口）：可选 callable(content: str)->bool。
+    提供时先校验 completion content 非空且过校验器；失败只记一次 failure（不记 success）
+    并原样返回 data，由调用方按既有回退处理，保证同一请求不双记。"""
     url = f"{str(base_url).rstrip('/')}/chat/completions"
     headers = {"Content-Type": "application/json"}
     if provider != "opencode":
@@ -124,15 +130,39 @@ async def post_chat_completion(
                     await asyncio.sleep(delay)
                 continue
             usage_stats.record_failure(provider, model, usage_kind, "",
-                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0))
+                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0),
+                                       account_id=account_id)
             raise
         except ValueError as e:
             usage_stats.record_failure(provider, model, usage_kind, "",
-                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0))
+                                       usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0),
+                                       account_id=account_id)
             raise
-        if data.get("usage"):
+        if semantic_validator is not None:
+            reason = None
+            content = None
+            if isinstance(data, dict):
+                try:
+                    content = data["choices"][0]["message"]["content"]
+                except (KeyError, IndexError, TypeError):
+                    content = None
+            if not isinstance(content, str) or not content.strip():
+                reason = "200 但缺少有效 completion content"
+            else:
+                try:
+                    valid = bool(semantic_validator(content))
+                except Exception:
+                    valid = False
+                if not valid:
+                    reason = "200 但响应内容语义解析失败"
+            if reason is not None:
+                usage_stats.record_failure(provider, model, usage_kind, "",
+                                           reason, usage_stats.elapsed_ms(t0),
+                                           account_id=account_id)
+                return data
+        if isinstance(data, dict) and data.get("usage"):
             usage_stats.record_usage(provider, model, usage_kind, "", data["usage"],
-                                     duration_ms=usage_stats.elapsed_ms(t0))
+                                     duration_ms=usage_stats.elapsed_ms(t0), account_id=account_id)
         return data
     raise RuntimeError("unreachable")
 

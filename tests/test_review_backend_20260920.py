@@ -105,7 +105,7 @@ class ResolveApiKeySsrfTest(RouteTestBase):
         captured = {}
 
         async def fake_extract(messages, provider, api_key, model, base_url, level,
-                               profile_digest="", env_key_used=False):
+                               profile_digest="", env_key_used=False, account=""):
             captured["env_key_used"] = env_key_used
             captured["base_url"] = base_url
             return [], [], []

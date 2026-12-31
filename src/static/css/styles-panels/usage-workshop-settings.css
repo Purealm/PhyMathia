@@ -52,6 +52,35 @@
 
 .token-toolbar label { font-size: var(--fs-xs); color: var(--text-secondary); }
 
+/* T180 本机总计/当前账号分段开关：与自绘下拉同一令牌族，选中态走 accent 淡底 */
+.token-scope-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-container);
+}
+.token-scope-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  padding: 3px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.token-scope-btn.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text-primary);
+}
+.token-scope-note {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  margin: 0 0 8px;
+}
+
 /* 统计范围自绘下拉（2026-10-08 二轮）：原生 <select> 的弹出列表是浏览器原生渲染，
    不吃任何页面 CSS，深色主题里弹一层系统亮色列表非常突兀——触发钮与弹层都自绘，
    配色全走主题变量（--panel-bg/--accent），主题切换/浅深色自动跟随。 */

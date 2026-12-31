@@ -700,8 +700,9 @@ class HarnessSessionBucketTest(unittest.TestCase):
                 "usage": {"prompt_tokens": 10, "completion_tokens": 2},
             })
 
-        def fake_record_usage(provider, model, kind, session_id, usage, duration_ms=None):
+        def fake_record_usage(provider, model, kind, session_id, usage, duration_ms=None, account_id=None, **kw):
             captured["usage_session"] = session_id
+            captured["account_id"] = account_id
             return None
 
         async def run():
@@ -737,26 +738,30 @@ class HarnessSessionBucketTest(unittest.TestCase):
                          llm_runtime_mod._HARNESS_SESSION_ID)
         self.assertEqual(captured["usage_session"], llm_runtime_mod._HARNESS_SESSION_ID)
 
-    def test_invalid_session_falls_back_to_process_id(self):
-        from harness import review as review_mod
-
+    def test_invalid_session_maps_to_deterministic_bucket(self):
+        # L5-33：非法/超长会话键不再回退进程级 PID 桶（防跨会话共享缓存桶），
+        # 改走确定性哈希键且网关头与计量 sessionId 同源
         captured = self._call_model_with_bucket("bad session!")
-        self.assertEqual(captured["headers"].get("x-opencode-session"),
-                         llm_runtime_mod._HARNESS_SESSION_ID)
-        self.assertEqual(captured["usage_session"], llm_runtime_mod._HARNESS_SESSION_ID)
+        key = captured["headers"].get("x-opencode-session")
+        self.assertNotEqual(key, llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertRegex(key, r"^[A-Za-z0-9_-]{1,64}$")
+        self.assertEqual(captured["usage_session"], key)
 
     def test_session_key_sanitizer(self):
-        from harness import review as review_mod
+        import re as _re
 
         self.assertEqual(llm_runtime_mod._harness_session_key("phi_123"), "phi_123")
         self.assertEqual(llm_runtime_mod._harness_session_key("A-b_9"), "A-b_9")
         self.assertEqual(llm_runtime_mod._harness_session_key("x" * 64), "x" * 64)
         self.assertEqual(llm_runtime_mod._harness_session_key(""), llm_runtime_mod._HARNESS_SESSION_ID)
         self.assertEqual(llm_runtime_mod._harness_session_key(None), llm_runtime_mod._HARNESS_SESSION_ID)
-        self.assertEqual(llm_runtime_mod._harness_session_key("bad session!"),
-                         llm_runtime_mod._HARNESS_SESSION_ID)
-        self.assertEqual(llm_runtime_mod._harness_session_key("x" * 65),
-                         llm_runtime_mod._HARNESS_SESSION_ID)
+        for raw in ("bad session!", "x" * 65, "y" * 65):
+            key = llm_runtime_mod._harness_session_key(raw)
+            self.assertTrue(_re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key), key)
+            self.assertEqual(key, llm_runtime_mod._harness_session_key(raw))
+            self.assertNotEqual(key, llm_runtime_mod._HARNESS_SESSION_ID)
+        self.assertNotEqual(llm_runtime_mod._harness_session_key("x" * 65),
+                            llm_runtime_mod._harness_session_key("y" * 65))
 
     def test_api_routes_thread_session_id_into_bucket(self):
         """graph_review / graph_resolve 都把 payload 的 session_id 置入分桶键；

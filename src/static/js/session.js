@@ -10,6 +10,8 @@
       // Φ 会话与画布解耦（2026-09-30）：切画布不再重置 Φ 对话，只轻量刷新 Φ 侧显示
       // （清旧画布预览/差异高亮、刷新绑定信息与菜单）
       if (typeof window.notifyHarnessCanvasChanged === 'function') window.notifyHarnessCanvasChanged();
+      // T180：用量面板开着时切画布同步刷新「本次会话消耗」（关面板不拉接口）
+      if (typeof window._onTokenUsageCanvasSwitched === 'function') window._onTokenUsageCanvasSwitched();
       _saveCurrentSessionToServer(id);
     }
 

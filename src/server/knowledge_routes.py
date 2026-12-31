@@ -964,7 +964,7 @@ async def api_extract_knowledge(request: Request):
         try:
             extracted = await knowledge._ai_extract_knowledge(messages, ext_provider, ext_api_key, ext_model, ext_base_url, level,
                                                     profile_digest=profile_digest,
-                                                    env_key_used=ext_env_used)
+                                                    env_key_used=ext_env_used, account=account)
             if isinstance(extracted, tuple) and len(extracted) == 3:
                 items, profile_facts, profile_ops = extracted
             elif isinstance(extracted, tuple):
@@ -1054,7 +1054,7 @@ async def api_extract_knowledge(request: Request):
     if (all_formulas or has_knowledge_items) and desc_model and (desc_api_key or desc_provider in key_optional_providers):
         descriptions, knowledge_summaries = await knowledge._describe_formulas(
             summary_text, all_formulas, items, desc_provider, desc_api_key, desc_model, desc_base_url, level,
-            env_key_used=desc_env_used)
+            env_key_used=desc_env_used, account=account)
         if descriptions or knowledge_summaries:
             logger.info(f"Generated {len(descriptions)} formula descriptions / {len(knowledge_summaries)} knowledge summaries for session {session_id}")
 

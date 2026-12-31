@@ -840,9 +840,28 @@ def _parse_profile_ops(text: str) -> list:
     return result
 
 
+def _reply_has_json_object(text: str) -> bool:
+    """200 语义校验：回复含可解析的 JSON 对象（空 items 对象合法，纯闲聊/坏 JSON 不合法）。"""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
+    if m:
+        raw = m.group(1)
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return False
+        raw = text[start:end + 1]
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    return isinstance(data, dict)
+
+
 async def _ai_extract_knowledge(messages: list, provider: str, api_key: str, model: str, base_url: str,
                                 level: str = "university", profile_digest: str = "",
-                                env_key_used: bool = False) -> tuple:
+                                env_key_used: bool = False, account: str = "") -> tuple:
     """调用 AI 模型提取知识点（非流式），返回 (items, profile_facts, profile_ops) 三元组。"""
     if not base_url:
         base_url = AI_PROVIDERS.get(provider, {}).get("base_url", "")
@@ -883,7 +902,8 @@ async def _ai_extract_knowledge(messages: list, provider: str, api_key: str, mod
     client = get_http_client()
     data = await post_chat_completion(
         client, provider=provider, model=model, base_url=base_url, api_key=api_key,
-        messages=msgs, temperature=0.3, usage_kind="extract", gateway_bucket="phymathia-extract")
+        messages=msgs, temperature=0.3, usage_kind="extract", gateway_bucket="phymathia-extract",
+        account_id=account or None, semantic_validator=_reply_has_json_object)
     content = data["choices"][0]["message"]["content"]
     items = _parse_extract_json(content)
     profile_facts = _parse_profile_facts(content)
@@ -1069,7 +1089,7 @@ def _extract_summary(messages: list) -> str:
 
 
 
-async def _describe_formulas(summary: str, formulas: list, knowledge_items: list, provider: str, api_key: str, model: str, base_url: str, level: str = "university", env_key_used: bool = False) -> tuple:
+async def _describe_formulas(summary: str, formulas: list, knowledge_items: list, provider: str, api_key: str, model: str, base_url: str, level: str = "university", env_key_used: bool = False, account: str = "") -> tuple:
     """调用描述模型，一次返回公式描述与知识点摘要两块（不增加请求数）。
 
     返回 (descriptions, summaries) 二元组：
@@ -1118,7 +1138,8 @@ async def _describe_formulas(summary: str, formulas: list, knowledge_items: list
         client = get_http_client()
         data = await post_chat_completion(
             client, provider=provider, model=model, base_url=base_url, api_key=api_key,
-            messages=msgs, temperature=0.2, usage_kind="describe", gateway_bucket="phymathia-describe")
+            messages=msgs, temperature=0.2, usage_kind="describe", gateway_bucket="phymathia-describe",
+            account_id=account or None, semantic_validator=_reply_has_json_object)
         content = data["choices"][0]["message"]["content"]
         m = re.search(r"\{[\s\S]*\}", content)
         if not m:

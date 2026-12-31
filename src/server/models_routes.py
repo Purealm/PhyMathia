@@ -185,11 +185,13 @@ def _append_to_last_user(messages: list, extra: str) -> list:
 
 
 async def _pick_skill_refs(skill_id: str, question: str, url: str, headers: dict,
-                           model_name: str, account) -> str:
+                           model_name: str, account, provider: str = "", session_id: str = "") -> str:
     """让模型从该 skill 的参考目录里挑最多两份，读出来拼成 `<skill_refs>` 块。
 
     失败一律返回空串（降级＝退回第 6 版：只有适配层正文）。不注入思考参数——
     `max_tokens=80` 若是被思考占满就永远拿不到答案。
+    计量（L5-33）：本函数直连 client.post，自记一次账（连接/HTTP/结构异常记 failure，
+    正常解析且带 usage 记 usage），account_id 透传归属账号。
     """
     rows = skill_refs.catalog(skill_id, account)
     if not rows:
@@ -205,21 +207,43 @@ async def _pick_skill_refs(skill_id: str, question: str, url: str, headers: dict
         "temperature": 0,
     }
     client = http_client.get_http_client()
+    t0 = time.monotonic()
     try:
         resp = await client.post(url, json=body, headers=headers,
                                  timeout=httpx.Timeout(25.0, connect=10.0))
     except httpx.HTTPError as exc:
+        usage_stats.record_failure(provider, model_name, "skill_refs", session_id or "",
+                                   usage_stats.failure_detail(exc), usage_stats.elapsed_ms(t0),
+                                   account_id=account)
         logger.warning(f"AI proxy (skill refs): 挑选请求失败 err={exc}")
         return ""
     if resp.status_code != 200:
+        try:
+            body_snippet = (resp.text or "")[:200]
+        except Exception:
+            body_snippet = ""
+        usage_stats.record_failure(provider, model_name, "skill_refs", session_id or "",
+                                   f"HTTP {resp.status_code}: {body_snippet}".strip(),
+                                   usage_stats.elapsed_ms(t0), account_id=account)
         logger.warning(f"AI proxy (skill refs): 挑选返回 {resp.status_code}，按不带参考处理")
         return ""
     try:
         data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("skill refs response is not a dict")
         text = data["choices"][0]["message"]["content"]
+        if not isinstance(text, str):
+            raise ValueError("skill refs content is not a string")
     except Exception as exc:
+        usage_stats.record_failure(provider, model_name, "skill_refs", session_id or "",
+                                   f"回包结构异常: {exc}", usage_stats.elapsed_ms(t0),
+                                   account_id=account)
         logger.warning(f"AI proxy (skill refs): 回包结构异常 err={exc}")
         return ""
+    if data.get("usage"):
+        usage_stats.record_usage(provider, model_name, "skill_refs", session_id or "",
+                                 data["usage"], duration_ms=usage_stats.elapsed_ms(t0),
+                                 account_id=account)
     names = skill_refs.parse_picks(text, rows)
     if not names:
         logger.info(f"AI proxy (skill refs): 模型没挑（raw={str(text)[:60]!r}）")
@@ -837,6 +861,8 @@ async def api_models_chat(request: Request):
                 headers=headers,
                 model_name=model_name,
                 account=account,
+                provider=provider,
+                session_id=session_id or "",
             )
         except Exception as exc:  # 任何异常都不阻塞生成：退回只有适配层正文
             logger.warning(f"AI proxy (skill refs): 按需读参考失败，按不带参考处理 err={exc}")
@@ -867,7 +893,9 @@ async def api_models_chat(request: Request):
     client = http_client.get_http_client()
     call_t0 = time.monotonic()
     usage_kind = "chat" if prompt else "legacy"
-    session_bucket_eff = session_id or session_bucket
+    # L5-33：网关分桶键（session_id or session_bucket）只用于 x-opencode-session 头；
+    # 用量 sessionId 只写真实会话 id（缺省空串），不塞 session_bucket 哨兵桶
+    usage_session_id = str(session_id or "")
     upstream_timeout = httpx.Timeout(180.0, connect=15.0)
     used_model_role = _resolve_used_model_role(
         payload, source_module=source_module, branch_type=branch_type, workflow_context=workflow_context)
@@ -928,16 +956,16 @@ async def api_models_chat(request: Request):
                            f"provider={provider} model={model_name}")
         if st["usage"]:
             logger.info(f"AI proxy usage: {st['usage']}")
-            usage_stats.record_usage(provider, model_name, usage_kind, session_bucket_eff, st["usage"],
+            usage_stats.record_usage(provider, model_name, usage_kind, usage_session_id, st["usage"],
                                      duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                     obs=st["obs"].snapshot())
+                                     obs=st["obs"].snapshot(), account_id=account)
             _log_cache_hit_rate(st["usage"])
         _update_socratic_state_from_content("".join(st["content"]), socratic_ref, account)
 
     def _record_stream_failure(st, e: Exception) -> None:
-        usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
+        usage_stats.record_failure(provider, model_name, usage_kind, usage_session_id,
                                    f"流中断: {e}", usage_stats.elapsed_ms(call_t0),
-                                   wf=wf_stats, obs=st["obs"].snapshot())
+                                   wf=wf_stats, obs=st["obs"].snapshot(), account_id=account)
 
     def _stream_error_frame_line(exc: Exception) -> str:
         info = llm_transport.classify_transport_error(exc)
@@ -967,23 +995,24 @@ async def api_models_chat(request: Request):
         except Exception as exc:
             info = llm_transport.classify_transport_error(exc)
             logger.error(f"AI proxy non-stream upstream error: code={info['code']} err={exc} url={url}")
-            usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
+            usage_stats.record_failure(provider, model_name, usage_kind, usage_session_id,
                                        f"{info['code']}: {info.get('detail') or str(exc)[:300]}",
-                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+                                       usage_stats.elapsed_ms(call_t0), wf=wf_stats, account_id=account)
             raise _to_transport_http_error(exc)
         if res.get("non_json") or not isinstance(res.get("data"), dict):
             logger.warning("AI proxy non-stream: upstream 200 with non-JSON body")
-            usage_stats.record_failure(provider, model_name, usage_kind, session_bucket_eff,
-                                       "200 但正文非 JSON", usage_stats.elapsed_ms(call_t0), wf=wf_stats)
+            usage_stats.record_failure(provider, model_name, usage_kind, usage_session_id,
+                                       "200 但正文非 JSON", usage_stats.elapsed_ms(call_t0), wf=wf_stats,
+                                       account_id=account)
             return Response(content=res.get("raw_bytes") or b"", media_type="application/json")
         data = res["data"]
         raw = res.get("raw_bytes") or json.dumps(data, ensure_ascii=False).encode("utf-8")
         # usage 记账必须在 content 提取之前（T149 保护项）
         if data.get("usage"):
             logger.info(f"AI proxy usage: {data['usage']}")
-            usage_stats.record_usage(provider, model_name, usage_kind, session_bucket_eff, data["usage"],
+            usage_stats.record_usage(provider, model_name, usage_kind, usage_session_id, data["usage"],
                                      duration_ms=usage_stats.elapsed_ms(call_t0), wf=wf_stats,
-                                     obs=_nonstream_obs(data))
+                                     obs=_nonstream_obs(data), account_id=account)
             _log_cache_hit_rate(data["usage"])
         try:
             content = data["choices"][0]["message"]["content"]
@@ -1319,25 +1348,45 @@ async def api_models_probe(request: Request):
     body = {"model": model_name, "messages": [{"role": "user", "content": "ping"}], "stream": False}
 
     client = http_client.get_http_client()
+    t0 = time.monotonic()
     try:
         resp = await client.post(url, json=body, headers=headers,
                                  timeout=httpx.Timeout(25.0, connect=8.0))
     except httpx.HTTPError as e:
+        usage_stats.record_failure(provider, model_name, "probe", "",
+                                   usage_stats.failure_detail(e), usage_stats.elapsed_ms(t0),
+                                   account_id=account)
         logger.error(f"models probe connect error: {provider} {model_name} {url}: {type(e).__name__}: {e}")
         return {"ok": False, "detail": f"连接失败: {type(e).__name__}"}
     if resp.status_code != 200:
+        usage_stats.record_failure(provider, model_name, "probe", "",
+                                   f"HTTP {resp.status_code}: {(resp.text or '')[:200]}",
+                                   usage_stats.elapsed_ms(t0), account_id=account)
         return {"ok": False, "detail": llm_common.upstream_error_detail(resp.status_code, resp.text[:200])}
     try:
         data = resp.json()
+        if not isinstance(data, dict):
+            raise ValueError("probe response is not a dict")
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {}
+        if not isinstance(message, dict):
+            raise ValueError("probe message is not a dict")
         content = str(message.get("content") or "")
         reasoning = str(message.get("reasoning_content") or message.get("reasoning") or "")
     except Exception:
+        usage_stats.record_failure(provider, model_name, "probe", "",
+                                   "返回 200 但不是标准补全 JSON", usage_stats.elapsed_ms(t0),
+                                   account_id=account)
         return {"ok": False, "detail": "返回 200 但不是标准补全 JSON"}
     if not content.strip() and not reasoning.strip():
         # T60：200 但内容为空的「假活」——列表在、实际不可用，标注出来别误导
+        usage_stats.record_failure(provider, model_name, "probe", "",
+                                   "返回 200 但内容为空（疑似不可用）", usage_stats.elapsed_ms(t0),
+                                   account_id=account)
         return {"ok": False, "detail": "返回 200 但内容为空（疑似不可用）"}
+    if data.get("usage"):
+        usage_stats.record_usage(provider, model_name, "probe", "", data["usage"],
+                                 duration_ms=usage_stats.elapsed_ms(t0), account_id=account)
     return {"ok": True, "detail": "可用"}
 
 
@@ -1485,40 +1534,50 @@ async def api_fix_formula(request: Request):
     except (httpx.HTTPError, ValueError) as e:
         usage_stats.record_failure(provider, model, "fix_formula", "",
                                    usage_stats.failure_detail(e),
-                                   usage_stats.elapsed_ms(t0))
+                                   usage_stats.elapsed_ms(t0), account_id=account)
         info = llm_transport.classify_transport_error(e)
         raise llm_transport.TransportHTTPError(
             info["httpStatus"] if info["httpStatus"] >= 400 else 502,
             "修复模型调用失败", code=info["code"], retryable=info["retryable"],
             upstream_status=info["upstreamStatus"], retry_after=info["retryAfter"],
         )
+    # L5-33：先校验 200 语义（content 非空），语义失败只记一次 failure，避免记了 success 又 502
+    content = None
+    if isinstance(data, dict):
+        try:
+            content = str(data["choices"][0]["message"]["content"] or "")
+        except (KeyError, IndexError, TypeError):
+            content = None
+    fixed = _strip_fix_formula_reply(content) if content is not None else ""
+    if not fixed:
+        reason = "修复模型返回格式异常" if content is None else "修复模型返回为空"
+        usage_stats.record_failure(provider, model, "fix_formula", "", reason,
+                                   usage_stats.elapsed_ms(t0), account_id=account)
+        raise HTTPException(status_code=502, detail=reason)
     if data.get("usage"):
         usage_stats.record_usage(provider, model, "fix_formula", "", data["usage"],
-                                 duration_ms=usage_stats.elapsed_ms(t0))
-    try:
-        content = str(data["choices"][0]["message"]["content"] or "")
-    except (KeyError, IndexError, TypeError):
-        raise HTTPException(status_code=502, detail="修复模型返回格式异常")
-    fixed = _strip_fix_formula_reply(content)
-    if not fixed:
-        raise HTTPException(status_code=502, detail="修复模型返回为空")
+                                 duration_ms=usage_stats.elapsed_ms(t0), account_id=account)
     return {"latex": fixed}
 
 
 @router.get("/api/usage/stats")
-async def api_usage_stats(days: int = 7, records: int = 0, session: str = ""):
+async def api_usage_stats(request: Request, days: int = 7, records: int = 0, session: str = "", usage_scope: str = "all"):
     """token 用量与缓存命中率汇总（前缀缓存改造的观测口）。
 
     数据来自 data/usage/YYYY-MM-DD.jsonl；hitRate 只在「上游确实回报了
     命中字段」的请求上累计（hitKnownRequests 可分辨供应商是否回报）。
     records>0 时附带返回最近 N 条调用明细（时间倒序，服务端上限 500）。
     session 传会话 id 时附带回读桶 currentSession（T197 本次会话消耗卡）。
+    usage_scope=all|current（默认 all）：current 按请求解析出的当前账号过滤；
+    筛选参数名绝不用 account_id（前端 fetch 包装会自动注入 account_id 作账号身份）。
     """
+    account = _account_id(request)
     # 挪 to_thread（T201/T240 同款口径）：summarize 同步 glob＋逐文件读盘解析，
     # 窗口文件数超过读缓存上限时缓存必然逐出重读，压在事件循环上会把流式
     # 下发、SSE 重放全部一起堵停
     return await asyncio.to_thread(
-        usage_stats.summarize, days=days, records=records, session=session)
+        usage_stats.summarize, days=days, records=records, session=session,
+        account_id=account, usage_scope=usage_scope)
 
 
 
@@ -1589,7 +1648,7 @@ async def _run_rolling_summary(session_id, provider, api_key, model_name, base_u
                 usage_stats.record_failure(provider, model_name, "summary", session_id,
                                            f"HTTP {resp.status_code}: {body_snippet}" if body_snippet
                                            else f"HTTP {resp.status_code}",
-                                           usage_stats.elapsed_ms(summary_t0))
+                                           usage_stats.elapsed_ms(summary_t0), account_id=account)
                 return
             data = resp.json()
         except Exception as e:
@@ -1597,11 +1656,11 @@ async def _run_rolling_summary(session_id, provider, api_key, model_name, base_u
             # 记忆写入段的异常仍归外层 except，不冒充调用失败
             usage_stats.record_failure(provider, model_name, "summary", session_id,
                                        f"请求异常: {usage_stats.failure_detail(e)}",
-                                       usage_stats.elapsed_ms(summary_t0))
+                                       usage_stats.elapsed_ms(summary_t0), account_id=account)
             raise
-        if data.get("usage"):
+        if isinstance(data, dict) and data.get("usage"):
             usage_stats.record_usage(provider, model_name, "summary", session_id, data["usage"],
-                                     duration_ms=usage_stats.elapsed_ms(summary_t0))
+                                     duration_ms=usage_stats.elapsed_ms(summary_t0), account_id=account)
         content = data["choices"][0]["message"]["content"]
         if context._write_rolling_memory(session_id, content, snapshot["messageCount"],
                                          expected_generation=generation, snapshot=snapshot,

@@ -104,6 +104,18 @@ def _norm_duration(duration_ms):
 
 
 _WF_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _normalize_account_id(account_id):
+    """账号标签归一（镜像 accounts.is_valid_account_id，不 import 使用方）：
+    非 str / 空串 / 带空白 / 超长 / `_` 前缀一律 None；绝不回退 "default"。
+    历史旧行与漏传调用点都落 accountId:null，由 unscopedRequests 解释。"""
+    if not isinstance(account_id, str):
+        return None
+    if not _ACCOUNT_ID_RE.match(account_id) or account_id.startswith("_"):
+        return None
+    return account_id
 
 # 按运行聚合返回的轮数上限（T327）：窗口内每轮工作流一条，高频使用能上百轮；
 # 面板只翻近期轮次，取最近 50 轮（与 records 的 500 同思路，防响应膨胀）
@@ -170,13 +182,14 @@ def _normalize_obs(obs):
     return out or None
 
 
-def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=None, obs=None):
+def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=None, obs=None, account_id=None):
     """解析并追加一条成功用量记录；解析不出任何 token 数时静默跳过。
 
     返回写入的条目 dict（测试/调用方可用），未写入返回 None。
     计量是旁路观测：任何落盘失败只记警告，绝不影响主请求。
     wf：工作流运行级标签（normalize_wf 精简化）——前端工作流请求带上来，
     非工作流调用不传；落 entry 的 "wf" 键， summarize records 原样透出。
+    account_id：归属账号标签，写 entry["accountId"]；漏传/非法落 None（不默认 default）。
     """
     parsed = parse_usage(usage)
     if parsed is None or (parsed["prompt_tokens"] is None and parsed["completion_tokens"] is None):
@@ -187,6 +200,7 @@ def record_usage(provider, model, kind, session_id, usage, duration_ms=None, wf=
         "provider": str(provider or ""),
         "model": str(model or ""),
         "sessionId": str(session_id or ""),
+        "accountId": _normalize_account_id(account_id),
         "status": "ok",
         "durationMs": _norm_duration(duration_ms),
         **parsed,
@@ -220,13 +234,14 @@ def failure_detail(exc) -> str:
         return type(exc).__name__
 
 
-def record_failure(provider, model, kind, session_id, error, duration_ms=None, wf=None, obs=None):
+def record_failure(provider, model, kind, session_id, error, duration_ms=None, wf=None, obs=None, account_id=None):
     """失败调用也进账：HTTP 非 200/连接异常/正文不可用等落一条 status=error
     记录（token 数为 null，error 存截断到 200 字符的原因）。
 
     在调用方 except 链里被调用，自身绝不抛（写失败只警告），否则会顶掉原异常。
     wf：同 record_usage 的工作流运行级标签——失败的节点也归得到它那一轮，
     面板「波」列才连失败行也看得见是谁出的事。
+    account_id：归属账号标签，写 entry["accountId"]；漏传/非法落 None（不默认 default）。
     """
     try:
         message = str(error).strip() if error is not None else ""
@@ -238,6 +253,7 @@ def record_failure(provider, model, kind, session_id, error, duration_ms=None, w
         "provider": str(provider or ""),
         "model": str(model or ""),
         "sessionId": str(session_id or ""),
+        "accountId": _normalize_account_id(account_id),
         "status": "error",
         "durationMs": _norm_duration(duration_ms),
         "error": message[:200] or "unknown",
@@ -346,7 +362,7 @@ def _load_day_entries(path: Path) -> list:
     return entries
 
 
-def summarize(days=30, records=0, session=None):
+def summarize(days=30, records=0, session=None, account_id=None, usage_scope="all"):
     """读最近 N 天的 JSONL，返回按天/按模型/按用途/总体的汇总。
 
     返回键：
@@ -359,18 +375,23 @@ def summarize(days=30, records=0, session=None):
     - kinds：按用途（chat/extract/describe/docs/summary/harness…）聚合
       {用途: 聚合桶}——前端「用途分布」条形图的数据源
     - records：records>0 时附带范围内最近 N 条调用明细（时间倒序，上限
-      500）——前端「最近调用」明细卡的数据源；旧记录无 status 按「成功」、
-      无 durationMs 为 null（与聚合同一套兼容口径）
+      500，每条带 accountId）——前端「最近调用」明细卡的数据源；旧记录无
+      status 按「成功」、无 durationMs 为 null（与聚合同一套兼容口径）
     - wfRuns（T327）：按 wf.run 把工作流调用聚成一轮一行，{run: 聚合桶+run/
       nodes/waves/firstTs/lastTs}，按最近活跃时间倒序、封顶 50 轮——前端
       「工作流运行（按轮）」卡的数据源。聚合桶与既有桶同构（requests 含失败，
       cachedTokens≈预计省下的 prompt），nodes/waves 为去重计数；非工作流
       调用与缺 run 形状不进这里
     - currentSession（T197）：session 传会话 id 时附带回读桶——范围内 sessionId
-      精确匹配该 id 的聚合（与各桶同构，失败/耗时口径同 total）。聊天/工作流/
-      滚动摘要落盘时都带画布会话 id；知识提取等无会话上下文的内部调用落空串，
-      天然不入会话账。session 未传/空串为 None（旧调用方零影响）；传了但范围内
-      无匹配是 requests=0 的桶（前端据此区分「没问」与「还没花」）
+      精确匹配该 id（且通过 usage_scope 账号筛选）的聚合（与各桶同构，失败/
+      耗时口径同 total）。聊天/工作流/滚动摘要落盘时都带会话 id；知识提取等
+      无会话上下文的内部调用落空串，天然不入会话账。session 未传/空串为 None
+      （旧调用方零影响）；传了但范围内无匹配是 requests=0 的桶
+    - scope（T180）：{mode: "all"|"current", accountId: 归一后的 account_id 或 null,
+      unscopedRequests: 窗口内（跳过 primary 脏记录、session 过滤前）accountId
+      缺失/为空的记录数}。usage_scope 仅 "current"（strip/lower 后）按当前账号筛选
+      （排除历史 accountId:null 旧记录），其余一律按 "all" 全量纳入；days/models/
+      kinds/series/total/wfRuns/records/currentSession 全部随同一筛选口径。
     """
     try:
         day_limit = max(1, min(365, int(days)))
@@ -386,6 +407,9 @@ def summarize(days=30, records=0, session=None):
     # 匹配键。消毒同 wf 键思路：截 128 字符防病态查询，strip 后空串视为未传。
     session_key = str(session or "").strip()[:128] or None
     session_bucket = _agg_bucket() if session_key else None
+    mode = "current" if str(usage_scope or "").strip().lower() == "current" else "all"
+    norm_account = _normalize_account_id(account_id)
+    unscoped_requests = 0
     by_day = {}
     by_model = {}
     by_kind = {}
@@ -409,7 +433,12 @@ def summarize(days=30, records=0, session=None):
             # 聚合与明细一并跳过，不再污染模型分布/趋势线；原始 JSONL 保持不动。
             if str(entry.get("model") or "") == "primary":
                 continue
-            # T197：会话回读桶与主聚合同一遍循环、同一 primary 跳过口径
+            entry_account = _normalize_account_id(entry.get("accountId"))
+            if entry_account is None:
+                unscoped_requests += 1
+            if mode == "current" and (norm_account is None or entry_account != norm_account):
+                continue
+            # T197：会话回读桶与主聚合同一遍循环、同一 primary 跳过与账号筛选口径
             if session_bucket is not None and str(entry.get("sessionId") or "") == session_key:
                 _agg_add(session_bucket, entry)
             day_bucket = by_day.setdefault(day, _agg_bucket())
@@ -475,6 +504,7 @@ def summarize(days=30, records=0, session=None):
                 # 回答「这轮工作流哪个节点、第几波、什么输入」；非工作流调用为 null
                 "wf": entry.get("wf"),
                 "error": entry.get("error"),
+                "accountId": _normalize_account_id(entry.get("accountId")),
             })
     # T327：wfRuns 按最近活跃时间倒序（新→旧），同刻按 run 字典序决胜；
     # 封顶 _WF_RUN_LIMIT 轮。聚合桶与既有桶同构（_agg_finalize），另带
@@ -502,4 +532,5 @@ def summarize(days=30, records=0, session=None):
         "currentSession": _agg_finalize(session_bucket) if session_bucket is not None else None,
         "records": record_items,
         "total": _agg_finalize(total),
+        "scope": {"mode": mode, "accountId": norm_account, "unscopedRequests": unscoped_requests},
     }

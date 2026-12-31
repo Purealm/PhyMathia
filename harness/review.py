@@ -568,9 +568,11 @@ def _resolve_summary_model(
             fallback_reason = "descriptor_resolve_failed_fallback_agent_low"
         sm = dict(model) if isinstance(model, dict) else {}
         sm["thinking"] = "low"
+        sm.setdefault("account", account)
         return sm, str(sm.get("model") or ""), fallback_reason
     sm = dict(model) if isinstance(model, dict) else {}
     sm["thinking"] = "low"
+    sm.setdefault("account", account)
     return sm, str(sm.get("model") or ""), "descriptor_empty_fallback_agent_low"
 
 

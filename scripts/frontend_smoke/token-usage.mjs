@@ -476,7 +476,12 @@ export async function run() {
       const bodyCalls = { add: [], remove: [] };
       const btnCalls = { add: [], remove: [] };
       const wrapCalls = { add: [], remove: [] };
-      const dlg = { classList: { add: (c) => dlgCalls.add.push(c), remove: (c) => dlgCalls.remove.push(c) } };
+      const dlgClasses = new Set();
+      const dlg = { classList: {
+        add: (c) => { dlgClasses.add(c); dlgCalls.add.push(c); },
+        remove: (c) => { dlgClasses.delete(c); dlgCalls.remove.push(c); },
+        contains: (c) => dlgClasses.has(c),
+      } };
       const body = { innerHTML: '', classList: { add: (c) => bodyCalls.add.push(c), remove: (c) => bodyCalls.remove.push(c) } };
       const refreshBtn = { classList: { add: (c) => btnCalls.add.push(c), remove: (c) => btnCalls.remove.push(c) } };
       const chk = { checked: true };
@@ -491,13 +496,23 @@ export async function run() {
       const rangeItems = [mkItem('7'), mkItem('30'), mkItem('90')];
       const rangeMenu = { hidden: true, querySelectorAll: (sel) => (sel === '.token-range-item' ? rangeItems : []) };
       const rangeWrap = { classList: { add: (c) => wrapCalls.add.push(c), remove: (c) => wrapCalls.remove.push(c) } };
+      const mkScopeBtn = (active) => {
+        const cls = new Set(active ? ['active'] : []);
+        return { attrs: {}, classList: {
+          toggle: (n, f) => { if (f) cls.add(n); else cls.delete(n); },
+          contains: (n) => cls.has(n),
+        }, setAttribute(k, v) { this.attrs[k] = v; } };
+      };
+      const scopeAllBtn = mkScopeBtn(true);
+      const scopeCurBtn = mkScopeBtn(false);
       const prevDoc = sandbox.document;
       sandbox.document = {
         getElementById: (id) => (id === 'tokenDialog' ? dlg : id === 'tokenUsageBody' ? body
           : id === 'tokenUsageSplitChk' ? chk : id === 'tokenRefreshBtn' ? refreshBtn
           : id === 'tokenUsageRange' ? rangeWrap : id === 'tokenRangeMenu' ? rangeMenu
           : id === 'tokenRangeBtn' ? rangeBtn : id === 'tokenRangeLabel' ? rangeLabel
-          : id === 'tokenRangeInput' ? rangeInput : null),
+          : id === 'tokenRangeInput' ? rangeInput
+          : id === 'tokenScopeAllBtn' ? scopeAllBtn : id === 'tokenScopeCurrentBtn' ? scopeCurBtn : null),
       };
       const dates = sandbox._tokenUsageDateList(30);
       const fixture = {
@@ -527,7 +542,7 @@ export async function run() {
         sandbox.fetch = okFetch;
         await sandbox.renderTokenUsage();
         if (fetchCalls.length !== 1) throw new Error('应恰好拉取一次：' + fetchCalls.length);
-        if (fetchCalls[0].url !== '/api/usage/stats?days=30&records=100') {
+        if (fetchCalls[0].url !== '/api/usage/stats?days=30&records=100&usage_scope=all') {
           throw new Error('默认范围应为 30 天＋明细 100 条：' + fetchCalls[0].url);
         }
         if (!fetchCalls[0].opts || fetchCalls[0].opts.cache !== 'no-cache' || !fetchCalls[0].opts.signal) {
@@ -552,7 +567,7 @@ export async function run() {
         sandbox.setTokenUsageDays('90');
         await sandbox.renderTokenUsage();
         const last = fetchCalls[fetchCalls.length - 1];
-        if (last.url !== '/api/usage/stats?days=90&records=100') throw new Error('切范围后应按 90 天拉取：' + last.url);
+        if (last.url !== '/api/usage/stats?days=90&records=100&usage_scope=all') throw new Error('切范围后应按 90 天拉取：' + last.url);
         const countAfterRange = fetchCalls.length;
         sandbox.toggleTokenUsageSplit();
         if (fetchCalls.length !== countAfterRange) throw new Error('切分线只应用缓存重画，不应重拉');
@@ -598,9 +613,46 @@ export async function run() {
         if (rangeLabel.textContent !== '近 45 天') throw new Error('标签应同步自定义天数：' + rangeLabel.textContent);
         if (rangeItems.some(it => it.active)) throw new Error('自定义天数下预设项应全不选中');
         const customCalls = fetchCalls.slice(beforeCustom);
-        if (customCalls.length !== 1 || customCalls[0].url !== '/api/usage/stats?days=45&records=100') {
+        if (customCalls.length !== 1 || customCalls[0].url !== '/api/usage/stats?days=45&records=100&usage_scope=all') {
           throw new Error('45 天应恰好拉一次：' + customCalls.map(c => c.url).join(','));
         }
+        // T180：usage_scope 切换闭环——默认 all，切 current 恰好拉一次带 usage_scope=current，
+        // 同值再按不重拉、非法值归 all，按钮 active/aria-pressed 同步
+        const scopeBaseCalls = fetchCalls.length;
+        sandbox.setTokenUsageScope('current');
+        if (fetchCalls.length !== scopeBaseCalls + 1) throw new Error('切当前账号应恰好拉一次');
+        if (fetchCalls[fetchCalls.length - 1].url !== '/api/usage/stats?days=45&records=100&usage_scope=current') {
+          throw new Error('当前账号 URL 应带 usage_scope=current：' + fetchCalls[fetchCalls.length - 1].url);
+        }
+        if (scopeAllBtn.classList.contains('active') || !scopeCurBtn.classList.contains('active')
+            || scopeCurBtn.attrs['aria-pressed'] !== 'true') {
+          throw new Error('切当前账号后按钮选中态未同步');
+        }
+        sandbox.setTokenUsageScope('current');
+        if (fetchCalls.length !== scopeBaseCalls + 1) throw new Error('同值重按 scope 不应重拉');
+        sandbox.setTokenUsageScope('all');
+        if (fetchCalls[fetchCalls.length - 1].url !== '/api/usage/stats?days=45&records=100&usage_scope=all') {
+          throw new Error('切回本机总计应带 usage_scope=all');
+        }
+        // T180：未标账号提示只在本机总计且 unscopedRequests>0 时渲染，不挂卡片类
+        const noteHtml = sandbox._tokenUsageScopeNoteHtml({ scope: { mode: 'all', unscopedRequests: 7 } });
+        if (!noteHtml.includes('7') || !noteHtml.includes('token-scope-note') || noteHtml.includes('token-chart-card')) {
+          throw new Error('本机总计未标账号提示渲染异常：' + noteHtml);
+        }
+        if (sandbox._tokenUsageScopeNoteHtml({ scope: { mode: 'current', unscopedRequests: 7 } }) !== ''
+            || sandbox._tokenUsageScopeNoteHtml({ scope: { mode: 'all', unscopedRequests: 0 } }) !== '') {
+          throw new Error('当前账号或无差额时不应渲染未标账号提示');
+        }
+        // T180：切画布联动——面板开着重拉，关面板不拉
+        sandbox.openTokenUsagePanel();
+        await sandbox.renderTokenUsage();
+        const openBefore = fetchCalls.length;
+        sandbox._onTokenUsageCanvasSwitched();
+        if (fetchCalls.length !== openBefore + 1) throw new Error('面板打开时切画布应刷新用量');
+        sandbox.closeTokenUsagePanel();
+        const closedBefore = fetchCalls.length;
+        sandbox._onTokenUsageCanvasSwitched();
+        if (fetchCalls.length !== closedBefore) throw new Error('面板关闭时切画布不应拉接口');
         // T197：会话参数接线——沙箱里 bundle 词法绑定 currentSessionId 桩不到
         // （上面全部 URL 断言已隐式验证「无会话 id 不带参数」）；把 helper 换成
         // 真函数桩后 URL 应增参，finally 原函数复原（桩位铁则：桩必须持真函数）
@@ -609,7 +661,7 @@ export async function run() {
         try {
           await sandbox.renderTokenUsage();
           const sessCall = fetchCalls[fetchCalls.length - 1];
-          if (sessCall.url !== '/api/usage/stats?days=45&records=100&session=sess_smoke') {
+          if (sessCall.url !== '/api/usage/stats?days=45&records=100&usage_scope=all&session=sess_smoke') {
             throw new Error('会话 id 在场应带 session 参数：' + sessCall.url);
           }
         } finally {
@@ -704,11 +756,24 @@ export async function run() {
       if (fs.readFileSync('src/server/input_routes.py', 'utf8').includes('post_chat_completion')) {
         throw new Error('input_routes.py 必须保持机械转写（不得接 post_chat_completion）');
       }
+      // T180：_currentTokenSessionId 行为级校验（phymathia_... 键优先于 sess_... 本地指针）
+      const sessFnMatch = src.match(/function _currentTokenSessionId\(\) \{[\s\S]*?\n\}/);
+      if (!sessFnMatch) throw new Error('_currentTokenSessionId 函数未找到');
+      const mkSessFn = new Function('sessions', 'currentSessionId', 'SESSION_ID',
+        sessFnMatch[0] + '; return _currentTokenSessionId();');
+      if (mkSessFn({ sess_local: { sessionId: 'phymathia_chat1' } }, 'sess_local', 'phymathia_chat1') !== 'phymathia_chat1') {
+        throw new Error('会话查询键应取 sessions[localId].sessionId 的 phymathia_... 键');
+      }
+      if (mkSessFn({}, 'sess_local', '') !== 'sess_local') throw new Error('无映射时回退 localId 兼容');
+      const panelsCss = readCss('src/static/css/styles-panels.css');
+      if (!panelsCss.includes('.token-scope-switch')) throw new Error('缺用量账号切换样式 .token-scope-switch');
       const html = fs.readFileSync('src/static/index.html', 'utf8');
       for (const needle of ['id="tokenDialog"', 'id="tokenUsageBody"', 'id="tokenUsageRange"', 'id="tokenRangeMenu"',
         'id="tokenRangeBtn"', 'id="tokenRefreshBtn"', 'data-days="7"', 'data-days="30"', 'data-days="90"',
         'pickTokenRangeDays(7)', 'toggleTokenRangeMenu()', 'toggleTokenUsageSplit()', 'aria-label="刷新"',
-        'id="tokenRangeInput"', 'applyTokenRangeCustom()', 'min="1" max="365"']) {
+        'id="tokenRangeInput"', 'applyTokenRangeCustom()', 'min="1" max="365"',
+        'id="tokenUsageScope"', 'id="tokenScopeAllBtn"', 'id="tokenScopeCurrentBtn"',
+        "setTokenUsageScope('all')", "setTokenUsageScope('current')"]) {
         if (!html.includes(needle)) throw new Error('index.html 缺 ' + needle);
       }
       if (/<select[^>]*id="tokenUsage/.test(html)) throw new Error('统计范围不应退回原生 select');
