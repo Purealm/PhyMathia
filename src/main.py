@@ -281,6 +281,14 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(profile.migrate_legacy_profiles)
     except Exception as _pm_e:
         logger.warning(f'startup profile account migration skipped: {_pm_e}')
+    # 步骤 09（D5-7 甲）：旧全局 Φ 反馈文件一次性归户到 data/users/<account>/（幂等）
+    try:
+        from server import feedback_migration as _feedback_migration
+        _fb_stats = await asyncio.to_thread(_feedback_migration.migrate_legacy_feedback)
+        if _fb_stats.get("migrated") or _fb_stats.get("legacy"):
+            logger.info(f"startup legacy feedback migration: {_fb_stats}")
+    except Exception as _fb_e:
+        logger.warning(f'startup legacy feedback migration skipped: {_fb_e}')
     _migrate_kv_split_all_accounts()
     try:
         swept = await asyncio.to_thread(_sweep_stale_busy_all_accounts)

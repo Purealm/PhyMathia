@@ -39,12 +39,8 @@ def set_data_dir(path: Optional[Path]) -> None:
 def _resolve_data_dir() -> Path:
     if _DEFAULT_DATA_DIR is not None:
         return _DEFAULT_DATA_DIR
-    try:
-        from server import config as server_config  # noqa: PLC0415
-        if getattr(server_config, "DATA_DIR", None):
-            return Path(server_config.DATA_DIR)
-    except Exception:
-        pass
+    # 默认 data 根按仓库布局派生（harness/ 的同级 data/）；测试用 set_data_dir 覆盖。
+    # 步骤 09：不再 import server.config——Q4 白名单过渡项随 Φ 反馈归户一并摘除
     return Path(__file__).resolve().parent.parent / "data"
 
 

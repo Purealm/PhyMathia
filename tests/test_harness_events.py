@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 
 from harness import api as api_mod
 from harness import events as events_mod
+from harness import feedback_store as feedback_store_mod
 from harness import review as review_mod
 from harness import llm_runtime as llm_runtime_mod
 from harness.api import router
@@ -350,6 +351,16 @@ def test_undo_report_logs_event_with_undone_from_seq(client, events_dir):
 # ---- 8. feedback：json 双字段 + 会话事件；非法 phi_session_id 降级 ----
 
 
+def _fb_dir(data_dir: Path) -> Path:
+    """步骤 09 / D5-7 甲：Φ 反馈按账号落 data/users/<account>/harness_feedback.json。"""
+    return data_dir / "users" / "default"
+
+
+def _fb_path(data_dir: Path) -> Path:
+    return _fb_dir(data_dir) / "harness_feedback.json"
+
+
+
 def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, monkeypatch):
     import server.config as server_config
 
@@ -368,8 +379,9 @@ def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, mo
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "ok"
 
-    items = json.loads((data_dir / "harness_feedback.json").read_text(encoding="utf-8"))
+    items = json.loads(_fb_path(data_dir).read_text(encoding="utf-8"))
     assert len(items) == 1
+    assert items[0]["account_id"] == "default"
     assert items[0]["event_id"] == "evt_review_x"
     assert items[0]["phi_session_id"] == "phi_feedback_1"
     # T109：模型名（dict 形状取 model 键）/设备号落条目；操作明细截前 20 条
@@ -394,7 +406,7 @@ def test_feedback_writes_json_and_session_event(client, events_dir, tmp_path, mo
         "phi_session_id": "../evil", "model": "bare-model",
     })
     assert response2.status_code == 200
-    items2 = json.loads((data_dir / "harness_feedback.json").read_text(encoding="utf-8"))
+    items2 = json.loads(_fb_path(data_dir).read_text(encoding="utf-8"))
     assert len(items2) == 2
     assert items2[1]["phi_session_id"] == "../evil"
     assert items2[1]["model"] == "bare-model"
@@ -410,7 +422,7 @@ def test_feedback_overflow_archives_instead_of_discarding(client, events_dir, tm
 
     data_dir = tmp_path / "data"
     monkeypatch.setattr(server_config, "DATA_DIR", data_dir)
-    monkeypatch.setattr(api_mod, "_FEEDBACK_MAX", 2)
+    monkeypatch.setattr(feedback_store_mod, "FEEDBACK_MAX", 2)
 
     response = None
     for i in range(3):
@@ -421,9 +433,9 @@ def test_feedback_overflow_archives_instead_of_discarding(client, events_dir, tm
     body = response.json()
     assert body["count"] == 2 and body["archived"] == 1
 
-    items = json.loads((data_dir / "harness_feedback.json").read_text(encoding="utf-8"))
+    items = json.loads(_fb_path(data_dir).read_text(encoding="utf-8"))
     assert [it["note"] for it in items] == ["第1条", "第2条"]
-    archive_path = data_dir / "harness_feedback.archive.jsonl"
+    archive_path = _fb_dir(data_dir) / "harness_feedback.archive.jsonl"
     lines = archive_path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["note"] == "第0条"
@@ -433,8 +445,9 @@ def test_feedback_overflow_archives_instead_of_discarding(client, events_dir, tm
 
 
 def _write_bad_feedback(data_dir, raw: bytes):
-    data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "harness_feedback.json").write_bytes(raw)
+    fb_dir = _fb_dir(data_dir)
+    fb_dir.mkdir(parents=True, exist_ok=True)
+    (fb_dir / "harness_feedback.json").write_bytes(raw)
 
 
 def test_feedback_corrupt_file_bom_rescues_history(client, tmp_path, monkeypatch, caplog):
@@ -451,7 +464,7 @@ def test_feedback_corrupt_file_bom_rescues_history(client, tmp_path, monkeypatch
     ]
     _write_bad_feedback(data_dir, b"\xef\xbb\xbf" + json.dumps(history, ensure_ascii=False).encode("utf-8"))
 
-    with caplog.at_level(logging.WARNING, logger="harness.api"):
+    with caplog.at_level(logging.WARNING, logger="harness.feedback_store"):
         response = client.post("/api/harness/graph/feedback", json={
             "kind": "bad", "note": "新反馈", "phi_session_id": "../evil",
         })
@@ -460,15 +473,15 @@ def test_feedback_corrupt_file_bom_rescues_history(client, tmp_path, monkeypatch
     assert response.json() == {"status": "ok", "count": 1, "archived": 3}
 
     # 主文件只剩新条目，重写干净（不再带 BOM）
-    items = json.loads((data_dir / "harness_feedback.json").read_text(encoding="utf-8"))
+    items = json.loads(_fb_path(data_dir).read_text(encoding="utf-8"))
     assert [it["note"] for it in items] == ["新反馈"]
 
     # 救回的 3 条按行进归档，格式不变（每行一条 JSON）
-    lines = (data_dir / "harness_feedback.archive.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = (_fb_dir(data_dir) / "harness_feedback.archive.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(line)["note"] for line in lines] == ["历史甲", "历史乙", "历史丙"]
 
     # 坏文件原文改名备份，字节完全一致（一字未改）
-    backups = list(data_dir.glob("harness_feedback.corrupt-*.json"))
+    backups = list(_fb_dir(data_dir).glob("harness_feedback.corrupt-*.json"))
     assert len(backups) == 1
     assert backups[0].read_bytes() == b"\xef\xbb\xbf" + json.dumps(history, ensure_ascii=False).encode("utf-8")
 
@@ -486,7 +499,7 @@ def test_feedback_corrupt_file_truncated_archives_raw(client, tmp_path, monkeypa
     raw = '[{"note": "半截历史甲"}, {"note": "半截历史乙"'
     _write_bad_feedback(data_dir, raw.encode("utf-8"))
 
-    with caplog.at_level(logging.WARNING, logger="harness.api"):
+    with caplog.at_level(logging.WARNING, logger="harness.feedback_store"):
         response = client.post("/api/harness/graph/feedback", json={"kind": "bad", "note": "新反馈"})
 
     assert response.status_code == 200
@@ -494,13 +507,13 @@ def test_feedback_corrupt_file_truncated_archives_raw(client, tmp_path, monkeypa
     assert body["status"] == "ok" and body["count"] == 1 and body["archived"] == 1
 
     # 归档仍是一行一条 JSON；原文被完整保留在 raw 字段里
-    lines = (data_dir / "harness_feedback.archive.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = (_fb_dir(data_dir) / "harness_feedback.archive.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     record = json.loads(lines[0])
     assert record["_corrupt"] is True
     assert record["raw"] == raw
 
-    assert len(list(data_dir.glob("harness_feedback.corrupt-*.json"))) == 1
+    assert len(list(_fb_dir(data_dir).glob("harness_feedback.corrupt-*.json"))) == 1
     assert any("反馈文件读/解码失败" in rec.message for rec in caplog.records)
 
 
@@ -513,24 +526,24 @@ def test_feedback_write_is_atomic(client, tmp_path, monkeypatch):
     data_dir.mkdir(parents=True, exist_ok=True)
 
     replaced = []
-    real_replace = api_mod.os.replace
+    real_replace = feedback_store_mod.os.replace
 
     def _spy_replace(src, dst):
         replaced.append((Path(src), Path(dst)))
         return real_replace(src, dst)
 
-    monkeypatch.setattr(api_mod.os, "replace", _spy_replace)
+    monkeypatch.setattr(feedback_store_mod.os, "replace", _spy_replace)
     response = client.post("/api/harness/graph/feedback", json={"kind": "good", "note": "原子落盘"})
     assert response.status_code == 200
-    assert len(json.loads((data_dir / "harness_feedback.json").read_text(encoding="utf-8"))) == 1
+    assert len(json.loads(_fb_path(data_dir).read_text(encoding="utf-8"))) == 1
 
     # 主文件确由同名目录下的临时文件经 os.replace 原子就位，且 tmp 不残留
     assert len(replaced) == 1
     src, dst = replaced[0]
-    assert dst == data_dir / "harness_feedback.json"
-    assert src.parent == data_dir and src.name.startswith(".harness_feedback.json.") and src.name.endswith(".tmp")
+    assert dst == _fb_path(data_dir)
+    assert src.parent == _fb_dir(data_dir) and src.name.startswith(".harness_feedback.json.") and src.name.endswith(".tmp")
     assert not src.exists()
-    assert list(data_dir.glob(".*.tmp")) == []
+    assert list(_fb_dir(data_dir).glob(".*.tmp")) == []
 
 
 # ---- 8c. SSE 进度队列有界（T108）：进度风暴不堆积，result 永不丢 ----

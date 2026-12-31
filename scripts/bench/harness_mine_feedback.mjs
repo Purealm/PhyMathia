@@ -1,20 +1,39 @@
 #!/usr/bin/env node
-// Harness 数据挖掘：把用户差评（data/harness_feedback.json）与真实用量日志
+// Harness 数据挖掘：把用户差评（按账号分存的 Φ 反馈：data/users/<account>/harness_feedback.json
+// ＋迁移遗留只读 data/migration_legacy/harness_feedback.legacy.json）与真实用量日志
 // （logs/harness_usage.jsonl）变成可复核的坏例清单——数据闭环的「读」端。
-// 跑法：node scripts/bench/harness_mine_feedback.mjs [feedbackPath] [usagePath] [outJson]
-// 输出：控制台人读报告；传 outJson 时另存结构化结果（供补 battery 场景参考）。
+// 跑法：node scripts/bench/harness_mine_feedback.mjs [--account <id>] [--real]
+//         [feedbackPath] [usagePath] [outJson]
+// 步骤 09（D5-7 甲）：反馈已按账号分存——默认遍历各账号目录＋legacy 归档；
+// --account <id>（或 --account=<id>）只挖指定账号；显式 feedbackPath 仍可直指单文件。
+// 修复：旧版只把 --account 当未知参数吞掉且只读单一全局文件。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(path.dirname(path.dirname(fileURLToPath(import.meta.url))));
-const ARGS = process.argv.slice(2).filter(arg => !String(arg).startsWith('--'));
-const FEEDBACK = ARGS[0] || path.join(ROOT, 'data/harness_feedback.json');
-const USAGE = ARGS[1] || path.join(ROOT, 'logs/harness_usage.jsonl');
-const OUT = ARGS[2] || '';
+const RAW_ARGS = process.argv.slice(2);
+const POSITIONAL = [];
+let ACCOUNT_FILTER = '';
+for (let i = 0; i < RAW_ARGS.length; i++) {
+  const arg = String(RAW_ARGS[i]);
+  if (arg === '--account') {
+    ACCOUNT_FILTER = String(RAW_ARGS[++i] || '').trim();
+    continue;
+  }
+  if (arg.startsWith('--account=')) {
+    ACCOUNT_FILTER = arg.slice('--account='.length).trim();
+    continue;
+  }
+  if (arg === '--real' || arg.startsWith('--')) continue;
+  POSITIONAL.push(arg);
+}
+const FEEDBACK = POSITIONAL[0] || '';
+const USAGE = POSITIONAL[1] || path.join(ROOT, 'logs/harness_usage.jsonl');
+const OUT = POSITIONAL[2] || '';
 // 步骤 5：与计划 §1.3 同口径——只看真实改图请求（review + 改图相位 + 非 mock/test + 有 session_id）。
 // 不加 --real 时保持旧行为（全量 review，含测试流量），避免改变既有报告口径。
-const ONLY_REAL = process.argv.includes('--real');
+const ONLY_REAL = RAW_ARGS.includes('--real');
 const REAL_PHASES = new Set(['normal', 'evaluate', 'apply', 'expand']);
 const TEST_MODELS = new Set(['mock-1', 'm', 'test-model']);
 
@@ -22,15 +41,44 @@ const SLOW_MS = 90000; // 单次请求 >90s 视为长延迟（线上痛点口径
 const HIGH_CALLS = 3;  // model_calls >= 3 视为多次重试（烧时延的主要形态）
 const TOP_N = 10;
 
-function loadFeedback() {
-  if (!fs.existsSync(FEEDBACK)) return [];
+function resolveFeedbackSources() {
+  if (FEEDBACK) return [{ label: 'explicit', file: FEEDBACK }];
+  const sources = [];
+  const usersDir = path.join(ROOT, 'data', 'users');
+  let accounts = [];
   try {
-    const items = JSON.parse(fs.readFileSync(FEEDBACK, 'utf-8'));
-    return Array.isArray(items) ? items : [];
-  } catch (e) {
-    console.error('反馈文件解析失败：' + e.message);
-    return [];
+    accounts = fs.readdirSync(usersDir, { withFileTypes: true })
+      .filter(d => d.isDirectory() && !d.name.startsWith('_'))
+      .map(d => d.name)
+      .sort();
+  } catch { /* 无 users 目录 */ }
+  for (const acc of accounts) {
+    if (ACCOUNT_FILTER && acc !== ACCOUNT_FILTER) continue;
+    sources.push({ label: acc, file: path.join(usersDir, acc, 'harness_feedback.json') });
   }
+  if (!ACCOUNT_FILTER) {
+    // 迁移遗留只读归档（认不出/冲突条目）＋迁移前旧全局文件（尚未迁移时仍可挖）
+    sources.push({ label: 'legacy', file: path.join(ROOT, 'data', 'migration_legacy', 'harness_feedback.legacy.json') });
+    sources.push({ label: 'legacy-global', file: path.join(ROOT, 'data', 'harness_feedback.json') });
+  }
+  return sources.filter(src => fs.existsSync(src.file));
+}
+
+function loadFeedback() {
+  const all = [];
+  for (const src of resolveFeedbackSources()) {
+    try {
+      const items = JSON.parse(fs.readFileSync(src.file, 'utf-8'));
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        all.push({ ...item, _account: String(item.account_id || src.label || ''), _source: src.label });
+      }
+    } catch (e) {
+      console.error('反馈文件解析失败（' + src.label + '）：' + e.message);
+    }
+  }
+  return all;
 }
 
 function loadUsage() {
@@ -78,7 +126,7 @@ function isRealReview(r) {
 if (ONLY_REAL) reviews = reviews.filter(isRealReview);
 const fmt = (label, fn) => { console.log('\n===== ' + label + ' ====='); fn(); };
 
-let report = { feedback_total: feedback.length, usage_total: usage.length, only_real: ONLY_REAL };
+let report = { feedback_total: feedback.length, usage_total: usage.length, only_real: ONLY_REAL, account: ACCOUNT_FILTER || 'all' };
 
 if (usage.length) {
   const times = usage.map(r => r.ts || 0).filter(Boolean);
@@ -154,11 +202,11 @@ fmt('⑤ 用户差评（kind=bad，逐条列出——补 battery 场景的第一
   const bad = feedback.filter(f => String(f.kind) === 'bad');
   if (!bad.length) console.log('  （无差评）');
   for (const f of bad) {
-    console.log('  [' + fmtTs(f.ts) + '] ' + String(f.instruction || '').slice(0, 50));
+    console.log('  [' + fmtTs(f.ts) + ']' + (f._account ? ' (' + f._account + ')' : '') + ' ' + String(f.instruction || '').slice(0, 50));
     console.log('      摘要: ' + String(f.summary || '').slice(0, 70));
     if (f.note) console.log('      备注: ' + String(f.note).slice(0, 100));
   }
-  report.bad_feedback = bad.map(f => ({ ts: f.ts, instruction: f.instruction, note: f.note || '' }));
+  report.bad_feedback = bad.map(f => ({ ts: f.ts, instruction: f.instruction, note: f.note || '', account: f._account || '' }));
 });
 
 fmt('⑥ 好评画像（kind=good，用户认可什么样的回答）', () => {

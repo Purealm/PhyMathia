@@ -25,12 +25,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER_DIR = ROOT / "src" / "server"
 HARNESS_DIR = ROOT / "harness"
 
-# Q4 白名单：现役 11 个允许被 harness/ 导入的 server 模块及其公开符号。
+# Q4 白名单：现役 10 个允许被 harness/ 导入的 server 模块及其公开符号。
 # server.llm_transport 于步骤 05B 创建同批放行 6 个公开函数；server.request_ctx
-# 于步骤 08 增补（账号严格校验统一喉咙）；server.package_builder 留步骤 10。
+# 于步骤 08 增补（账号严格校验统一喉咙）；步骤 09 摘除 server.config.DATA_DIR
+# 过渡项（Φ 反馈改走 harness.feedback_store）；server.package_builder 留步骤 10。
 HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
     "server.accounts": frozenset({"resolve_paths"}),
-    "server.config": frozenset({"DATA_DIR"}),  # 过渡项
     "server.embedding": frozenset({"cosine", "embed_texts", "gather_vectors"}),
     "server.http_client": frozenset({"get_http_client"}),
     "server.llm_transport": frozenset(
