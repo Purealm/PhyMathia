@@ -2106,11 +2106,14 @@ function _renderStorageCorruptBanner(health, sig) {
   _phyCorruptBannerVisible = true;
 }
 
-async function _phyFetchStorageHealth(opts) {
+async function _phyFetchStorageHealth(opts, accountId) {
   if (_phyCorruptFetching || typeof fetch !== 'function') return;
   _phyCorruptFetching = true;
   try {
-    const resp = await fetch('/api/backup/storage-health', {
+    const healthUrl = accountId
+      ? '/api/backup/storage-health?account_id=' + encodeURIComponent(String(accountId))
+      : '/api/backup/storage-health';
+    const resp = await fetch(healthUrl, {
       cache: 'no-cache',
       signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
         ? AbortSignal.timeout(8000) : undefined
@@ -2144,9 +2147,15 @@ function phyNotifyStorageAlert() {
   // 15 秒同步一波会并发打出好几个带损坏头的请求——合并 200ms 内触发为一次体检
   if (typeof setTimeout !== 'function') return;
   if (_phyNotifyTimer) return;
+  // A-10.5：延迟体检捕获触发时的账号（storage-health 走 _account_id_raw，用 query 显式传）
+  let frozenAccount = 'default';
+  try {
+    if (typeof phyCurrentAccountId === 'function') frozenAccount = phyCurrentAccountId();
+    else if (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) frozenAccount = String(ACCOUNT_ID);
+  } catch (e) {}
   _phyNotifyTimer = setTimeout(() => {
     _phyNotifyTimer = null;
-    _phyFetchStorageHealth({ forceShow: false });
+    _phyFetchStorageHealth({ forceShow: false }, frozenAccount);
   }, 200);
   // 用户此前点了「稍后处理」隐藏横幅时，写仍被拦不能让 ta 以为存上了：节流给一句结论 toast
   if (_phyCorruptDismissedSig && typeof showToast === 'function'

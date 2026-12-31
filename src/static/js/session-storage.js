@@ -10,6 +10,13 @@
     // ====== 服务端持久化存储层 ======
     let _serverAvailable = null;
     let _serverAvailableCheckedAt = 0;
+    // A-10.5：延迟保存/重试队列捕获发起时的账号，重放时显式走捕获值（不读那时全局）
+    function _graphCurrentAccountId() {
+      try {
+        if (typeof phyCurrentAccountId === 'function') return phyCurrentAccountId();
+      } catch (e) {}
+      return (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+    }
     const SERVER_CHECK_TTL_MS = 30000; // 失败结果 30 秒后允许重试，避免首轮探测失败被永久缓存
 
     async function _checkServer() {
@@ -395,10 +402,11 @@
     // 可靠地保存到服务端（返回 Promise，可 await）
     async function _postToServer(url, body, opts) {
       if (!(await _checkServer())) return false;
+      const frozenAccount = _graphCurrentAccountId();
       try {
         const resp = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Phymathia-Account-Id': frozenAccount },
           body: JSON.stringify(body),
           // 超时兜底（T237）：会话/消息保存是全部本地改动的落盘点，一处挂死
           // 会让后续 save 链静默停在半路（本地改了、服务端没有）
@@ -428,10 +436,15 @@
 
     async function _deleteOnServer(url) {
       if (!(await _checkServer())) return false;
+      const frozenAccount = _graphCurrentAccountId();
       try {
         // 超时兜底（2026-09-30）：删除链无 signal 时一次挂住的 fetch 会让整条链静默停在半路
         // （服务端已删、本地名单还在）；多选批量删除会把这个问题放大成「整批卡死」。
-        const resp = await fetch(url, { method: 'DELETE', signal: AbortSignal.timeout(10000) });
+        const resp = await fetch(url, {
+          method: 'DELETE',
+          headers: { 'X-Phymathia-Account-Id': frozenAccount },
+          signal: AbortSignal.timeout(10000),
+        });
         return resp.ok;
       } catch (e) {
         console.error('[Storage] Server delete error:', url, e);
@@ -967,17 +980,18 @@
 
     let _graphStateRetryTimer = null;
     let _graphStateRetryCount = 0;
-    function _scheduleGraphStateRetry(sid, state) {
+    function _scheduleGraphStateRetry(sid, state, accountId) {
       // 只读查阅态不发图保存、不重试、不弹「保存失败」骚扰（账号空间只读）
       if (phyIsReadonly()) return;
       if (_isBadGraphSid(sid) || _graphStateRetryCount >= 3) return;
       _graphStateRetryCount += 1;
       const delay = Math.min(30000, 5000 * _graphStateRetryCount);
+      const frozenAccount = accountId || _graphCurrentAccountId();
       clearTimeout(_graphStateRetryTimer);
       _graphStateRetryTimer = setTimeout(() => {
         _graphStateRetryTimer = null;
         if (_graphStatePendingSave && _graphStatePendingSave.sid === sid) return;
-        _postGraphState(sid, state);
+        _postGraphState(sid, state, frozenAccount);
       }, delay);
     }
 
@@ -1089,12 +1103,13 @@
 
     }
 
-    async function _postGraphState(sid, state) {
+    async function _postGraphState(sid, state, accountId) {
       // 只读查阅态：画布保存本就不允许，直接跳过，避免后端 403 触发「保存失败」弹窗＋重试循环
       if (phyIsReadonly()) return false;
       if (_isBadGraphSid(sid)) return false;
       // L5-04：发图保存前先查本地墓碑集合，避免已删画布被迟到保存写回
       if (_tombstonedSids.has(sid)) return false;
+      const frozenAccount = accountId || _graphCurrentAccountId();
       let merge = null;
       try { merge = _graphSyncMergePayload(sid, state); } catch (e) { merge = null; }
       if (typeof __pm570Log === 'function') __pm570Log('post', { sid: String(sid).slice(0, 12), merged: !!merge, baseN: merge && merge.base_node_sigs ? Object.keys(merge.base_node_sigs).length : -1, n: __pm570Fp(state.customNodes) });
@@ -1111,7 +1126,7 @@
         for (let attempt = 0; attempt < 2; attempt++) {
           resp = await fetch('/api/kv/' + encodeURIComponent('graph:' + sid), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Phymathia-Account-Id': frozenAccount },
             body: buildBody(state, merge),
             // 超时兜底（T83）：挂死的保存会卡住切会话时的 _flushGraphStateServerSave
             signal: AbortSignal.timeout(10000),
@@ -1137,7 +1152,7 @@
             else if (status === 413) showToast('画布内容过大，保存失败（新消息已保留在本机，可精简旧消息或大节点）', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
             else showToast('画布保存失败（HTTP ' + status + '），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
           }
-          if (status !== 413) _scheduleGraphStateRetry(sid, state);
+          if (status !== 413) _scheduleGraphStateRetry(sid, state, frozenAccount);
           return false;
         }
         let ack = null;
@@ -1146,7 +1161,7 @@
           console.warn('[GraphState] Server rejected graph save ack:', ack);
           _setGraphSyncStatus('error', '未获确认');
           if (typeof showToast === 'function') showToast('画布保存未获服务端确认，改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
-          _scheduleGraphStateRetry(sid, state);
+          _scheduleGraphStateRetry(sid, state, frozenAccount);
           return false;
         }
         if (ack.tombstoned || (ack.graph_receipt && ack.graph_receipt.tombstoned)) {
@@ -1188,7 +1203,7 @@
         console.warn('[GraphState] Failed to save server state:', err);
         _setGraphSyncStatus('offline', err && err.message ? err.message : '');
         if (typeof showToast === 'function') showToast('画布保存失败（网络异常），改动已保留待重试', typeof TOAST_MS_LONG !== 'undefined' ? TOAST_MS_LONG : 4000);
-        _scheduleGraphStateRetry(sid, state);
+        _scheduleGraphStateRetry(sid, state, frozenAccount);
         return false;
       }
     }
@@ -1258,20 +1273,21 @@
       // 当前画布保存顶掉，世界 KV 冻结在 busy=true、「无新推送」）。跨会话顶替先把旧
       // pending 立刻发出（fire-and-forget，_postGraphState 自带 10s 超时与吞错）；
       // 同会话顶替照旧合并防抖，节奏不变。
+      const frozenAccount = _graphCurrentAccountId();
       const prev = _graphStatePendingSave;
       if (prev && prev.sid !== sid) {
         _graphStatePendingSave = null;
         clearTimeout(_graphStateSyncTimer);
-        _postGraphState(prev.sid, prev.state);
+        _postGraphState(prev.sid, prev.state, prev.accountId);
       }
       if (typeof __pm570Log === 'function') __pm570Log('sched', { sid: String(sid).slice(0, 12), clobbers: prev && prev.sid !== sid ? String(prev.sid).slice(0, 12) : '' });
-      _graphStatePendingSave = { sid, state };
+      _graphStatePendingSave = { sid, state, accountId: frozenAccount };
       clearTimeout(_graphStateSyncTimer);
       _graphStateSyncTimer = setTimeout(async () => {
         const pending = _graphStatePendingSave;
         _graphStatePendingSave = null;
         if (typeof __pm570Log === 'function') __pm570Log('sched-fire', { sid: pending ? String(pending.sid).slice(0, 12) : '', has: !!pending });
-        if (pending) await _postGraphState(pending.sid, pending.state);
+        if (pending) await _postGraphState(pending.sid, pending.state, pending.accountId);
       }, 400);
     }
 
@@ -1280,7 +1296,7 @@
       _graphStateSyncTimer = null;
       const pending = _graphStatePendingSave;
       _graphStatePendingSave = null;
-      if (pending) await _postGraphState(pending.sid, pending.state);
+      if (pending) await _postGraphState(pending.sid, pending.state, pending.accountId);
     }
 
     // 本地落盘：默认同步写——回归脚本与备份导出会在 save 后立即直接读 localStorage，

@@ -777,9 +777,18 @@ function _refreshModelsUiAfterAdopt() {
   } catch (e) {}
 }
 
+function _modelsCurrentAccountId() {
+  try {
+    if (typeof phyCurrentAccountId === 'function') return phyCurrentAccountId();
+  } catch (e) {}
+  return (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+}
+
 function scheduleModelsSync(delay = 400) {
   clearTimeout(_modelsSyncTimer);
-  _modelsSyncTimer = setTimeout(() => { _modelsSyncTimer = null; flushModelsSync(); }, delay);
+  // A-10.5：防抖队列捕获发起账号，延迟重放显式带它
+  const frozenAccount = _modelsCurrentAccountId();
+  _modelsSyncTimer = setTimeout(() => { _modelsSyncTimer = null; flushModelsSync(frozenAccount); }, delay);
 }
 
 function _confirmSentPending(sent, sentBodyEntryIds) {
@@ -799,9 +808,10 @@ function _confirmSentPending(sent, sentBodyEntryIds) {
   }
 }
 
-async function flushModelsSync() {
+async function flushModelsSync(accountId) {
   if (_modelsSyncInflight) { _modelsDirtyAfterInflight = true; return false; }
   if (!_hasPendingModelsSync()) return true;
+  const frozenAccount = accountId || _modelsCurrentAccountId();
   _modelsSyncInflight = true;
   const sent = {
     epoch: _modelsPendingEpoch,
@@ -826,7 +836,10 @@ async function flushModelsSync() {
         try {
           resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Phymathia-Account-Id': frozenAccount,
+            },
             body: JSON.stringify(payload),
           });
         } catch (e) { break; }

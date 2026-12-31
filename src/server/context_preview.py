@@ -35,13 +35,17 @@ async def preview_context(
     device_id: str = "",
 ):
     """返回该请求实际会发给模型的消息列表与 token 估算，不发起真实调用。"""
-    try:
-        graph_path_list = json.loads(graph_path) if graph_path else []
-    except Exception:
+    if graph_path:
+        try:
+            graph_path_list = json.loads(graph_path)
+        except Exception:
+            # L5-39：坏 JSON 不再退化成「无锚」让 preview 410、chat 却 400 的
+            # 口径分裂——与 chat 一样按请求形状非法 400。
+            raise HTTPException(status_code=400, detail="graph_path must be valid JSON")
+    else:
         graph_path_list = []
     # T231 同构形状守卫（#544）：真实 chat 对 graph_path 非 list / 项非 dict 一律 400，
     # 预览此前漏了这层，会在下游 item.get 处抛 AttributeError 成 500。
-    # 非法 JSON 字符串仍按既有契约退化为 []（下方 410 门禁接管），不改成 400。
     if graph_path and not isinstance(graph_path_list, list):
         raise HTTPException(status_code=400, detail="graph_path must be a list")
     for item in graph_path_list:
@@ -51,13 +55,17 @@ async def preview_context(
     # 起两端口共用 request_ctx 的同一份实现：quick 一律 410；prompt 无锚
     # （branch_id / graph_path / workflow 均空）同样 410，保证「预览里能看到」
     # 与「真实请求能发出」是同一套边界。query 参数名在此映射成规范锚键
-    # （workflow → workflow_context）；quick 的判定不随 prompt 走（直调即拒）。
+    # （workflow → 非空 workflow_context dict，适配 L5-39 锚类型校验）；
+    # quick 的判定不随 prompt 走（直调即拒）。
+    workflow_anchor = (
+        {"target": {"kind": node_kind, "module": source_module}} if workflow else None
+    )
     enforce_retired_linear_chat_gate(
         quick=bool(quick),
         unanchored_prompt=bool(prompt) and not has_canvas_anchor({
             "branch_id": branch_id,
             "graph_path": graph_path_list,
-            "workflow_context": workflow,
+            "workflow_context": workflow_anchor,
         }),
         workflow_field="workflow",
     )

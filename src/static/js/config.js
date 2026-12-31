@@ -123,8 +123,8 @@ function stripAccountLsPrefix(key) {
 if (typeof window !== 'undefined') window.stripAccountLsPrefix = stripAccountLsPrefix;
 
 // 所有 /api/ 请求恒带 account_id（含 default——P1 拍板服务端只认它）。
-// 只重写「字符串 URL 且未带 account_id」的调用；Request 对象等少见形态保守
-// 放行（服务端缺 account_id 落 default，不会错账）。
+// A-10.5 / L5-38：支持字符串 URL、URL 对象、Request 对象；只在缺失 account_id/
+// accountId 时补（已有不覆盖，防 query/body 冲突 400），hash 保留在末尾。
 // 查阅态放行的读语义 POST（与服务端 _READONLY_SAFE_POST 一字对应，两边同改）
 const PHY_READONLY_SAFE_POST = ['/api/models/list'];
 if (typeof window !== 'undefined') window.PHY_READONLY_SAFE_POST = PHY_READONLY_SAFE_POST;
@@ -147,16 +147,207 @@ function _phyHandleAccountGone() {
   setTimeout(() => { try { location.reload(); } catch (e) {} }, 1200);
 }
 
+// 延迟队列/后台任务冻结发起账号（A-10.5 / L5-38）：队列重放与定时器执行时
+// 不能用「此刻的全局当前账号」。入队/持久化时记下 accountId，重放时经
+// phyRunWithAccount 包住闭包（包装器按冻结账号补参），或在 fetch 显式带
+// X-Phymathia-Account-Id 头（包装器识别为已有账号、不再补当前账号）。
+const _phyAccountScopeStack = [];
+function _phyValidAccountId(v) {
+  return typeof v === 'string' && ACCOUNT_ID_RE.test(v) && v.charAt(0) !== '_';
+}
+function phyCurrentAccountId() {
+  for (let i = _phyAccountScopeStack.length - 1; i >= 0; i--) {
+    if (_phyValidAccountId(_phyAccountScopeStack[i])) return _phyAccountScopeStack[i];
+  }
+  return ACCOUNT_ID;
+}
+function phyRunWithAccount(accountId, fn) {
+  if (typeof fn !== 'function') return undefined;
+  const frozen = _phyValidAccountId(accountId) ? accountId : '';
+  _phyAccountScopeStack.push(frozen);
+  let out;
+  try {
+    out = fn();
+  } catch (e) {
+    _phyAccountScopeStack.pop();
+    throw e;
+  }
+  if (out && typeof out.then === 'function') {
+    return out.then(
+      v => { _phyAccountScopeStack.pop(); return v; },
+      e => { _phyAccountScopeStack.pop(); throw e; }
+    );
+  }
+  _phyAccountScopeStack.pop();
+  return out;
+}
+if (typeof window !== 'undefined') {
+  window.phyCurrentAccountId = phyCurrentAccountId;
+  window.phyRunWithAccount = phyRunWithAccount;
+}
+
 if (typeof fetch === 'function') {
   (function installAccountFetch() {
     const rawFetch = fetch;
     let _lastBlockToast = 0;
+    const _isUrlObj = (v) => typeof URL === 'function' && v instanceof URL;
+    const _isRequestObj = (v) => {
+      if (!v || typeof v !== 'object' || _isUrlObj(v)) return false;
+      if (typeof Request === 'function' && v instanceof Request) return true;
+      return typeof v.url === 'string' && typeof v.method === 'string'
+        && v.headers && typeof v.headers.get === 'function';
+    };
+    // 查 query 里是否已有 account_id/accountId（空值也算显式传入，不覆盖）
+    function _hasAccountKey(search) {
+      if (!search) return false;
+      const clean = String(search).charAt(0) === '?' ? String(search).slice(1) : String(search);
+      if (!clean) return false;
+      try {
+        if (typeof URLSearchParams === 'function') {
+          const sp = new URLSearchParams(clean);
+          if (sp && typeof sp.has === 'function') {
+            return sp.has('account_id') || sp.has('accountId');
+          }
+        }
+      } catch (e) {}
+      return clean.split('&').some(part => {
+        const rawKey = part.split('=')[0];
+        let key = rawKey;
+        try { key = decodeURIComponent(rawKey); } catch (e) {}
+        return key === 'account_id' || key === 'accountId';
+      });
+    }
+    function _headerHasAccount(headers) {
+      if (!headers) return false;
+      try {
+        if (typeof headers.get === 'function') {
+          const v = headers.get('X-Phymathia-Account-Id');
+          if (v !== null && v !== undefined) return true;
+          if (typeof headers.has === 'function' && headers.has('x-phymathia-account-id')) return true;
+        }
+        if (typeof headers === 'object') {
+          for (const k of Object.keys(headers)) {
+            if (String(k).toLowerCase() === 'x-phymathia-account-id' && headers[k] !== undefined) return true;
+          }
+        }
+      } catch (e) {}
+      return false;
+    }
+    function _bodyHasAccount(body) {
+      if (typeof body !== 'string') return false;
+      const text = body.trim();
+      if (!text || text.charAt(0) !== '{') return false;
+      try {
+        const obj = JSON.parse(text);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        return Object.prototype.hasOwnProperty.call(obj, 'account_id')
+          || Object.prototype.hasOwnProperty.call(obj, 'accountId');
+      } catch (e) { return false; }
+    }
+    function _queryOfUrlText(urlText) {
+      const noHash = String(urlText || '').split('#')[0];
+      const q = noHash.indexOf('?');
+      return q === -1 ? '' : noHash.slice(q + 1);
+    }
+    function _addAccountToUrlString(s, accountId) {
+      const hashIdx = s.indexOf('#');
+      const beforeHash = hashIdx === -1 ? s : s.slice(0, hashIdx);
+      const hash = hashIdx === -1 ? '' : s.slice(hashIdx);
+      const qIdx = beforeHash.indexOf('?');
+      const search = qIdx === -1 ? '' : beforeHash.slice(qIdx + 1);
+      if (_hasAccountKey(search)) return s;
+      const sep = qIdx === -1 ? '?' : '&';
+      return beforeHash + sep + 'account_id=' + encodeURIComponent(accountId) + hash;
+    }
+    function _urlObjHasAccount(u) {
+      const sp = u && u.searchParams;
+      if (sp && typeof sp.has === 'function') {
+        return sp.has('account_id') || sp.has('accountId');
+      }
+      return _hasAccountKey(_queryOfUrlText(u && u.href));
+    }
+    function _addAccountToUrlObject(u, accountId) {
+      const clone = new URL(u.href);
+      if (!_urlObjHasAccount(clone)) {
+        if (clone.searchParams && typeof clone.searchParams.append === 'function') {
+          clone.searchParams.append('account_id', accountId);
+        } else {
+          const href = _addAccountToUrlString(clone.href, accountId);
+          return new URL(href);
+        }
+      }
+      return clone;
+    }
+    function _headersWith(base, readonly) {
+      const h = base && typeof base.get === 'function'
+        ? new Headers(base) : new Headers(base || {});
+      if (readonly) h.set('X-Phymathia-Readonly', '1');
+      return h;
+    }
+    function _rebuildRequest(req, init, newUrl, readonly) {
+      const merged = {};
+      const copyKeys = ['method', 'referrer', 'referrerPolicy', 'mode', 'credentials',
+        'cache', 'redirect', 'integrity', 'keepalive', 'signal'];
+      for (const k of copyKeys) {
+        try { if (req[k] !== undefined) merged[k] = req[k]; } catch (e) {}
+      }
+      try {
+        const reqMethod = String(req.method || 'GET').toUpperCase();
+        if (reqMethod !== 'GET' && reqMethod !== 'HEAD' && req.body != null) {
+          merged.body = req.body;
+        }
+      } catch (e) {}
+      if (init && typeof init === 'object') {
+        for (const k of Object.keys(init)) {
+          if (k === 'headers' || init[k] === undefined) continue;
+          merged[k] = init[k];
+        }
+      }
+      const baseHeaders = (init && init.headers) ? init.headers : req.headers;
+      merged.headers = _headersWith(baseHeaders, readonly);
+      if (merged.body && typeof merged.body === 'object'
+          && typeof merged.body.getReader === 'function') {
+        try { merged.duplex = 'half'; } catch (e) {}
+      }
+      return new Request(newUrl, merged);
+    }
     const wrapped = function (input, init) {
       try {
-        if (typeof input === 'string' && input.indexOf('/api/') !== -1) {
-          if (phyIsReadonly()) {
-            const method = String((init && init.method) || 'GET').toUpperCase();
-            const safeHit = PHY_READONLY_SAFE_POST.some(p => input.indexOf(p) !== -1);
+        const accountId = phyCurrentAccountId();
+        let kind = '';
+        let urlText = '';
+        let isApi = false;
+        let reqMethod = '';
+        let explicitAccount = false;
+        if (typeof input === 'string') {
+          kind = 'string';
+          urlText = input;
+          isApi = input.indexOf('/api/') !== -1;
+          explicitAccount = _hasAccountKey(_queryOfUrlText(urlText))
+            || _headerHasAccount(init && init.headers)
+            || _bodyHasAccount(init && init.body);
+        } else if (_isUrlObj(input)) {
+          kind = 'url';
+          urlText = String(input.href || input);
+          isApi = String(input.pathname || urlText).indexOf('/api/') !== -1;
+          explicitAccount = _urlObjHasAccount(input)
+            || _headerHasAccount(init && init.headers)
+            || _bodyHasAccount(init && init.body);
+        } else if (_isRequestObj(input)) {
+          kind = 'request';
+          urlText = String(input.url || '');
+          isApi = urlText.indexOf('/api/') !== -1;
+          reqMethod = String(input.method || 'GET');
+          explicitAccount = _hasAccountKey(_queryOfUrlText(urlText))
+            || _headerHasAccount(input.headers)
+            || _headerHasAccount(init && init.headers)
+            || _bodyHasAccount(init && init.body);
+        }
+        if (kind && isApi) {
+          const method = String((init && init.method) || reqMethod || 'GET').toUpperCase();
+          const readonly = phyIsReadonly();
+          if (readonly) {
+            const safeHit = PHY_READONLY_SAFE_POST.some(p => urlText.indexOf(p) !== -1);
             if (method !== 'GET' && method !== 'HEAD' && !safeHit) {
               // 漏网写点兜底：本地拦下不发包，回 403 让调用方的 resp.ok/catch 正常
               // 收尾；提示限流防连点刷屏（入口闸门已拦的路径到不了这里）
@@ -169,13 +360,35 @@ if (typeof fetch === 'function') {
                 { status: 403, headers: { 'Content-Type': 'application/json' } }
               ));
             }
-            init = Object.assign({}, init || {});
-            const h = new Headers(init.headers || {});
-            h.set('X-Phymathia-Readonly', '1');
-            init.headers = h;
           }
-          if (input.indexOf('account_id=') === -1) {
-            input = input + (input.indexOf('?') === -1 ? '?' : '&') + 'account_id=' + encodeURIComponent(ACCOUNT_ID);
+          const needAccount = !explicitAccount;
+          if (kind === 'string') {
+            if (needAccount) input = _addAccountToUrlString(input, accountId);
+            if (readonly) {
+              init = Object.assign({}, init || {});
+              init.headers = _headersWith(init.headers, true);
+            }
+          } else if (kind === 'url') {
+            if (needAccount) input = _addAccountToUrlObject(input, accountId);
+            if (readonly) {
+              init = Object.assign({}, init || {});
+              init.headers = _headersWith(init.headers, true);
+            }
+          } else if (needAccount || readonly) {
+            let newUrl = urlText;
+            if (needAccount) {
+              try {
+                const u = new URL(urlText);
+                if (!_urlObjHasAccount(u)) {
+                  u.searchParams.append('account_id', accountId);
+                }
+                newUrl = u.href;
+              } catch (e) {
+                newUrl = _addAccountToUrlString(urlText, accountId);
+              }
+            }
+            input = _rebuildRequest(input, init, newUrl, readonly);
+            init = undefined;
           }
         }
       } catch (e) {}

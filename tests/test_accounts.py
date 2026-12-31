@@ -346,8 +346,10 @@ def test_route_account_isolation_end_to_end(acc_env):
         assert client.get("/api/sessions", params={"account_id": "nobody"}).status_code == 404
         assert not (tmp_path / "users" / "nobody").exists()
         assert "nobody" not in accounts.load_registry()
-        # 非法 account_id 消毒回 default，不会穿越出账号目录
-        assert client.get("/api/sessions", params={"account_id": "..%2F..%2Fetc"}).json() == {}
+        # 显式非法 account_id → 400 invalid_account_id（L5-38，不再悄悄洗回 default）
+        r_bad = client.get("/api/sessions", params={"account_id": "..%2F..%2Fetc"})
+        assert r_bad.status_code == 400
+        assert r_bad.json()["code"] == "invalid_account_id"
     alice_sessions = accounts.resolve_paths("alice").sessions_path
     assert json.loads(alice_sessions.read_text(encoding="utf-8"))["s1"]["title"] == "甲的会话"
 
@@ -748,3 +750,101 @@ def test_readonly_export_blocked(acc_env):
         r = client.get("/api/backup/export", params={"device_id": "dev_owner", "account_id": "bob"})
         assert r.status_code == 200
         assert accounts.get_account("bob")["devices"] == ["dev_owner"]
+
+
+# ====== 账号参数严格校验（A-10.5 / L5-38）======
+
+def test_is_valid_account_id_strict():
+    assert accounts.is_valid_account_id("alice") is True
+    assert accounts.is_valid_account_id("A-b_9") is True
+    assert accounts.is_valid_account_id("default") is True
+    for bad in ("", None, 123, " ", "a b", " alice", "alice ", "_trash",
+                "x" * 65, "a/b", "..", "a\tb", ["alice"]):
+        assert accounts.is_valid_account_id(bad) is False, repr(bad)
+
+
+def test_strict_account_rejects_invalid_explicit_values(acc_env):
+    accounts.ensure_account("default")
+    _make("alice")
+    with _client(acc_env) as client:
+        for bad in ("", " ", "a b", "_trash", "x" * 65, "a/b", "_x"):
+            r = client.get("/api/sessions", params={"account_id": bad})
+            assert r.status_code == 400, (bad, r.status_code, r.text[:120])
+            assert r.json()["code"] == "invalid_account_id", bad
+        # body 显式 null / 非 str / 空串也非法（按 key 是否存在判显式）
+        for payload in ({"account_id": None}, {"account_id": 123},
+                        {"account_id": ""}, {"accountId": None},
+                        {"accountId": ["alice"]}, {"accountId": ""}):
+            r = client.post("/api/sessions", json={"id": "s_bad", **payload})
+            assert r.status_code == 400, (payload, r.status_code)
+            assert r.json()["code"] == "invalid_account_id", payload
+        # header 空串/非法同样 400
+        for hv in ("", "bad id", "_reserved"):
+            r = client.get("/api/sessions", headers={"X-Phymathia-Account-Id": hv})
+            assert r.status_code == 400, (hv, r.status_code)
+            assert r.json()["code"] == "invalid_account_id", hv
+
+
+def test_strict_account_mismatch_and_multi_source_consistency(acc_env):
+    accounts.ensure_account("default")
+    _make("alice")
+    _make("bob")
+    with _client(acc_env) as client:
+        client.post("/api/sessions", json={"id": "sa", "title": "甲", "account_id": "alice"})
+        # 重复 query 值不同 → mismatch
+        r = client.get("/api/sessions?account_id=alice&account_id=bob")
+        assert r.status_code == 400 and r.json()["code"] == "account_mismatch"
+        # 驼峰 query 与下划线 query 不一致 → mismatch
+        r = client.get("/api/sessions?account_id=alice&accountId=bob")
+        assert r.status_code == 400 and r.json()["code"] == "account_mismatch"
+        # query 与 body 不一致 → mismatch
+        r = client.post("/api/sessions", params={"account_id": "alice"},
+                        json={"id": "x", "account_id": "bob"})
+        assert r.status_code == 400 and r.json()["code"] == "account_mismatch"
+        # query 与 header 不一致 → mismatch
+        r = client.get("/api/sessions", params={"account_id": "alice"},
+                       headers={"X-Phymathia-Account-Id": "bob"})
+        assert r.status_code == 400 and r.json()["code"] == "account_mismatch"
+        # 三源一致（含重复同值）→ 放行
+        r = client.get("/api/sessions?account_id=alice&accountId=alice",
+                       headers={"X-Phymathia-Account-Id": "alice"})
+        assert r.status_code == 200 and r.json()["sa"]["title"] == "甲"
+        # 仅 header 指定账号 → 生效
+        client.post("/api/sessions", json={"id": "sb", "title": "乙", "account_id": "bob"})
+        r = client.get("/api/sessions", headers={"X-Phymathia-Account-Id": "bob"})
+        assert r.status_code == 200 and r.json()["sb"]["title"] == "乙"
+        # body 驼峰 accountId 也生效
+        r = client.post("/api/sessions", json={"id": "sc", "title": "丙", "accountId": "alice"})
+        assert r.status_code == 200
+        assert "sc" in client.get("/api/sessions", params={"accountId": "alice"}).json()
+        # 不传账号 → default 兼容
+        assert client.get("/api/sessions").status_code == 200
+
+
+def test_strict_account_404_tombstone_header(acc_env):
+    accounts.ensure_account("default")
+    _make("alice")
+    _make("carol")
+    with _client(acc_env) as client:
+        # 合法但未登记 → 404 + 墓碑头
+        r = client.get("/api/sessions", params={"account_id": "nobody"})
+        assert r.status_code == 404
+        assert r.headers.get("X-Phymathia-Account-Gone") == "1"
+        # 已删账号（墓碑期）→ 404 + 墓碑头
+        assert client.post("/api/accounts/delete",
+                           json={"account_id": "carol", "delete_data": True}).status_code == 200
+        r = client.get("/api/sessions", params={"account_id": "carol"})
+        assert r.status_code == 404
+        assert r.headers.get("X-Phymathia-Account-Gone") == "1"
+        # 幂等删除仍 200（保留 _account_id_raw 宽容，目标已带墓碑不可 404）
+        r2 = client.post("/api/accounts/delete",
+                         json={"account_id": "carol", "delete_data": True})
+        assert r2.status_code == 200
+
+
+def test_storage_health_keeps_raw_lenient_account(acc_env):
+    accounts.ensure_account("default")
+    with _client(acc_env) as client:
+        # storage-health 用 _account_id_raw：非法串消毒落 default，不 400
+        r = client.get("/api/backup/storage-health", params={"account_id": "../evil"})
+        assert r.status_code == 200, r.text[:200]

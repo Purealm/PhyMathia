@@ -30,6 +30,7 @@ from .llm_runtime import (
     harness_session_bucket,
 )
 from server.llm_transport import classify_transport_error  # Q4 白名单 6 公开函数之一
+from server.request_ctx import resolve_request_account  # Q4 白名单：账号严格校验单一咽喉
 
 from .review import (
     classify_harness_error,
@@ -465,7 +466,7 @@ def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, jou
         # T95：本次成功是否走了备用模型（事件体不整体序列化 result，显式带上）
         "fallback_used": result.get("fallback_used") or None,
         "roundtrips": journal or [],
-    }, account=account or _request_account(None, payload))
+    }, account=account or resolve_request_account(None, payload))
     return evt_id
 
 
@@ -492,13 +493,6 @@ def _profile_digest_for(payload: dict) -> str:
         return ""
 
 
-def _request_account(request: Optional[Request], payload: dict) -> str:
-    q = ""
-    if request is not None:
-        q = str(request.query_params.get("account_id") or "").strip()
-    return q or str(payload.get("account_id") or payload.get("accountId") or "default").strip() or "default"
-
-
 def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, account: str = "") -> dict:
     """review_graph 的入参装配：流式与非流式两条路径共用，避免漂移。
 
@@ -514,7 +508,7 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None, 
     return {
         "snapshot": snapshot,
         # 多账号 P1：知识检索与模型密钥解析读哪个账号目录（缺省 default，旧前端零影响）
-        "account": account or str(payload.get("account_id") or payload.get("accountId") or "default") or "default",
+        "account": account or resolve_request_account(None, payload),
         "instruction": payload.get("instruction", ""),
         "model": payload.get("model"),
         # 498：原来只 _safe_int 容错不钳制，1e9 会原样发上游。同 workshop 口径
@@ -708,6 +702,10 @@ async def graph_review(request: Request):
     if raw_focus and not isinstance(raw_focus, list):
         return _harness_json_error(400, "focus_node_ids 必须为数组")
 
+    # 账号严格校验在 try 外（A-10.5 / L5-38）：400/404 必须原样上抛，绝不被
+    # 下方 except Exception 吞成 500。
+    account = resolve_request_account(request, payload)
+
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         snap_nodes = len((payload.get("snapshot") or {}).get("nodes") or [])
@@ -737,11 +735,11 @@ async def graph_review(request: Request):
                     "focus_count": len(payload.get("focus_node_ids") or []),
                 },
             }
-            _log_review_event(payload, empty_hint, t0, "review", [], account=_request_account(request, payload))
+            _log_review_event(payload, empty_hint, t0, "review", [], account=account)
             _log_usage(_usage_entry(payload, empty_hint, t0, "review"))
             return empty_hint
         journal: list = []
-        kwargs = _review_kwargs(payload, context, journal, account=_request_account(request, payload))
+        kwargs = _review_kwargs(payload, context, journal, account=account)
         if payload.get("stream"):
             # 流式通道（前端显式传 stream:true 启用）：SSE 下发进度与最终结果。
             # 步骤 07A：登记后台 run_id，响应头带 X-Harness-Run-Id；断连不取消上游。
@@ -768,13 +766,13 @@ async def graph_review(request: Request):
         return result
     except HarnessError as exc:
         err = _harness_error_result(exc)
-        _log_review_event(payload, err, t0, "review", [], account=_request_account(request, payload))
+        _log_review_event(payload, err, t0, "review", [], account=account)
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (review)")
         err = _harness_error_result(exc, reason_override=f"harness 内部错误: {exc}", default_code="internal_error")
-        _log_review_event(payload, err, t0, "review", [], account=_request_account(request, payload))
+        _log_review_event(payload, err, t0, "review", [], account=account)
         _log_usage(_usage_entry(payload, err, t0, "review"))
         return JSONResponse(status_code=500, content=err)
 
@@ -793,6 +791,7 @@ async def graph_apply_report(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    account = resolve_request_account(request, payload)
     session_id = _payload_session(payload)
     if not valid_session_id(session_id):
         return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id），无法记录应用事件")
@@ -819,7 +818,7 @@ async def graph_apply_report(request: Request):
     recipes_before = payload.get("recipes_before")
     if isinstance(recipes_before, list) and 0 < len(recipes_before) <= 200:
         event["recipes_before"] = recipes_before
-    append_event(session_id, event, account=_request_account(request, payload))
+    append_event(session_id, event, account=account)
     return {"status": "ok", "event_id": event["id"]}
 
 
@@ -835,6 +834,7 @@ async def graph_undo_report(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    account = resolve_request_account(request, payload)
     session_id = _payload_session(payload)
     if not valid_session_id(session_id):
         return _harness_json_error(400, "缺少有效的 Φ 会话 id（session_id），无法记录撤销事件")
@@ -848,7 +848,7 @@ async def graph_undo_report(request: Request):
         "undone_from_seq": undone_from,
         "note": str(payload.get("note") or "")[:200],
     }
-    append_event(session_id, event, account=_request_account(request, payload))
+    append_event(session_id, event, account=account)
     return {"status": "ok", "event_id": event["id"]}
 
 
@@ -868,7 +868,7 @@ async def graph_events(request: Request):
     event_id = str(request.query_params.get("event_id") or "").strip()
     limit = max(1, min(_safe_int(request.query_params.get("limit") or 100, 100), 500))
     include_snapshot = str(request.query_params.get("include_snapshot") or "").lower() in ("1", "true", "yes")
-    req_account = _request_account(request, {})
+    req_account = resolve_request_account(request, {})
     events = read_events(
         session_id,
         types=types or None,
@@ -887,7 +887,7 @@ async def graph_events_delete(request: Request):
     事件日志含完整 prompt、模型原话与整图快照——「删除/清空 Φ 对话」后磁盘
     还留全文，用户以为清了其实没清，是隐私面的洞。前端在删除/清空链路
     fire-and-forget 调用（失败只 console.warn，不打扰主流程）。"""
-    req_account = _request_account(request, {})
+    req_account = resolve_request_account(request, {})
     all_flag = str(request.query_params.get("all") or "").lower() in ("1", "true", "yes")
     if all_flag:
         removed = delete_all_events(account=req_account)
@@ -910,6 +910,7 @@ async def graph_health(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    resolve_request_account(request, payload)
     try:
         from .selfcheck import check_snapshot_consistency
 
@@ -930,6 +931,7 @@ async def graph_resolve(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    account = resolve_request_account(request, payload)
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         level = str(payload.get("level") or "")
@@ -945,23 +947,23 @@ async def graph_resolve(request: Request):
                     context=context,
                     level=level,
                     retries=retries,
-                    account=_request_account(request, payload),
+                    account=account,
                 ),
                 RESOLVE_TIMEOUT_SECONDS,
                 RESOLVE_TIMEOUT_MESSAGE,
             )
-        _log_review_event(payload, result, t0, "resolve", [], account=_request_account(request, payload))
+        _log_review_event(payload, result, t0, "resolve", [], account=account)
         _log_usage(_usage_entry(payload, result, t0, "resolve"))
         return result
     except HarnessError as exc:
         err = _harness_error_result(exc)
-        _log_review_event(payload, err, t0, "resolve", [], account=_request_account(request, payload))
+        _log_review_event(payload, err, t0, "resolve", [], account=account)
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=_harness_error_status(exc), content=err)
     except Exception as exc:
         logger.exception("harness internal error (resolve)")
         err = _harness_error_result(exc, reason_override=f"目标解析失败: {exc}", default_code="resolve_error")
-        _log_review_event(payload, err, t0, "resolve", [], account=_request_account(request, payload))
+        _log_review_event(payload, err, t0, "resolve", [], account=account)
         _log_usage(_usage_entry(payload, err, t0, "resolve"))
         return JSONResponse(status_code=400, content=err)
 
@@ -988,6 +990,7 @@ async def graph_feedback(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    account = resolve_request_account(request, payload)
     try:
         from server.config import DATA_DIR
         model_raw = payload.get("model")
@@ -1100,7 +1103,7 @@ async def graph_feedback(request: Request):
                 "kind": entry["kind"],
                 "note": entry["note"],
                 "model": entry["model"],
-            }, account=_request_account(request, payload))
+            }, account=account)
         return {"status": "ok", "count": len(items), "archived": archived}
     except Exception as exc:
         return _harness_json_error(500, str(exc), code="internal_error")
@@ -1135,6 +1138,7 @@ async def recipe_draft(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    account = resolve_request_account(request, payload)
     try:
         from .recipe_draft import draft_recipe
 
@@ -1149,7 +1153,7 @@ async def recipe_draft(request: Request):
                 level=str(payload.get("level") or ""),
                 thinking=str(payload.get("thinking") or ""),
                 max_tokens=payload.get("max_tokens"),
-                account=_request_account(request, payload),
+                account=account,
             )
         _log_usage(_usage_entry(payload, result, t0, "recipe_draft"))
         return result
@@ -1179,10 +1183,10 @@ async def workshop_step(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    _ws_acc = resolve_request_account(request, payload)
     try:
         from .workshop_agent import workshop_step_call
 
-        _ws_acc = _request_account(request, payload)
         _ws_kw = {"account": _ws_acc} if _ws_acc != "default" else {}
         with harness_session_bucket(_payload_session(payload)):
             result = await workshop_step_call(
@@ -1221,10 +1225,10 @@ async def workshop_critic(request: Request):
             return _harness_json_error(400, "请求体必须为 JSON 对象")
     except Exception as exc:
         return _harness_json_error(400, f"请求不是合法 JSON: {exc}")
+    _wc_acc = resolve_request_account(request, payload)
     try:
         from .workshop_critic import workshop_critic_call
 
-        _wc_acc = _request_account(request, payload)
         _wc_kw = {"account": _wc_acc} if _wc_acc != "default" else {}
         with harness_session_bucket(_payload_session(payload)):
             result = await workshop_critic_call(
@@ -1255,10 +1259,10 @@ async def workshop_critic(request: Request):
 async def harness_run_status(run_id: str, request: Request):
     """查询后台 Φ 运行任务状态与结果（按账号隔离，防跨账号探测）。"""
     rid = str(run_id or "").strip()
+    req_account = resolve_request_account(request, {})
     rec = _RUN_REGISTRY.get(rid)
     if rec is None:
         return _harness_json_error(404, "未找到对应的后台运行任务")
-    req_account = _request_account(request, {})
     if rec.get("account") != req_account:
         return _harness_json_error(404, "未找到对应的后台运行任务")
     events_after = _safe_int(request.query_params.get("events_after", 0), 0)
@@ -1269,10 +1273,10 @@ async def harness_run_status(run_id: str, request: Request):
 async def harness_run_cancel(run_id: str, request: Request):
     """显式停止运行中的后台 Φ 任务；对已完成/出错的终态任务不改写状态。"""
     rid = str(run_id or "").strip()
+    req_account = resolve_request_account(request, {})
     rec = _RUN_REGISTRY.get(rid)
     if rec is None:
         return _harness_json_error(404, "未找到对应的后台运行任务")
-    req_account = _request_account(request, {})
     if rec.get("account") != req_account:
         return _harness_json_error(404, "未找到对应的后台运行任务")
     if rec.get("status") != "running":
@@ -1290,9 +1294,13 @@ async def harness_run_cancel(run_id: str, request: Request):
 # ===== 步骤 07B：Φ 独立会话存储统一入口 /api/phi/sessions =====
 
 def _phi_store_for(request: Request, payload: Optional[dict] = None):
-    """返回 (store, err_response)：非法 account_id 时返回 400 JSONResponse 而非 500。"""
+    """返回 (store, err_response)：严格账号校验（400/404）由咽喉原样上抛。
+
+    RequestContextError 是 HTTPException 子类：main.py 输出结构化信封，裸
+    FastAPI 测试 app 也保留状态码，不再被这里吞成通用 400 JSONResponse。
+    """
     from .session_store import PhiSessionStore  # noqa: PLC0415
-    account = _request_account(request, payload or {})
+    account = resolve_request_account(request, payload or {})
     try:
         return PhiSessionStore(account), None
     except ValueError as exc:

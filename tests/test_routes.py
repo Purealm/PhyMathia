@@ -501,11 +501,19 @@ class WorkflowContextNormalizeProxyTest(RouteTestBase):
             self.assertEqual(resp.status_code, 200,
                              f"target={bad!r} 不应 500：{resp.text[:200]}")
 
-    def test_garbage_whole_context_does_not_500(self):
-        for bad in ("x", 42, ["upstream"], {"upstream": "not-a-list"}):
+    def test_garbage_whole_context_returns_400_or_defaults_none(self):
+        # L5-39：非 dict 的 workflow_context 一律 400（None 视为缺省放行）；
+        # 空串/str/int/list 不再洗空成「无锚」绕过门禁。
+        for bad in ("x", "", 42, 0, ["upstream"]):
             resp = self._post(bad)
-            self.assertEqual(resp.status_code, 200,
-                             f"workflow_context={bad!r} 不应 500：{resp.text[:200]}")
+            self.assertEqual(resp.status_code, 400,
+                             f"workflow_context={bad!r} 应 400：{resp.text[:200]}")
+        # None 视为缺省 → 无锚 prompt 走 410（不是 400）
+        none_resp = self._post(None)
+        self.assertEqual(none_resp.status_code, 410, none_resp.text[:200])
+        # dict 形状（即便内部字段垃圾）走规范化降级，且非空 dict 仍是锚
+        ok = self._post({"upstream": "not-a-list"})
+        self.assertEqual(ok.status_code, 200, ok.text[:200])
 
     def test_valid_context_still_renders_workflow_prompt(self):
         # 有效形状回归：规范化不改变既有渲染（MODULE 底座＋shared 段进尾部块）
@@ -567,11 +575,22 @@ class LinearRetirementGateTest(RouteTestBase):
         # 旧线性主聊天的直调通道：无 branch_id / graph_path / workflow_context
         resp = self._post({"prompt": "什么是电磁感应", "level": "university"})
         self.assertEqual(resp.status_code, 410)
+        body = resp.json()
+        self.assertEqual(body["code"], "retired_linear_chat")
+        self.assertEqual(body["cause"], "unanchored_prompt")
 
     def test_quick_rejected_even_with_anchor(self):
         # 寒暄通道前端已无入口，带锚直调也拒绝，只防外部绕过
         resp = self._post({"prompt": "你好", "quick": True, "branch_id": "br-gate"})
         self.assertEqual(resp.status_code, 410)
+        self.assertEqual(resp.json()["code"], "retired_linear_chat")
+        self.assertEqual(resp.json()["cause"], "quick")
+
+    def test_quick_without_prompt_also_rejected(self):
+        # L5-39：quick:true 无论是否带 prompt 一律 410
+        resp = self._post({"quick": True, "branch_id": "br-gate"})
+        self.assertEqual(resp.status_code, 410)
+        self.assertEqual(resp.json()["cause"], "quick")
 
     def test_branch_anchored_prompt_allowed(self):
         resp = self._post_with_mock_upstream(

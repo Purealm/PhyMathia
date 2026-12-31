@@ -771,14 +771,25 @@ class TestStep07BClearAllAntiResurrectionAndOrphans(unittest.TestCase):
     """L5-23 & D-L5-13 & P0-3 & P1-3：清空防复活、孤儿标注、真实 kv_store.json 迁移回读、非法账号 400。"""
 
     def setUp(self):
+        import server.config as server_config
+        from server import accounts
+
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        self._cfg_patch = mock.patch.object(server_config, "DATA_DIR", self.base)
+        self._cfg_patch.start()
+        accounts._ENSURED.clear()
+        accounts.register_account("alice", name="Alice")
+        accounts.register_account("bob", name="Bob")
         session_store.set_data_dir(self.base)
         harness_events.set_events_dir(self.base / "events")
         self.client = _make_client()
 
     def tearDown(self):
         session_store.set_data_dir(None)
+        self._cfg_patch.stop()
+        from server import accounts
+        accounts._ENSURED.clear()
         self._tmp.cleanup()
 
     def test_legacy_kv_store_json_migration_readback(self):
@@ -869,12 +880,23 @@ class TestStep07BRetrievalModeAndAccountEvents(unittest.TestCase):
     """L5-22 & L5-24：字面命中/未命中均标 retrieval_mode='literal'；所有 API 事件路径按账号隔离。"""
 
     def setUp(self):
+        import server.config as server_config
+        from server import accounts
+
         self._tmp = tempfile.TemporaryDirectory()
         self.base = Path(self._tmp.name)
+        self._cfg_patch = mock.patch.object(server_config, "DATA_DIR", self.base)
+        self._cfg_patch.start()
+        accounts._ENSURED.clear()
+        accounts.register_account("alice", name="Alice")
+        accounts.register_account("bob", name="Bob")
         harness_events.set_events_dir(self.base / "events")
         self.client = _make_client()
 
     def tearDown(self):
+        self._cfg_patch.stop()
+        from server import accounts
+        accounts._ENSURED.clear()
         self._tmp.cleanup()
 
     def test_search_nodes_literal_hit_marks_retrieval_mode_when_embedding_disabled(self):

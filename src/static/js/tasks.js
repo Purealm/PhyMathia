@@ -74,6 +74,7 @@ let _taskPanelOpen = false;
 let _taskRenderTimer = null;
 let _taskRenderSig = null;  // 上次整渲染的结构指纹（_taskTickStart 比对用，见 _taskStructureSig）
 let _taskPersistTimer = null;
+let _taskPersistAccountId = '';
 let _taskTickTimer = null;
 let _taskExpanded = {};    // taskId -> 是否展开节点明细（纯 UI 态，不落盘）
 let _taskTab = 'active';   // 面板页签：'active' = 未完成（在跑/排队/失败），'done' = 已完成
@@ -90,6 +91,13 @@ let _taskClearEpoch = 0;
 // 拿到的就是画布上的同一批对象，画面照样实时刷新；切走之后任务改的是自己那份工作副本，
 // 以 state 为交换介质，切回来就能看到产出。
 let _taskActiveCtx = null;
+
+function _taskCurrentAccountId() {
+  try {
+    if (typeof phyCurrentAccountId === 'function') return phyCurrentAccountId();
+  } catch (e) {}
+  return (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+}
 
 function _taskSessionInfo() {
   if (typeof getCurrentSessionId !== 'function') return { sessionId: '', sessionTitle: '' };
@@ -136,6 +144,8 @@ function _taskCreate(spec) {
     : _taskSessionInfo();
   const task = {
     id: 'task_' + Date.now().toString(36) + '_' + (++_taskSeq).toString(36),
+    // A-10.5：任务归属账号在创建时冻结，落盘/重放/后台请求不看当前位置
+    accountId: opts.accountId || _taskCurrentAccountId(),
     kind: opts.kind || 'send',
     title: _taskClip(opts.title || '任务', TASK_TITLE_LIMIT),
     state: opts.state || 'waiting',
@@ -776,6 +786,14 @@ function _tasksClearAll() {
 async function _taskRegenerate(id) {
   const task = _taskFind(id);
   if (!task) return;
+  const frozenAccount = task.accountId || _taskCurrentAccountId();
+  if (typeof phyRunWithAccount === 'function' && frozenAccount) {
+    return phyRunWithAccount(frozenAccount, () => _taskRegenerateCore(task));
+  }
+  return _taskRegenerateCore(task);
+}
+
+async function _taskRegenerateCore(task) {
   const replay = task.replay || null;
   if (!task.sessionId || typeof getSessionById !== 'function' || !getSessionById(task.sessionId)) {
     if (typeof showToast === 'function') showToast('所属画布已删除，无法重新生成');
@@ -862,10 +880,12 @@ function _taskChanged() {
 // 落盘：服务端 kv 全局键。防抖 400ms；页面隐藏/关闭时立即冲刷（否则「已中断」
 // 标记要等下一次打开才知道该标谁）。
 function _taskPersistSoon() {
+  const frozenAccount = _taskCurrentAccountId();
+  _taskPersistAccountId = frozenAccount;
   if (_taskPersistTimer) return;
   _taskPersistTimer = setTimeout(() => {
     _taskPersistTimer = null;
-    _taskPersistNow();
+    _taskPersistNow(_taskPersistAccountId || frozenAccount);
   }, 400);
 }
 
@@ -876,6 +896,7 @@ function _taskSnapshot() {
     updatedAt: Date.now(),
     tasks: all.map(t => ({
       id: t.id,
+      accountId: t.accountId || _taskCurrentAccountId(),
       kind: t.kind,
       title: t.title,
       state: t.state,
@@ -899,12 +920,16 @@ function _taskSnapshot() {
   };
 }
 
-function _taskPersistNow() {
+function _taskPersistNow(accountId) {
   if (typeof fetch !== 'function' || !TASK_KV_KEY) return;
+  const frozenAccount = accountId || _taskPersistAccountId || _taskCurrentAccountId();
   try {
     fetch('/api/kv/' + encodeURIComponent(TASK_KV_KEY), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Phymathia-Account-Id': frozenAccount,
+      },
       body: JSON.stringify({ value: _taskSnapshot() }),
     }).catch(() => {});
   } catch (err) { /* 离线/被拦时静默：任务列表是账本，不能因为它挂了就影响干活 */ }
@@ -916,10 +941,14 @@ function _taskPersistBeacon() {
     _taskPersistTimer = null;
   }
   if (typeof fetch !== 'function') return;
+  const frozenAccount = _taskPersistAccountId || _taskCurrentAccountId();
   try {
     fetch('/api/kv/' + encodeURIComponent(TASK_KV_KEY), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Phymathia-Account-Id': frozenAccount,
+      },
       body: JSON.stringify({ value: _taskSnapshot() }),
       keepalive: true,
     }).catch(() => {});
@@ -935,6 +964,7 @@ function _taskSplitLoaded(raw) {
     if (!item || !item.id) continue;
     const task = {
       id: String(item.id),
+      accountId: item.accountId || _taskCurrentAccountId(),
       // viz-bg（2026-11-22）：后台可视化任务行，跨刷新保留 kind 才能走 viz 重放语义。
       kind: item.kind === 'workflow' ? 'workflow' : (item.kind === 'node' ? 'node'
         : (item.kind === 'viz-bg' ? 'viz-bg' : 'send')),

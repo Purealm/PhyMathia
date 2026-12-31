@@ -25,8 +25,20 @@
     window.__activeHarnessRuns = map || {};
   }
 
+  function _harnessCurrentAccountId() {
+    try {
+      if (typeof phyCurrentAccountId === 'function') return phyCurrentAccountId();
+    } catch (e) {}
+    return (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+  }
+  function _harnessRunAccountId(meta) {
+    return (meta && meta.accountId) ? String(meta.accountId) : _harnessCurrentAccountId();
+  }
+
   function _trackHarnessRun(meta) {
     if (!meta || !meta.runId) return;
+    // A-10.5：后台 run 持久化时必须带发起账号，轮询/回取显式带它
+    if (!meta.accountId) meta.accountId = _harnessCurrentAccountId();
     const map = _readTrackedHarnessRuns();
     map[meta.runId] = meta;
     _writeTrackedHarnessRuns(map);
@@ -269,7 +281,10 @@
       }
       fetch('/api/kv/' + encodeURIComponent('harness_history:' + phiId), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Phymathia-Account-Id': _harnessRunAccountId(meta),
+        },
         body: JSON.stringify({ value: arr }),
       }).catch(() => {});
     } catch (e) {}
@@ -346,7 +361,9 @@
       // 回显中的 run 只拉游标之后的新事件；其它 run 不消费事件（从 0 拉也无妨）
       const after = (_harnessBgDisplayRunId === runId) ? (Number(_harnessBgDisplayCursor) || 0) : 0;
       try {
-        const resp = await fetch('/api/harness/runs/' + encodeURIComponent(runId) + '?events_after=' + after);
+        const resp = await fetch('/api/harness/runs/' + encodeURIComponent(runId) + '?events_after=' + after, {
+          headers: { 'X-Phymathia-Account-Id': _harnessRunAccountId(meta) },
+        });
         if (resp.status === 404) {
           if (_harnessBgDisplayRunId === runId) {
             _harnessBgClearDisplay({ statusText: '后台任务已失效（服务可能已重启）', statusKind: 'error' });

@@ -106,6 +106,112 @@ check('多账号：fetch 包装给 /api/ 请求恒带 account_id，非 API 与�
   return true;
 });
 
+check('多账号：fetch 包装支持 URL/Request、驼峰不覆盖、保留 hash、显式头/体不覆盖', async () => {
+  const seen = [];
+  const s0 = { console, URL, URLSearchParams, Headers, Request, Response, TextEncoder, TextDecoder, setTimeout: () => 0 };
+  s0.fetch = (input, init) => {
+    seen.push({ input, init });
+    return Promise.resolve({ ok: true, status: 200 });
+  };
+  s0.window = s0;
+  s0.innerWidth = 1200;
+  s0.localStorage = { getItem: () => 'abcd1234efgh', setItem() {}, removeItem() {}, length: 0, key: () => null };
+  s0.document = { documentElement: { setAttribute() {} } };
+  vm.createContext(s0);
+  vm.runInContext(fs.readFileSync('src/static/js/config.js', 'utf8'), s0, { filename: 'config.js' });
+
+  const u = new URL('http://localhost:5050/api/kv/x?y=1#frag');
+  s0.fetch(u);
+  await new Promise(r => setImmediate(r));
+  const u0 = seen[0].input;
+  if (!(u0 instanceof URL)) throw new Error('URL 对象应保持 URL 传入');
+  if (String(u0.searchParams.get('account_id')) !== 'abcd1234efgh' || u0.searchParams.get('y') !== '1' || u0.hash !== '#frag') {
+    throw new Error('URL 对象补账号/保留 query 与 hash 失败：' + u0.href);
+  }
+
+  const uCamel = new URL('http://localhost:5050/api/kv/x?accountId=other#h2');
+  s0.fetch(uCamel);
+  await new Promise(r => setImmediate(r));
+  const u1 = seen[1].input;
+  if (u1.searchParams.has('account_id') || u1.searchParams.get('accountId') !== 'other' || u1.hash !== '#h2') {
+    throw new Error('驼峰 accountId 已有不得覆盖、也不得再补：' + u1.href);
+  }
+
+  const req = new Request('http://localhost:5050/api/sessions?x=1#reqhash', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"a":1}',
+  });
+  s0.fetch(req);
+  await new Promise(r => setImmediate(r));
+  const r1 = seen[2].input;
+  if (!(r1 instanceof Request)) throw new Error('Request 对象应重建为 Request 传入');
+  if (r1.method !== 'POST' || r1.url.indexOf('account_id=abcd1234efgh') < 0 || r1.url.indexOf('#reqhash') < 0) {
+    throw new Error('Request 对象补账号/保留方法/hash 失败：' + r1.url);
+  }
+  if ((await r1.text()) !== '{"a":1}') throw new Error('Request 重建丢了 body');
+
+  s0.fetch('/api/sessions', { headers: { 'X-Phymathia-Account-Id': 'other' } });
+  await new Promise(r => setImmediate(r));
+  const h0 = seen[3];
+  if (String(h0.input).indexOf('account_id=') >= 0) throw new Error('显式账号头存在时不得再补 query');
+  if (new Headers(h0.init.headers).get('X-Phymathia-Account-Id') !== 'other') throw new Error('显式账号头丢失');
+
+  s0.fetch('/api/models/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_id: 'other', prompt: 'x' }) });
+  await new Promise(r => setImmediate(r));
+  if (String(seen[4].input).indexOf('account_id=') >= 0) throw new Error('body 已带 account_id 时不得再补 query（防冲突）');
+  return true;
+});
+
+check('多账号：fetch 包装 Request 只读按最终方法拦、safe POST 放行、Storage-Corrupt 旁路', async () => {
+  const seen = [];
+  let notified = 0;
+  const s0 = { console, URL, URLSearchParams, Headers, Request, Response, TextEncoder, TextDecoder, setTimeout: () => 0 };
+  s0.fetch = (input, init) => {
+    seen.push({ input, init });
+    return Promise.resolve(new Response('{}', { status: 200, headers: { 'X-Phymathia-Storage-Corrupt': '1' } }));
+  };
+  s0.window = s0;
+  s0.innerWidth = 1200;
+  s0.localStorage = {
+    getItem: (k) => ({ phymathia_account: 'abcd1234efgh', phymathia_browse_active: 'abcd1234efgh', phymathia_browse_return: 'default' })[k] || null,
+    setItem() {}, removeItem() {}, length: 0, key: () => null,
+  };
+  s0.document = { documentElement: { setAttribute() {} } };
+  s0.phyNotifyStorageAlert = () => { notified++; };
+  vm.createContext(s0);
+  vm.runInContext(fs.readFileSync('src/static/js/config.js', 'utf8'), s0, { filename: 'config.js' });
+  const blocker = await s0.fetch(new Request('http://localhost:5050/api/kv/x', { method: 'GET' }), { method: 'POST', body: '{}' });
+  if (blocker.status !== 403) throw new Error('Request GET + init POST 应按最终方法判为写点并拦');
+  if (seen.length !== 0) throw new Error('被拦请求不得发包');
+  const safe = await s0.fetch(new Request('http://localhost:5050/api/models/list', { method: 'POST', body: '{}' }));
+  if (safe.status !== 200) throw new Error('safe POST 白名单应放行');
+  if (!seen[0] || !seen[0].input.headers || seen[0].input.headers.get('X-Phymathia-Readonly') !== '1') {
+    throw new Error('放行的 Request 应挂只读头');
+  }
+  if (String(seen[0].input.url).indexOf('account_id=abcd1234efgh') < 0) throw new Error('safe Request 应补账号');
+  await new Promise(r => setImmediate(r));
+  if (notified !== 1) throw new Error('Storage-Corrupt 头应旁路通知横幅模块');
+  return true;
+});
+
+check('多账号：延迟队列/后台任务固化发起账号并显式携带（静态契约）', () => {
+  const cfg = fs.readFileSync('src/static/js/config.js', 'utf8');
+  if (!cfg.includes('function phyRunWithAccount') || !cfg.includes('phyCurrentAccountId')) throw new Error('config.js 缺账号冻结作用域 helper');
+  const checks = [
+    ['src/static/js/session-storage.js', ['X-Phymathia-Account-Id', 'prev.accountId', 'pending.accountId']],
+    ['src/static/js/graph-history.js', ['accountId: accountId', 'pending.accountId']],
+    ['src/static/js/tasks.js', ['accountId: opts.accountId || _taskCurrentAccountId()', 'phyRunWithAccount', 'X-Phymathia-Account-Id']],
+    ['src/static/js/send-queue.js', ['accountId: frozenAccount', 'phyRunWithAccount']],
+    ['src/static/js/harness-run.js', ['_harnessRunAccountId', 'X-Phymathia-Account-Id', 'meta.accountId = _harnessCurrentAccountId()']],
+    ['src/static/js/models.js', ['X-Phymathia-Account-Id', 'flushModelsSync(frozenAccount)']],
+    ['src/static/js/ui-backup.js', ['frozenAccount', 'storage-health?account_id=']],
+  ];
+  for (const [file, frags] of checks) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const frag of frags) if (!src.includes(frag)) throw new Error(file + ' 缺延迟队列账号固化：' + frag);
+  }
+  return true;
+});
+
 check('多账号：面板行渲染（当前徽标/default 拒删/当前可自删回 default/昵称转义）', () => {
   const row = sandbox.window._accountRowHtml;
   if (typeof row !== 'function') throw new Error('_accountRowHtml 未导出');

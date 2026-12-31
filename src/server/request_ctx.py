@@ -71,37 +71,149 @@ def _readonly_request(request: Request = None) -> bool:
 _ACCOUNT_GONE_HEADERS = {"X-Phymathia-Account-Gone": "1"}
 
 
-def _account_id(request: Request = None, payload: dict = None) -> str:
-    """请求的账号域：query account_id → body account_id → default。
+class RequestContextError(HTTPException):
+    """请求上下文错误：在 FastAPI 默认 detail 之外带可机读 code（与可选 cause）。
 
-    刻意**不回退 device_id**（accounts.py 模块注释有完整论证）：现有前端只在
-    一部分请求带 device_id（quiz-stats 的 kv 写带、读不带），拿它当账号键会让
-    读写分家。P2 前端落地前所有请求都落 default 账号＝与旧行为逐字节一致。
-
-    已删/不存在的账号一律 404：这是全部账号化路由的单一咽喉，ensure 闸门只拦
-    「经 _account_paths 的写」，而 kv_write 等存储原语自带 mkdir 会绕开它把已删
-    账号目录在磁盘上拼回来（真机抓出：任务列表的 tasks:global 自动保存踩中）。
-    两道判据（T186 2026-10-07 补第二道）：①有墓碑＝保留期内可恢复；②未登记且
-    无墓碑＝已被彻底删除（保留 0 天即删 / 墓碑到期清理之后，残留页面的自动保存
-    曾把账号连目录带注册表条目一起复活成幽灵空账号）。404 对 sendBeacon 无感、
-    对活人 tab 是明白话；恢复账号后两种状态都消失，请求自然恢复。default 无
-    墓碑可言、且是兜底落点，零开销直通。
+    main.py 注册专属 handler 输出 `{detail, code, cause?}`；直接挂进裸
+    FastAPI 测试 app（无专属 handler）时仍按父类 HTTPException 保留状态码。
     """
-    account = _account_id_raw(request, payload)
-    if account != accounts.DEFAULT_ACCOUNT:
-        if accounts.has_account_tombstone(account):
-            raise HTTPException(
-                status_code=404,
-                detail="该账号已删除（保留期内可在回收站恢复）",
-                headers=dict(_ACCOUNT_GONE_HEADERS),
-            )
-        if not accounts.is_registered(account):
-            raise HTTPException(
-                status_code=404,
-                detail="该账号不存在（已被彻底删除）",
-                headers=dict(_ACCOUNT_GONE_HEADERS),
-            )
+
+    def __init__(self, status_code: int, detail: str, *, code: str,
+                 cause: str | None = None, headers: dict | None = None):
+        super().__init__(status_code=status_code, detail=detail, headers=headers)
+        self.code = code
+        self.cause = cause
+
+    def envelope(self) -> dict:
+        body = {"detail": self.detail, "code": self.code}
+        if self.cause is not None:
+            body["cause"] = self.cause
+        return body
+
+
+# 账号 id 也可由请求头显式声明（A-10.5 / L5-38：query/body/header 三源统一校验）
+_ACCOUNT_HEADER = "x-phymathia-account-id"
+
+
+def _query_account_values(request: Request) -> list:
+    """收集 query 里显式出现的 account_id / accountId 全部值（含重复参数与空串）。"""
+    values = []
+    if request is None:
+        return values
+    try:
+        q = request.query_params
+    except Exception:
+        return values
+    if q is None:
+        return values
+    for key in ("account_id", "accountId"):
+        try:
+            if hasattr(q, "getlist"):
+                found = list(q.getlist(key) or [])
+            else:
+                found = []
+                v = q.get(key)
+                if v is not None:
+                    found = [v]
+        except Exception:
+            found = []
+        values.extend(found)
+    return values
+
+
+def _body_account_values(payload) -> list:
+    if not isinstance(payload, dict):
+        return []
+    values = []
+    for key in ("account_id", "accountId"):
+        if key in payload:
+            values.append(payload.get(key))
+    return values
+
+
+def _header_account_values(request: Request) -> list:
+    """收集 X-Phymathia-Account-Id 头（若显式出现，空串也算显式非法）。"""
+    if request is None:
+        return []
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return []
+    try:
+        v = headers.get(_ACCOUNT_HEADER)
+        if v is None:
+            v = headers.get("X-Phymathia-Account-Id")
+        if v is not None:
+            return [v]
+    except Exception:
+        return []
+    try:
+        if hasattr(headers, "keys"):
+            for k in headers.keys():
+                if str(k).lower() == _ACCOUNT_HEADER:
+                    return [headers.get(k)]
+    except Exception:
+        pass
+    return []
+
+
+def _ensure_account_live(account: str) -> None:
+    """非 default 账号必须已登记且不在墓碑期，否则 404＋墓碑头（前端自动切号）。"""
+    if account == accounts.DEFAULT_ACCOUNT:
+        return
+    if accounts.has_account_tombstone(account):
+        raise HTTPException(
+            status_code=404,
+            detail="该账号已删除（保留期内可在回收站恢复）",
+            headers=dict(_ACCOUNT_GONE_HEADERS),
+        )
+    if not accounts.is_registered(account):
+        raise HTTPException(
+            status_code=404,
+            detail="该账号不存在（已被彻底删除）",
+            headers=dict(_ACCOUNT_GONE_HEADERS),
+        )
+
+
+def resolve_request_account(request: Request = None, payload: dict = None) -> str:
+    """严格解析请求账号域（A-10.5 / L5-38）。
+
+    - 未显式传 account_id（query/body/header 均无）→ 兼容落 default；
+    - 显式传了但格式非法（非 str / 空串 / 带空白 / 不匹配白名单 / `_` 前缀）
+      → 400 `invalid_account_id`（不再悄悄洗成 default）；
+    - 多处同时传了规范化后不同的值 → 400 `account_mismatch`；
+    - 合法但已删/未注册的非 default 账号 → 404 ＋ X-Phymathia-Account-Gone。
+
+    刻意**不回退 device_id**（accounts.py 模块注释有完整论证）。这是全部账号化
+    路由的单一咽喉：ensure 闸门只拦「经 _account_paths 的写」，而 kv_write 等
+    存储原语自带 mkdir 会绕开它把已删账号目录拼回来；404 对活人 tab 是明白话，
+    前端读墓碑头自动切号；恢复账号后状态消失，请求自然恢复。default 无墓碑可言、
+    且是兜底落点，零开销直通。
+    """
+    values = []
+    values.extend(_query_account_values(request))
+    values.extend(_body_account_values(payload))
+    values.extend(_header_account_values(request))
+    if not values:
+        account = accounts.DEFAULT_ACCOUNT
+    else:
+        normalized = []
+        for raw in values:
+            if not accounts.is_valid_account_id(raw):
+                raise RequestContextError(
+                    400, "invalid account_id", code="invalid_account_id")
+            normalized.append(raw)
+        if len(set(normalized)) > 1:
+            raise RequestContextError(
+                400, "account_id mismatch across request sources",
+                code="account_mismatch")
+        account = normalized[0]
+    _ensure_account_live(account)
     return account
+
+
+def _account_id(request: Request = None, payload: dict = None) -> str:
+    """请求的账号域（严格解析见 resolve_request_account，保留旧名供路由调用）。"""
+    return resolve_request_account(request, payload)
 
 
 def _account_id_raw(request: Request = None, payload: dict = None) -> str:
@@ -138,8 +250,26 @@ _CANVAS_ANCHOR_KEYS = (
 
 
 def has_canvas_anchor(payload: dict) -> bool:
-    """prompt 新格式请求是否带画布锚——两端口共用的同源判据。"""
-    return any(payload.get(key) for key in _CANVAS_ANCHOR_KEYS)
+    """prompt 新格式请求是否带画布锚——两端口共用的同源判据。
+
+    L5-39：锚按类型与合法性判定，不再只看原始真值——branch_id 必须是非空
+    字符串，graph_path 必须是非空 dict 列表，workflow_context 必须是非空 dict。
+    """
+    if not isinstance(payload, dict):
+        return False
+    for key in _CANVAS_ANCHOR_KEYS:
+        value = payload.get(key)
+        if key in ("branch_id", "branchId"):
+            if isinstance(value, str) and value.strip():
+                return True
+        elif key in ("graph_path", "graphPath"):
+            if (isinstance(value, list) and value
+                    and all(isinstance(item, dict) for item in value)):
+                return True
+        elif key in ("workflow_context", "workflowContext"):
+            if isinstance(value, dict) and value:
+                return True
+    return False
 
 
 def enforce_retired_linear_chat_gate(*, quick: bool, unanchored_prompt: bool,
@@ -148,15 +278,18 @@ def enforce_retired_linear_chat_gate(*, quick: bool, unanchored_prompt: bool,
     同样 410——保证「预览里能看到」与「真实请求能发出」是同一套边界。
     workflow_field 只进提示文案：chat 请求体叫 workflow_context、preview 的
     query 参数叫 workflow，两端口原文案逐字保留（T35 合并时零变化）。
+    410 响应统一带 `code='retired_linear_chat'` 与机读 `cause`（L5-39）。
     """
     if quick:
-        raise HTTPException(
-            status_code=410,
-            detail="quick 寒暄通道已随线性主聊天退役（2026-09-25），不再受理",
+        raise RequestContextError(
+            410,
+            "quick 寒暄通道已随线性主聊天退役（2026-09-25），不再受理",
+            code="retired_linear_chat", cause="quick",
         )
     if unanchored_prompt:
-        raise HTTPException(
-            status_code=410,
-            detail="无锚普通 prompt 已随线性主聊天退役（2026-09-25）："
-                   f"分支/苏格拉底请带 branch_id 或 graph_path，工作流请带 {workflow_field}",
+        raise RequestContextError(
+            410,
+            "无锚普通 prompt 已随线性主聊天退役（2026-09-25）："
+            f"分支/苏格拉底请带 branch_id 或 graph_path，工作流请带 {workflow_field}",
+            code="retired_linear_chat", cause="unanchored_prompt",
         )

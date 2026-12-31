@@ -106,10 +106,18 @@ function _queueWaitsForNode(item) {
 // 「发送」那一条链，画布上点节点生成撞上忙碌一律拒绝（toast「稍候再单独生成这个节点」）。
 // 现在它是通用的活儿队列——发送、工作流、单节点生成全从这儿过，忙时一律收下，
 // 轮到自己时把视图带回它所属的画布再原样跑一遍。
+function _queueCurrentAccountId() {
+  try {
+    if (typeof phyCurrentAccountId === 'function') return phyCurrentAccountId();
+  } catch (e) {}
+  return (typeof ACCOUNT_ID !== 'undefined' && ACCOUNT_ID) ? String(ACCOUNT_ID) : 'default';
+}
+
 function _enqueueSend(label, run, meta) {
   if (typeof run !== 'function') return false;
   const name = label || '请求';
   const opts = meta || {};
+  const frozenAccount = opts.accountId || _queueCurrentAccountId();
   const info = (typeof _taskSessionInfo === 'function')
     ? _taskSessionInfo()
     : { sessionId: '', sessionTitle: '' };
@@ -117,6 +125,7 @@ function _enqueueSend(label, run, meta) {
   // 轮到它时能自己找回去（会话寻址），不再像过去那样「一换画布整队被丢弃」。
   const task = (typeof _taskCreate === 'function')
     ? _taskCreate({
+        accountId: frozenAccount,
         kind: opts.kind || 'send',
         title: opts.title ? String(opts.title) : (opts.text ? String(opts.text) : name),
         state: 'waiting',
@@ -128,6 +137,8 @@ function _enqueueSend(label, run, meta) {
   _sendQueue.push({
     label: name,
     run,
+    // A-10.5：排队闭环执行时按发起账号走，不读轮到自己时的全局指针
+    accountId: frozenAccount,
     taskId: task ? task.id : null,
     sessionId: task ? task.sessionId : info.sessionId,
     dedupeKey: opts.dedupeKey || null,
@@ -246,15 +257,22 @@ async function _flushSendQueue() {
       if (_queueWaitsForNode(head)) break;
       const item = _sendQueue.shift();
       _renderQueueChip();
-      if (!(await _sendQueueReady(item))) continue;
-      try {
-        await item.run(item.taskId);
-        if (typeof _taskFinish === 'function') _taskFinish(item.taskId, 'done');
-      } catch (err) {
-        console.warn('Queued send failed:', item.label, err);
-        if (typeof _taskFinish === 'function') {
-          _taskFinish(item.taskId, 'error', (err && err.message) || '发送失败');
+      const runScoped = async () => {
+        if (!(await _sendQueueReady(item))) return;
+        try {
+          await item.run(item.taskId);
+          if (typeof _taskFinish === 'function') _taskFinish(item.taskId, 'done');
+        } catch (err) {
+          console.warn('Queued send failed:', item.label, err);
+          if (typeof _taskFinish === 'function') {
+            _taskFinish(item.taskId, 'error', (err && err.message) || '发送失败');
+          }
         }
+      };
+      if (typeof phyRunWithAccount === 'function' && item.accountId) {
+        await phyRunWithAccount(item.accountId, runScoped);
+      } else {
+        await runScoped();
       }
     }
   } finally {

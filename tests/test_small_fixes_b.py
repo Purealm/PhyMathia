@@ -273,12 +273,13 @@ class ContextPreviewGraphPathGuardTest(unittest.TestCase):
                 self.assertEqual(resp.status_code, 400, resp.text[:200])
                 self.assertEqual(resp.json()["detail"], "graph_path must be a list")
 
-    def test_malformed_json_still_410_and_valid_dict_list_still_passes(self):
+    def test_malformed_json_returns_400_and_valid_dict_list_still_passes(self):
         bad = self.base.client.get(
             "/api/context/preview",
             params={"prompt": "追问一下", "graph_path": "{不是 json"},
         )
-        self.assertEqual(bad.status_code, 410)
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json()["detail"], "graph_path must be valid JSON")
         ok = self.base.client.get(
             "/api/context/preview",
             params={

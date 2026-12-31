@@ -386,7 +386,9 @@ let _graphHistoryMirrorPending = null;
 
 function _scheduleGraphHistoryMirror(sid, envelope) {
   if (!sid || !envelope || !Array.isArray(envelope.e) || !envelope.e.length) return;
-  _graphHistoryMirrorPending = { sid: sid, value: _graphHistoryMirrorEnvelopeSlim(envelope) };
+  // A-10.5：800ms 防抖延迟发送，入队即冻结发起账号，重放不读当时的全局指针
+  const accountId = (typeof phyCurrentAccountId === 'function') ? phyCurrentAccountId() : 'default';
+  _graphHistoryMirrorPending = { sid: sid, value: _graphHistoryMirrorEnvelopeSlim(envelope), accountId: accountId };
   if (_graphHistoryMirrorTimer) clearTimeout(_graphHistoryMirrorTimer);
   _graphHistoryMirrorTimer = setTimeout(_flushGraphHistoryMirror, 800);
 }
@@ -402,7 +404,10 @@ function _flushGraphHistoryMirror() {
   try {
     fetch('/api/kv/graph_history:' + pending.sid, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Phymathia-Account-Id': pending.accountId || 'default',
+      },
       body: JSON.stringify({ value: pending.value }),
     }).catch(function () { /* 镜像失败静默：下次保存会再镜像 */ });
   } catch (e) { /* 同上 */ }

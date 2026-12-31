@@ -42,7 +42,7 @@ from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/
 from server import llm_transport  # noqa: E402  共享层：统一传输错误信封异常处理器（05B）
 from server import usage_stats  # noqa: E402  共享层：token 用量与缓存命中计量落盘
 
-from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, storage, trash  # noqa: F401
+from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, request_ctx, storage, trash  # noqa: F401
 from server.config import DATA_DIR, ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS  # noqa: E402
 from server.knowledge import _dedupe_knowledge_file
 from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
@@ -457,6 +457,16 @@ async def _storage_read_error_handler(request: Request, exc: json_io.StorageRead
             "path": Path(exc.path).name,
         },
         headers={"X-Phymathia-Storage-Corrupt": "1"},
+    )
+
+
+@app.exception_handler(request_ctx.RequestContextError)
+async def _request_context_error_handler(request: Request, exc: request_ctx.RequestContextError):
+    """账号严格校验 400 / 线性退役 410 统一结构化信封：保留 HTTPException 头。"""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=exc.envelope(),
+        headers=exc.headers,
     )
 
 

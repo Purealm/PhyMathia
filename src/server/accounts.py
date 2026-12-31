@@ -91,6 +91,18 @@ class AccountPaths:
     skills_dir: Path
 
 
+def is_valid_account_id(value) -> bool:
+    """严格账号 id 格式判据：显式传入的账号必须原样命中白名单。
+
+    非 str、空串、首尾或中间带空白、超长、非法字符、`^_` 保留前缀一律 False；
+    与 validate_account_id 的宽容消毒不同，请求咽喉用它把显式非法值判成 400，
+    不再悄悄洗成 default。
+    """
+    if not isinstance(value, str):
+        return False
+    return bool(_ACCOUNT_ID_RE.fullmatch(value)) and not value.startswith("_")
+
+
 def validate_account_id(value) -> str:
     """账号 id 白名单消毒：非法/空值一律回 DEFAULT（与 session id 同防线口径：
     id 直接拼文件路径，杜绝路径分隔符与 Windows 反斜杠穿越）。
@@ -485,7 +497,7 @@ def set_trash_retention(account_id: str, days) -> dict:
 
 __all__ = [
     "DEFAULT_ACCOUNT", "DEFAULT_ACCOUNT_NAME", "AccountPaths",
-    "validate_account_id", "users_dir", "registry_path", "resolve_paths",
+    "validate_account_id", "is_valid_account_id", "users_dir", "registry_path", "resolve_paths",
     "ensure_account", "load_registry", "save_registry", "get_account", "is_registered",
     "register_account", "rename_account", "set_allow_browse", "can_browse",
     "remove_account", "restore_entry", "forget_ensured", "has_account_tombstone",

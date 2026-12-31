@@ -261,9 +261,19 @@ def _normalize_chat_routing_fields(payload: dict) -> dict:
     for item in graph_path:
         if not isinstance(item, dict):
             raise HTTPException(status_code=400, detail="each item of graph_path must be an object")
-    workflow_context = normalize_workflow_context(
-        payload.get("workflow_context") or payload.get("workflowContext") or {}
-    )
+    workflow_raw = None
+    for key in ("workflow_context", "workflowContext"):
+        if key not in payload:
+            continue
+        raw = payload.get(key)
+        if raw is None:
+            continue  # 缺省同义：无 workflow_context
+        if not isinstance(raw, dict):
+            # L5-39：非 dict（含 ""/str/int/list）直接 400，绝不洗空绕过画布锚
+            raise HTTPException(status_code=400, detail="workflow_context must be an object")
+        if workflow_raw is None:
+            workflow_raw = raw
+    workflow_context = normalize_workflow_context(workflow_raw or {})
     wf_stats = usage_stats.normalize_wf(payload.get("wf_stats") or payload.get("wfStats"))
     return {
         "session_bucket": session_bucket,
@@ -499,18 +509,31 @@ async def api_models_chat(request: Request):
     """
     payload = await _parse_json_object(request)
 
-    # 线性主聊天退役硬门禁（2026-09-25，见 docs/dev/linear-chat-retired.md）：
-    # prompt 新格式必须带画布锚——分支/苏格拉底（branch_id / graph_path）或
-    # 工作流（workflow_context）；quick 寒暄同属线性语义，即便带锚也拒绝
-    # （前端寒暄通道已随线性退役，此处只防外部直调）。messages 直传不受影响
-    # （整个门禁包在 prompt 判断内）。2026-10-25 T35 起判据与文案收编进
-    # request_ctx、与 /api/context/preview 同源——加第三种锚只改 _CANVAS_ANCHOR_KEYS。
-    if payload.get("prompt"):
-        enforce_retired_linear_chat_gate(
-            quick=bool(payload.get("quick")),
-            unanchored_prompt=not has_canvas_anchor(payload),
-        )
-
+    # 顺序（A-10.5 / L5-39）：先形状校验＋规范化路由/锚字段，再判无条件退役门禁。
+    # 门禁（2026-09-25，见 docs/dev/linear-chat-retired.md，2026-10-25 T35 收编进
+    # request_ctx、与 /api/context/preview 同源）：
+    # - quick 寒暄属线性语义，无论是否带 prompt/锚一律 410；
+    # - prompt 新格式必须带画布锚（branch_id / graph_path / workflow_context）；
+    # - messages 直传不受 prompt 门禁影响（但 quick 仍拒）。
+    # 非 dict 的 workflow_context 在规范化里直接 400，不再洗空绕过锚判据。
+    _routing = _normalize_chat_routing_fields(payload)
+    session_bucket = _routing["session_bucket"]
+    branch_id = _routing["branch_id"]
+    branch_type = _routing["branch_type"]
+    source_module = _routing["source_module"]
+    parent_id = _routing["parent_id"]
+    graph_path = _routing["graph_path"]
+    workflow_context = _routing["workflow_context"]
+    wf_stats = _routing["wf_stats"]
+    prompt = payload.get("prompt", "")
+    enforce_retired_linear_chat_gate(
+        quick=bool(payload.get("quick")),
+        unanchored_prompt=bool(prompt) and not has_canvas_anchor({
+            "branch_id": branch_id,
+            "graph_path": graph_path,
+            "workflow_context": workflow_context,
+        }),
+    )
 
     provider = str(payload.get("provider", "") or "").strip()
     model_name = str(payload.get("model", "") or "").strip()
@@ -550,17 +573,7 @@ async def api_models_chat(request: Request):
         raise _local_chat_http_error(400, "模型名称不能为空，请先选择模型或配置 model_config_id", code="invalid_params")
 
     # 构建消息列表
-    prompt = payload.get("prompt", "")
     session_id = payload.get("session_id", "")
-    _routing = _normalize_chat_routing_fields(payload)
-    session_bucket = _routing["session_bucket"]
-    branch_id = _routing["branch_id"]
-    branch_type = _routing["branch_type"]
-    source_module = _routing["source_module"]
-    parent_id = _routing["parent_id"]
-    graph_path = _routing["graph_path"]
-    workflow_context = _routing["workflow_context"]
-    wf_stats = _routing["wf_stats"]
     socratic_mode = "answer"  # 显式初始化：此前靠三个前缀分支隐式保证，漏一个分支就 NameError
     socratic_ref = branch_id or session_id
     # 画像注入快照（角标用）：在函数作用域先声明——messages 旧格式不进入

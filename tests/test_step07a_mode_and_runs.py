@@ -164,8 +164,24 @@ class TestStep07AModeAndToolsIntegration(unittest.TestCase):
 
 class TestStep07ARunRegistry(unittest.TestCase):
     def setUp(self):
+        import tempfile
+        import server.config as server_config
+        from server import accounts
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self._cfg_patch = mock.patch.object(server_config, "DATA_DIR", Path(self._tmp.name))
+        self._cfg_patch.start()
+        accounts._ENSURED.clear()
+        accounts.register_account("alice", name="Alice")
+        accounts.register_account("bob", name="Bob")
         self.client = _make_client()
         harness_api._RUN_REGISTRY.clear()
+
+    def tearDown(self):
+        from server import accounts
+        accounts._ENSURED.clear()
+        self._cfg_patch.stop()
+        self._tmp.cleanup()
 
     def test_server_ignores_client_run_id_and_isolates_accounts(self):
         rec1 = harness_api._register_run({"run_id": "run_hijack", "target_canvas_id": "c1"}, account="alice")

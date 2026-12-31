@@ -603,7 +603,14 @@ let harnessLastAppliedReport = null;
     if (activeRunId) {
       window.__currentHarnessRunId = '';
       try {
-        fetch('/api/harness/runs/' + encodeURIComponent(activeRunId) + '/cancel', { method: 'POST' })
+        let cancelAccount = '';
+        try {
+          const tracked = JSON.parse(localStorage.getItem('phymathia_active_harness_runs') || '{}');
+          cancelAccount = (tracked && tracked[activeRunId] && tracked[activeRunId].accountId) || '';
+        } catch (e) {}
+        const cancelInit = { method: 'POST' };
+        if (cancelAccount) cancelInit.headers = { 'X-Phymathia-Account-Id': String(cancelAccount) };
+        fetch('/api/harness/runs/' + encodeURIComponent(activeRunId) + '/cancel', cancelInit)
           .then(() => { if (restoredRun && typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns(); })
           .catch(() => { if (restoredRun && typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns(); });
       } catch (e) {}

@@ -86,14 +86,21 @@ class GateIsomorphismTest(unittest.TestCase):
                 self.assertEqual(out["count"], len(out["messages"]))
                 self.assertGreaterEqual(out["count"], 2)
 
-    def test_malformed_graph_path_is_treated_as_no_anchor(self):
-        """坏掉的 graph_path JSON 退化成空 → 没有锚 → 带 prompt 必须 410。
-
-        不能因为解析失败就把请求放过去：那是「解析出错 = 当作有权限」的经典写法。
-        """
+    def test_malformed_graph_path_is_rejected_400(self):
+        """L5-39：坏掉的 graph_path JSON 直接 400，与 chat 同口径（不再退化成无锚 410）。"""
         e = _http_exception_of(_call(prompt="追问一下", graph_path="{不是 json"))
         self.assertIsNotNone(e)
+        self.assertEqual(e.status_code, 400)
+        self.assertEqual(e.detail, "graph_path must be valid JSON")
+
+    def test_quick_without_prompt_still_410_with_code_and_cause(self):
+        e = _http_exception_of(_call(quick=1))
+        self.assertIsNotNone(e)
         self.assertEqual(e.status_code, 410)
+        self.assertEqual(getattr(e, "code", None), "retired_linear_chat")
+        self.assertEqual(getattr(e, "cause", None), "quick")
+        e2 = _http_exception_of(_call(prompt="讲讲梯度"))
+        self.assertEqual(getattr(e2, "cause", None), "unanchored_prompt")
 
     def test_chat_endpoint_agrees_on_every_case(self):
         """**同一条输入，两个端点必须给出同一个判决。**
