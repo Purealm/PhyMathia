@@ -17,7 +17,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import accounts, continent, context, graph_merge, json_io, profile, storage, trash
+from . import accounts, continent, context, graph_merge, json_io, knowledge, profile, storage, trash
 from .context import _delete_socratic_state, _graph_message_summary, merge_message_lists
 from .knowledge import _delete_items_by_session
 from .request_ctx import _account_id, _account_id_raw, _account_paths, _parse_json_object
@@ -526,7 +526,8 @@ def _delete_session_sync(paths, account, session_id, msgs_path) -> None:
         # 526：整条删除的独占知识登记墓碑（updater 内回调＝同持 _JSON_LOCK）——兄弟
         # 标签页残留副本推回被 POST 闸门拒收；回收站恢复随回写条目除名（trash 恢复链）
         _delete_items_by_session(paths.knowledge_path, session_id,
-                                 on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids))
+                                 on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids),
+                                 on_orphaned=lambda items: trash.capture_knowledge_items(paths, items))
         # 537：整删的独占公式同款登记（回收站恢复随回写除名）
         _delete_items_by_session(paths.formulas_path, session_id,
                                  on_removed=lambda ids: trash.formula_tombstone_register(paths, ids))  # T146: sessionIds 感知删除
@@ -631,13 +632,15 @@ async def api_clear_all_sessions(request: Request = None):
 
         def _wipe_knowledge(data):
             trash.knowledge_tombstone_register(paths, list(data.keys()))
+            knowledge.bump_sync_revision(paths.account, "knowledge")
             return {}
 
         def _wipe_formulas(data):
             trash.formula_tombstone_register(paths, list(data.keys()))
+            knowledge.bump_sync_revision(paths.account, "formula")
             return {}
 
-        _CLEARABLE_KV_META_FILES = ("socratic.json", "mem.json", "quiz.json", "continent.json")
+        _CLEARABLE_KV_META_FILES = ("socratic.json", "mem.json", "quiz.json", "continent.json", "ksync.json")
 
         with storage._JSON_LOCK:
             if paths.messages_dir.is_dir():
@@ -743,19 +746,25 @@ async def api_trash_account_purge(stone_id: str):
 @router.post("/api/trash/{item_id}/restore")
 async def api_trash_restore(item_id: str, request: Request = None):
     paths = _account_paths(request)
-    try:
+
+    def _restore_and_rebuild():
+        # L5-44：回收站恢复是「读快照＋写库＋除碑＋删目录」整块磁盘活，此前同步压在
+        # 事件循环上；整块挪工作线程，事务顺序由 trash.restore_item 内同锁保证。
         sid = trash.restore_item(paths, item_id)
+        try:
+            restored_path = _get_messages_path(sid, paths.account)
+            if restored_path.exists():
+                storage.write_message_archive(sid, _read_json(restored_path, []), paths.account)
+        except (ValueError, OSError) as e:
+            logger.warning(f"trash restore: rebuild archive for {sid} failed: {e}")
+        return sid
+
+    try:
+        sid = await asyncio.to_thread(_restore_and_rebuild)
     except KeyError:
         raise HTTPException(status_code=404, detail="回收站里没有这个条目")
     except trash.TrashConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    # 恢复带回消息文件时重建可读归档（删除/清空都会清归档，恢复不能只回一半）
-    try:
-        restored_path = _get_messages_path(sid, paths.account)
-        if restored_path.exists():
-            storage.write_message_archive(sid, _read_json(restored_path, []), paths.account)
-    except (ValueError, OSError) as e:
-        logger.warning(f"trash restore: rebuild archive for {sid} failed: {e}")
     return {"ok": True, "sessionId": sid}
 
 
@@ -1016,7 +1025,8 @@ async def api_clear_messages(session_id: str, request: Request = None):
                 logger.warning(f"clear fromMessage nodes failed for {session_id}: {e}")
             # 526：清空消息连带删掉的独占知识同样登记墓碑（口径与整删一致，见上）
             _delete_items_by_session(paths.knowledge_path, session_id,
-                                     on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids))
+                                     on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids),
+                                     on_orphaned=lambda items: trash.capture_knowledge_items(paths, items))
             # 537：整删的独占公式同款登记（回收站恢复随回写除名）
             _delete_items_by_session(paths.formulas_path, session_id,
                                      on_removed=lambda ids: trash.formula_tombstone_register(paths, ids))  # T146: sessionIds 感知删除
@@ -1082,14 +1092,20 @@ async def api_sync_digest(request: Request = None):
             "sessions": _stat_fp(paths.sessions_path),
             "messages": _dir_json_fp(paths.messages_dir),
             "knowledge": _stat_fp(paths.knowledge_path),
+            # L5-44：公式文件指纹此前不在摘要里——跨标签公式改动要等 15 秒全量拉取
+            # 才被感知；纳入后摘要变即触发全量同步（/sync 正常走 outbox 按需提交）
+            "formulas": _stat_fp(paths.formulas_path),
             "kvLayers": _kv_layers_fp(paths.account),
             "deletedSessions": _stat_fp(trash.deleted_registry_path(paths)),
             "deletedKnowledge": _stat_fp(trash.knowledge_deleted_registry_path(paths)),
             "deletedFormulas": _stat_fp(trash.formulas_deleted_registry_path(paths)),
+            "knowledgeRevision": str(knowledge.sync_revision(paths.account, "knowledge")),
+            "formulaRevision": str(knowledge.sync_revision(paths.account, "formula")),
         }
         digest = "|".join(f"{k}={parts[k]}" for k in (
-            "sessions", "messages", "knowledge", "kvLayers",
+            "sessions", "messages", "knowledge", "formulas", "kvLayers",
             "deletedSessions", "deletedKnowledge", "deletedFormulas",
+            "knowledgeRevision", "formulaRevision",
         ))
         return {"digest": digest, "parts": parts}
 

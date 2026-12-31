@@ -20,7 +20,7 @@ from .config import (
     resolve_level,
     validate_model_target,
 )
-from . import accounts
+from . import accounts, storage, trash
 from .accounts import DEFAULT_ACCOUNT
 from .context import _is_socratic_followup
 from .prompts import DESCRIBE_PROMPT, EXTRACT_PROMPT
@@ -413,6 +413,117 @@ def _summary_source_rank(item: dict) -> int:
     return 2
 
 
+# ====== sourceRefs 多来源指针与个人资产保护（A-8/L5-43，2026-12-31 步骤 09）======
+# 来源定位只认 sourceRefs:[{canvasId, nodeId}]（anchorSummary 只展示不定位，
+# sessionIds 仅过渡/统计）。删卡/删画布只摘死指针；所有来源都没了时，星标 /
+# 手改摘要 / 手动新建项保留为个人资产（sourceRefs:[] 合法），纯自动未碰项移入
+# 带保留期回收站（可恢复）。旧条目无 sourceRefs 字段的读兼容：按 sessionId +
+# nodeId 派生（迁移只按可证明显式关系，不按标题文本猜卡）。
+_SOURCE_REF_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+_MAX_SOURCE_REFS = 64
+
+
+def normalize_source_refs(raw):
+    """把 sourceRefs 归一为 [{canvasId, nodeId}]；形状非法返回 None（调用方拒收）。
+
+    缺失/None → []（合法空表：个人资产）。项必须是 dict，canvasId 必填且过
+    白名单（拼路径/索引安全），nodeId 可空串；同 (canvasId,nodeId) 去重保序。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > _MAX_SOURCE_REFS:
+        return None
+    out, seen = [], set()
+    for ref in raw:
+        if not isinstance(ref, dict):
+            return None
+        cid = ref.get("canvasId")
+        if cid is None:
+            cid = ref.get("canvas_id")
+        nid = ref.get("nodeId")
+        if nid is None:
+            nid = ref.get("node_id", "")
+        if nid is None:
+            nid = ""
+        if not isinstance(cid, str) or not _SOURCE_REF_ID_RE.match(cid):
+            return None
+        if not isinstance(nid, str) or (nid and not _SOURCE_REF_ID_RE.match(nid)):
+            return None
+        key = (cid, nid)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"canvasId": cid, "nodeId": nid})
+    return out
+
+
+def _item_source_refs(item: dict):
+    """条目的来源指针（不含迁移写回）：优先 sourceRefs；旧条目按 sessionId 派生。"""
+    if not isinstance(item, dict):
+        return []
+    if "sourceRefs" in item:
+        refs = normalize_source_refs(item.get("sourceRefs"))
+        return refs if refs is not None else []
+    sid = str(item.get("sessionId") or "")
+    if sid and _SOURCE_REF_ID_RE.match(sid):
+        nid = str(item.get("nodeId") or "")
+        if nid and not _SOURCE_REF_ID_RE.match(nid):
+            nid = ""
+        return [{"canvasId": sid, "nodeId": nid}]
+    return []
+
+
+def _merge_source_refs(*ref_lists) -> list:
+    out, seen = [], set()
+    for refs in ref_lists:
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if not isinstance(ref, dict):
+                continue
+            cid, nid = ref.get("canvasId"), ref.get("nodeId") or ""
+            if not isinstance(cid, str) or not cid:
+                continue
+            key = (cid, str(nid))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"canvasId": cid, "nodeId": str(nid)})
+    return out
+
+
+def _is_personal_knowledge(item: dict) -> bool:
+    """个人资产：星标 / 手改摘要(summarySource=manual) / 手动新建(source=manual)。
+
+    来源全部消失时这类条目不自动清理（保留为 sourceRefs:[] 的个人资产），
+    纯自动未碰项才进带保留期回收站（L5-43）。"""
+    if not isinstance(item, dict):
+        return False
+    if item.get("starred") is True:
+        return True
+    if str(item.get("summarySource") or "") == "manual":
+        return True
+    if str(item.get("source") or "") == "manual":
+        return True
+    return item.get("manual") is True
+
+
+def _knowledge_item_ts(item):
+    """知识条目时间戳：updatedAt 优先、缺省回退 createdAt（526 墓碑闸门口径）。"""
+    if not isinstance(item, dict):
+        return None
+    for field in ("updatedAt", "createdAt"):
+        raw = item.get(field)
+        if raw is None:
+            continue
+        try:
+            ts = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if ts > 0:
+            return ts
+    return None
+
+
 def _dedupe_knowledge(data) -> dict:
     """按规范化标题合并重复知识点（T146 起跨会话全局合并，不再按会话硬分区——
     实测 86 条同名概念重复跨 15 会话，知识面板时间线越积越重复）。
@@ -487,6 +598,18 @@ def _dedupe_knowledge(data) -> dict:
             keep["sessionIds"] = sids
         if not str(keep.get("sessionId") or "") and sids:
             keep["sessionId"] = sids[0]
+        # 步骤 09：来源指针取并集、星标个人资产标记不丢（任一组员星标即保留）
+        # 只并显式带 sourceRefs 的组员（旧条目无该字段不凭空造，保迁移前口径）
+        ref_lists = []
+        for _, it in group:
+            if "sourceRefs" in it:
+                refs = normalize_source_refs(it.get("sourceRefs"))
+                if refs is not None:
+                    ref_lists.append(refs)
+        if "sourceRefs" in keep or ref_lists:
+            keep["sourceRefs"] = _merge_source_refs(*ref_lists)
+        if any(it.get("starred") for _, it in group):
+            keep["starred"] = True
         for item_id, _ in group:
             if item_id != keep_id:
                 remove_ids.append(item_id)
@@ -1024,10 +1147,14 @@ def _add_formulas_from_items(items: list, session_id: str, descriptions: dict = 
         return _dedupe_formula_map(data) if count or changed else None
 
     _mutate_json(accounts.resolve_paths(account).formulas_path, updater)
+    # 步骤 09：AI 入库直写公式库也算库存变化——递增 formula revision，让前端
+    # 的「sinceRevision/baseRevision」同步能感知服务端侧的新增（不只 /sync 写入）
+    if count or changed:
+        bump_sync_revision(account, "formula")
     return count
 
 
-def _delete_items_by_session(path: Path, session_id: str, on_removed=None) -> int:
+def _delete_items_by_session(path: Path, session_id: str, on_removed=None, on_orphaned=None) -> int:
     """sessionIds 感知的按会话删除（T146）：条目从该会话的归属里摘除，
     还有别的归属就把主 sessionId 改到剩余归属（孤儿闸门要求 sessionId 指向
     活会话），一个归属都不剩才整条删除。返回受影响条数。
@@ -1035,9 +1162,17 @@ def _delete_items_by_session(path: Path, session_id: str, on_removed=None) -> in
     on_removed(整条删除的 id 列表)：在 updater 内回调（同持全局 _JSON_LOCK）。
     526 起调用方在此登记知识墓碑——删会话连带删掉的独占条目与单条 DELETE 走
     同一条「删得掉」防线，兄弟标签页残留副本推回时被 POST 闸门拒收；回收站
-    恢复链（trash._restore_payload_data）对回写条目按需除名。"""
+    恢复链（trash._restore_payload_data）对回写条目按需除名。
+
+    步骤 09（sourceRefs 生命周期，L5-43）：带 sourceRefs 的条目改为「只摘死
+    指针」——删画布只移除该画布的 sourceRef，其他来源仍在则保留；来源全没了
+    时，个人资产（星标/手改摘要/手动新建）保留为 `sourceRefs: []` 不删，纯
+    自动未碰项移除并经 on_orphaned({id: item}) 回调移入回收站（调用方负责
+    快照；未传 on_orphaned 时等同直接删除）。无 sourceRefs 字段的旧条目走原
+    「sessionIds 归属」口径（旧孤儿闸门过渡期只在旧兼容入口）。"""
     affected = []
     removed_ids = []
+    orphaned_items = {}
 
     def updater(data):
         nonlocal affected
@@ -1047,28 +1182,54 @@ def _delete_items_by_session(path: Path, session_id: str, on_removed=None) -> in
         for key, item in list(data.items()):
             if not isinstance(item, dict):
                 continue
+            has_refs_field = "sourceRefs" in item
+            refs = normalize_source_refs(item.get("sourceRefs")) if has_refs_field else None
+            if has_refs_field and refs is None:
+                refs = []
             sids, seen = [], set()
             for sid in [item.get("sessionId"), *(item.get("sessionIds") or [])]:
                 s = str(sid or "")
                 if s and s not in seen:
                     seen.add(s)
                     sids.append(s)
-            if session_id not in sids:
+            ref_hit = bool(refs) and any(r.get("canvasId") == session_id for r in refs)
+            if session_id not in sids and not ref_hit:
                 continue
             rest = [s for s in sids if s != session_id]
-            if rest:
-                item["sessionId"] = rest[0]
-                if len(rest) > 1:
-                    item["sessionIds"] = rest
+            rest_refs = [r for r in (refs or []) if r.get("canvasId") != session_id]
+            if rest_refs or rest:
+                # 还有其他来源：只摘掉本画布的指针/归属
+                if rest:
+                    item["sessionId"] = rest[0]
+                    if len(rest) > 1:
+                        item["sessionIds"] = rest
+                    else:
+                        item.pop("sessionIds", None)
                 else:
+                    item.pop("sessionId", None)
                     item.pop("sessionIds", None)
+                if has_refs_field:
+                    item["sourceRefs"] = rest_refs
+                affected.append(key)
+                changed = True
+            elif has_refs_field and _is_personal_knowledge(item):
+                # 来源全没了的个人资产：保留为个人条目（sourceRefs:[] 合法）
+                item["sourceRefs"] = []
+                item.pop("sessionId", None)
+                item.pop("sessionIds", None)
+                affected.append(key)
+                changed = True
             else:
                 data.pop(key, None)
                 removed_ids.append(key)
-            affected.append(key)
-            changed = True
+                if has_refs_field:
+                    orphaned_items[key] = item
+                affected.append(key)
+                changed = True
         if removed_ids and on_removed:
             on_removed(removed_ids)
+        if orphaned_items and on_orphaned:
+            on_orphaned(orphaned_items)
         return data if changed else None
 
     _mutate_json(path, updater)
@@ -1165,6 +1326,640 @@ async def _describe_formulas(summary: str, formulas: list, knowledge_items: list
 
 
 
+# ====== 步骤 09（A-8 / L5-40,42~44）：知识/公式「离线草稿→联网盖章」同步回执 ======
+# 新接口 POST /api/knowledge/sync 与 POST /api/formulas/sync（旧 POST 保留兼容一版）。
+# 请求信封 {protocol:2, baseRevision, sinceRevision, ops:[{clientOpId, clientDraftId,
+# item, baseUpdatedAt}], deleted:{id:deletedAt}, restoreIds:[...]}；服务端在同一把
+# 账号锁内原子完成 ①restoreIds 除碑→upsert 打新 updatedAt ②deleted 登记墓碑并清
+# 删前旧副本 ③清洗/闸门/去重合并 ④无变化不写盘（T202）；⑤递增 revision 并写有界
+# clientOpId→回执幂等表（kv/meta/ksync.json，重启后重试不重复建条目）。
+# 回执 {ok, revision, fullSyncRequired, results[], upserts[], tombstones{}, removedIds[],
+# items?/formulas?}；results 逐条 status ∈ accepted/updated/merged/rejected + canonicalId
+# / mergedFromIds / canonicalItem / reasonCode / message。
+SYNC_PROTOCOL = 2
+KNOWLEDGE_ITEMS_MAX = 5000
+KNOWLEDGE_ITEM_MAX_BYTES = 256 * 1024
+FORMULAS_ITEMS_MAX = 5000
+FORMULA_LATEX_MAX_CHARS = 5000
+_SYNC_OPS_MAX = 300
+_SYNC_OPS_TTL_MS = 7 * 24 * 3600 * 1000
+_SYNC_META_KEYS = {"knowledge": "knowledge_sync_meta", "formula": "formula_sync_meta"}
+_SYNC_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class SyncRequestError(ValueError):
+    """同步信封形状非法（路由转 HTTP 400/413，detail 带 code）。"""
+
+    def __init__(self, message: str, status_code: int = 400, code: str = "invalid_sync_request"):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+def _parse_sync_envelope(payload, kind: str) -> dict:
+    if not isinstance(payload, dict):
+        raise SyncRequestError("同步请求必须是 JSON 对象")
+    proto = payload.get("protocol", SYNC_PROTOCOL)
+    if isinstance(proto, bool) or proto != SYNC_PROTOCOL:
+        raise SyncRequestError("同步协议版本不支持（protocol 须为 2）", code="invalid_sync_protocol")
+    ops = payload.get("ops", [])
+    if ops is None:
+        ops = []
+    if not isinstance(ops, list):
+        raise SyncRequestError("'ops' 必须是数组")
+    deleted = payload.get("deleted", {})
+    if deleted is None:
+        deleted = {}
+    if not isinstance(deleted, dict):
+        raise SyncRequestError("'deleted' 必须是对象")
+    restore_ids = payload.get("restoreIds", [])
+    if restore_ids is None:
+        restore_ids = []
+    if not isinstance(restore_ids, list):
+        raise SyncRequestError("'restoreIds' 必须是数组")
+    max_ops = KNOWLEDGE_ITEMS_MAX if kind == "knowledge" else FORMULAS_ITEMS_MAX
+    if len(ops) > max_ops:
+        raise SyncRequestError(
+            f"单次同步 {len(ops)} 条超过上限 {max_ops} 条，拒绝写入",
+            status_code=413, code="batch_too_large")
+
+    def _opt_int(name):
+        raw = payload.get(name)
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            raise SyncRequestError(f"'{name}' 必须是非负整数")
+        if isinstance(raw, int):
+            if raw < 0:
+                raise SyncRequestError(f"'{name}' 必须是非负整数")
+            return raw
+        if isinstance(raw, float) and raw.is_integer() and raw >= 0:
+            return int(raw)
+        raise SyncRequestError(f"'{name}' 必须是非负整数")
+
+    return {
+        "ops": ops,
+        "deleted": deleted,
+        "restore_ids": [x for x in restore_ids if isinstance(x, str) and _SYNC_ID_RE.match(x)],
+        "base_revision": _opt_int("baseRevision"),
+        "since_revision": _opt_int("sinceRevision"),
+    }
+
+
+def _sync_meta_read(account: str, kind: str) -> dict:
+    key = _SYNC_META_KEYS[kind]
+    raw = storage.kv_read(key, None, account)
+    meta = {"revision": 0, "ops": {}}
+    if isinstance(raw, dict):
+        rev = raw.get("revision")
+        if isinstance(rev, int) and not isinstance(rev, bool) and rev >= 0:
+            meta["revision"] = rev
+        ops = raw.get("ops")
+        if isinstance(ops, dict):
+            meta["ops"] = {k: v for k, v in ops.items()
+                           if isinstance(k, str) and isinstance(v, dict)}
+    return meta
+
+
+def _sync_meta_write(account: str, kind: str, meta: dict, now: int) -> None:
+    ops = meta.get("ops") or {}
+    cutoff = now - _SYNC_OPS_TTL_MS
+    kept = []
+    for k, v in ops.items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        try:
+            at = int(v.get("at") or 0)
+        except (TypeError, ValueError):
+            at = 0
+        if at >= cutoff:
+            kept.append((k, v, at))
+    kept.sort(key=lambda kv: kv[2])
+    if len(kept) > _SYNC_OPS_MAX:
+        kept = kept[-_SYNC_OPS_MAX:]
+    storage.kv_write(_SYNC_META_KEYS[kind], {
+        "revision": int(meta.get("revision") or 0),
+        "ops": {k: {"at": at, "result": v.get("result")} for k, v, at in kept},
+    }, account)
+
+
+def sync_revision(account: str, kind: str = "knowledge") -> int:
+    return int(_sync_meta_read(account, kind).get("revision") or 0)
+
+
+def bump_sync_revision(account: str, kind: str = "knowledge") -> int:
+    """旧写路径（legacy POST/DELETE/AI 入库/清空）变更库存后递增 revision。
+
+    在写路径锁内调用（与库存修改同一临界区）；返回新 revision。"""
+    now = int(time.time() * 1000)
+    meta = _sync_meta_read(account, kind)
+    meta["revision"] = int(meta.get("revision") or 0) + 1
+    _sync_meta_write(account, kind, meta, now)
+    return meta["revision"]
+
+
+def _deep_copy_json(obj):
+    return json.loads(json.dumps(obj, ensure_ascii=False))
+
+
+def _merge_knowledge_fields(keep: dict, incoming: dict, now: int) -> None:
+    """把 incoming 合并进 keep（就地）：摘要按来源保优、公式/来源指针/归属取并集、
+    星标 OR、缺失字段补齐，最后打服务端权威 updatedAt。手动合并与 /sync 共用。"""
+    inc_rank = _summary_source_rank(incoming)
+    keep_rank = _summary_source_rank(keep)
+    inc_summary = str(incoming.get("summary") or "").strip()
+    keep_summary = str(keep.get("summary") or "").strip()
+    if inc_summary and keep_summary != inc_summary:
+        if inc_rank < keep_rank or (inc_rank == keep_rank and len(inc_summary) > len(keep_summary)):
+            keep["summary"] = incoming["summary"]
+            keep["summarySource"] = incoming.get("summarySource") or "local"
+    elif not keep_summary and inc_summary:
+        keep["summary"] = incoming["summary"]
+        keep["summarySource"] = incoming.get("summarySource") or "local"
+    formulas, seen = [], set()
+    for src in (keep.get("formulas") or [], incoming.get("formulas") or []):
+        for f in src:
+            normalized = _normalize_formula(str(f))
+            if normalized and _looks_like_formula(normalized) and normalized not in seen:
+                seen.add(normalized)
+                formulas.append(normalized)
+    if formulas or "formulas" in keep or "formulas" in incoming:
+        keep["formulas"] = formulas
+    for field in ("anchorSummary", "moduleKey", "messageId", "nodeId", "concept"):
+        if not keep.get(field) and incoming.get(field):
+            keep[field] = incoming[field]
+    if incoming.get("tags"):
+        merged_tags, seen_t = [], set()
+        for t in list(keep.get("tags") or []) + list(incoming.get("tags") or []):
+            ts = str(t).strip()
+            if ts and ts not in seen_t:
+                seen_t.add(ts)
+                merged_tags.append(ts)
+        keep["tags"] = merged_tags[:12]
+    for field in ("category", "source"):
+        if not keep.get(field) and incoming.get(field):
+            keep[field] = incoming[field]
+    if "sourceRefs" in keep or "sourceRefs" in incoming:
+        refs_keep = normalize_source_refs(keep.get("sourceRefs")) if "sourceRefs" in keep else []
+        refs_inc = normalize_source_refs(incoming.get("sourceRefs")) if "sourceRefs" in incoming else []
+        keep["sourceRefs"] = _merge_source_refs(refs_keep or [], refs_inc or [])
+    sids = _merge_session_ids([("k", keep), ("i", incoming)])
+    if len(sids) > 1:
+        keep["sessionIds"] = sids
+    if not str(keep.get("sessionId") or "") and sids:
+        keep["sessionId"] = sids[0]
+    if incoming.get("starred") is True or keep.get("starred") is True:
+        keep["starred"] = True
+    keep["updatedAt"] = now
+
+
+def _knowledge_sync_apply_item(stock: dict, title_index: dict, item, now: int, tombstones: dict) -> dict:
+    """单条知识 op 的清洗/闸门/去重合并（就地改 stock）。返回不带 clientOpId 的结果。"""
+
+    def rej(code, message, cid=None):
+        return {"status": "rejected", "canonicalId": cid, "reasonCode": code, "message": message}
+
+    if not isinstance(item, dict):
+        return rej("invalid_shape", "条目必须是对象")
+    try:
+        raw_size = len(json.dumps(item, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        raw_size = KNOWLEDGE_ITEM_MAX_BYTES + 1
+    if raw_size > KNOWLEDGE_ITEM_MAX_BYTES:
+        return rej("oversize", f"单条条目超过 {KNOWLEDGE_ITEM_MAX_BYTES // 1024}KB 上限")
+    has_refs_key = "sourceRefs" in item
+    if has_refs_key:
+        refs = normalize_source_refs(item.get("sourceRefs"))
+        if refs is None:
+            return rej("invalid_source_ref", "sourceRefs 形状非法（需为 [{canvasId, nodeId}]）")
+    else:
+        refs = None
+    it = dict(item)
+    if refs is None:
+        refs = _item_source_refs(it)  # 旧字段过渡：sessionId(+nodeId) 派生显式指针
+    it["sourceRefs"] = refs
+    _strip_nonfinite_ts(it, now)
+    it["createdAt"] = _coerce_created_at(it.get("createdAt"), now)
+    if "updatedAt" in it:
+        coerced = _coerce_created_at(it.get("updatedAt"), 0)
+        if coerced and coerced > 0:
+            it["updatedAt"] = coerced
+        else:
+            it.pop("updatedAt", None)
+    if not _is_acceptable_knowledge_item(it):
+        return rej("not_knowledge_title", "标题不像知识点名称，未收入")
+    tkey = _normalize_knowledge_key(it.get("title", ""))
+    if not tkey:
+        return rej("not_knowledge_title", "缺少有效标题，未收入")
+    raw_id = it.get("id")
+    iid = raw_id if isinstance(raw_id, str) and _SYNC_ID_RE.match(raw_id) else ""
+    if not iid:
+        iid = "k_" + uuid.uuid4().hex[:12]
+    it["id"] = iid
+    ts = _knowledge_item_ts(it)
+    deleted_at = tombstones.get(iid)
+    if deleted_at is not None and ts is not None and ts <= deleted_at:
+        return rej("tombstoned", "该条目已被删除，不静默复活；如确需重建请作为新条目提交", cid=iid)
+    existing_id = title_index.get(tkey)
+    if existing_id and existing_id != iid and isinstance(stock.get(existing_id), dict):
+        keep = stock[existing_id]
+        _merge_knowledge_fields(keep, it, now)
+        return {"status": "merged", "canonicalId": existing_id, "mergedFromIds": [iid],
+                "canonicalItem": _deep_copy_json(keep)}
+    if iid in stock and isinstance(stock.get(iid), dict):
+        keep = stock[iid]
+        old_tkey = _normalize_knowledge_key(keep.get("title", ""))
+        if it.get("title") and tkey != old_tkey:
+            title_index.pop(old_tkey, None)
+            keep["title"] = it["title"]
+        _merge_knowledge_fields(keep, it, now)
+        title_index[tkey] = iid
+        return {"status": "updated", "canonicalId": iid, "canonicalItem": _deep_copy_json(keep)}
+    it["updatedAt"] = now
+    stock[iid] = it
+    title_index[tkey] = iid
+    return {"status": "accepted", "canonicalId": iid, "canonicalItem": _deep_copy_json(it)}
+
+
+def apply_knowledge_sync(account: str, payload) -> dict:
+    """POST /api/knowledge/sync 领域属主实现（路由薄壳）。"""
+    env = _parse_sync_envelope(payload, "knowledge")
+    paths = accounts.resolve_paths(account)
+    now = int(time.time() * 1000)
+    with storage._JSON_LOCK:
+        meta = _sync_meta_read(account, "knowledge")
+        rev_before = int(meta.get("revision") or 0)
+        meta_ops = meta["ops"]
+        tombstones = trash.knowledge_tombstone_read(paths)
+        tomb_before = dict(tombstones)
+        restore_ids = env["restore_ids"]
+        if restore_ids:
+            # ① 同锁先除碑，再 upsert（#637 升级为服务端原子动作，跨标签页无夹缝）
+            trash.knowledge_tombstone_unregister(paths, restore_ids)
+            tombstones = trash.knowledge_tombstone_read(paths)
+        if env["deleted"]:
+            # ② 客户端上报已删清单：补登记墓碑（登记后的整表同轮生效）
+            tombstones = trash.knowledge_tombstone_register(paths, env["deleted"])
+        tomb_changed = tombstones != tomb_before
+        results = []
+        removed_ids = []
+        upsert_ids = []
+        new_ops = {}
+        state = {"changed": False}
+
+        def updater(data):
+            stock = dict(_normalize_knowledge(data))
+            # 残留自愈：登记表里的 id 若仍活在库存且时间戳 ≤ 删除时刻，一并清掉
+            for key, deleted_at in list(tombstones.items()):
+                ts = _knowledge_item_ts(stock.get(key))
+                if ts is not None and ts <= deleted_at:
+                    stock.pop(key, None)
+                    removed_ids.append(key)
+                    state["changed"] = True
+            title_index = {}
+            for sid_key, sitem in stock.items():
+                if isinstance(sitem, dict):
+                    tk = _normalize_knowledge_key(sitem.get("title", ""))
+                    if tk and tk not in title_index:
+                        title_index[tk] = sid_key
+            for op in env["ops"]:
+                if not isinstance(op, dict):
+                    results.append({"clientOpId": "", "clientDraftId": "", "status": "rejected",
+                                    "canonicalId": None, "reasonCode": "invalid_shape",
+                                    "message": "op 必须是对象"})
+                    continue
+                raw_op_id = op.get("clientOpId")
+                op_id = raw_op_id if isinstance(raw_op_id, str) and _SYNC_ID_RE.match(raw_op_id) else ""
+                draft_id = op.get("clientDraftId") if isinstance(op.get("clientDraftId"), str) else ""
+                cached = meta_ops.get(op_id) or new_ops.get(op_id) if op_id else None
+                if cached is not None:
+                    res = dict(cached.get("result") or {})
+                    cid = res.get("canonicalId")
+                    if res.get("status") in ("accepted", "updated", "merged") and isinstance(stock.get(cid), dict):
+                        res["canonicalItem"] = _deep_copy_json(stock[cid])
+                    res["clientOpId"] = op_id
+                    res["clientDraftId"] = draft_id or res.get("clientDraftId") or ""
+                    results.append(res)
+                    if res.get("status") in ("accepted", "updated", "merged") and cid:
+                        upsert_ids.append(cid)
+                    continue
+                res = _knowledge_sync_apply_item(stock, title_index, op.get("item"), now, tombstones)
+                if res.get("status") != "rejected":
+                    state["changed"] = True
+                    cid = res.get("canonicalId")
+                    if cid:
+                        upsert_ids.append(cid)
+                full = {"clientOpId": op_id, "clientDraftId": draft_id, **res}
+                results.append(full)
+                if op_id:
+                    new_ops[op_id] = {"at": now,
+                                      "result": {k: v for k, v in full.items() if k != "canonicalItem"}}
+            if not state["changed"]:
+                return None
+            before_ids = set(stock)
+            stock = _dedupe_knowledge(stock)
+            for gone in before_ids - set(stock):
+                if gone not in removed_ids:
+                    removed_ids.append(gone)
+            return stock
+
+        final_stock = _mutate_json(paths.knowledge_path, updater)
+        if not isinstance(final_stock, dict):
+            final_stock = {}
+        for r in results:
+            cid = r.get("canonicalId")
+            if r.get("status") in ("accepted", "updated", "merged") and isinstance(final_stock.get(cid), dict):
+                r["canonicalItem"] = _deep_copy_json(final_stock[cid])
+        upserts = []
+        seen_up = set()
+        for cid in upsert_ids:
+            if cid in seen_up or not isinstance(final_stock.get(cid), dict):
+                continue
+            seen_up.add(cid)
+            upserts.append(_deep_copy_json(final_stock[cid]))
+        rev_after = rev_before + 1 if (state["changed"] or tomb_changed or restore_ids) else rev_before
+        if state["changed"] or tomb_changed or restore_ids or new_ops:
+            meta["revision"] = rev_after
+            meta["ops"].update(new_ops)
+            _sync_meta_write(account, "knowledge", meta, now)
+        base_rev = env["base_revision"]
+        full_sync = base_rev is None or base_rev != rev_before
+        resp = {
+            "ok": True,
+            "protocol": SYNC_PROTOCOL,
+            "revision": rev_after,
+            "fullSyncRequired": bool(full_sync),
+            "results": results,
+            "upserts": upserts,
+            "tombstones": trash.knowledge_tombstone_read(paths),
+            "removedIds": removed_ids,
+        }
+        if full_sync:
+            resp["items"] = _deep_copy_json(final_stock)
+        return resp
+
+
+def merge_knowledge_items(account: str, target_id: str, source_ids: list) -> dict:
+    """知识总览手动合并两条（A-8/L5-43）：来源指针/归属/公式取并集，摘要保优；
+    被并掉的来源 id 登记墓碑（防旧客户端把重复条目复活），回执带 mergedFromIds。"""
+    if not isinstance(target_id, str) or not _SYNC_ID_RE.match(target_id):
+        raise SyncRequestError("targetId 非法")
+    if not isinstance(source_ids, list):
+        raise SyncRequestError("sourceIds 必须是数组")
+    src_ids = [s for s in source_ids if isinstance(s, str) and _SYNC_ID_RE.match(s) and s != target_id]
+    paths = accounts.resolve_paths(account)
+    now = int(time.time() * 1000)
+    merged_removed = []
+    with storage._JSON_LOCK:
+        def updater(data):
+            stock = dict(_normalize_knowledge(data))
+            target = stock.get(target_id)
+            if not isinstance(target, dict):
+                raise SyncRequestError("要合并到的目标知识点不存在", status_code=404, code="target_not_found")
+            for sid in src_ids:
+                src = stock.get(sid)
+                if not isinstance(src, dict):
+                    continue
+                _merge_knowledge_fields(target, src, now)
+                stock.pop(sid, None)
+                merged_removed.append(sid)
+            if not merged_removed:
+                return None
+            tkey = _normalize_knowledge_key(target.get("title", ""))
+            for other_id, other in list(stock.items()):
+                if other_id == target_id or not isinstance(other, dict):
+                    continue
+                if tkey and _normalize_knowledge_key(other.get("title", "")) == tkey:
+                    _merge_knowledge_fields(target, other, now)
+                    stock.pop(other_id, None)
+                    merged_removed.append(other_id)
+            return stock
+
+        final = _mutate_json(paths.knowledge_path, updater)
+        if merged_removed:
+            trash.knowledge_tombstone_register(paths, merged_removed)
+            rev = bump_sync_revision(account, "knowledge")
+        else:
+            rev = sync_revision(account, "knowledge")
+        item = final.get(target_id) if isinstance(final, dict) else None
+        return {"ok": True, "canonicalId": target_id, "mergedFromIds": merged_removed,
+                "revision": rev, "item": _deep_copy_json(item) if isinstance(item, dict) else None}
+
+
+# ---- 公式 /sync ----
+
+def _merge_formula_fields(existing: dict, it: dict, now: int) -> bool:
+    """把 incoming 公式字段并入 existing（就地）：meaningSource=model 优先覆盖、
+    缺失字段补齐、sessionIds 并集。返回是否发生变化。"""
+    changed = False
+    incoming_source = str(it.get("meaningSource") or "local")
+    existing_source = str(existing.get("meaningSource") or "local")
+    incoming_meaning = str(it.get("meaning") or "").strip()
+    if incoming_meaning and (incoming_source == "model" or existing_source != "model") \
+            and existing.get("meaning") != incoming_meaning[:200]:
+        existing["meaning"] = incoming_meaning[:200]
+        existing["meaningSource"] = incoming_source
+        changed = True
+    for key in ("concept", "topic", "related", "messageId", "moduleKey", "nodeId"):
+        value = it.get(key)
+        if value and not existing.get(key):
+            existing[key] = value
+            changed = True
+    it_sid = str(it.get("sessionId") or "")
+    if it_sid and it_sid != existing.get("sessionId") and it_sid not in (existing.get("sessionIds") or []):
+        existing["sessionIds"] = _merge_session_ids(
+            [("keep", existing), ("new", {"sessionId": it_sid})])
+        changed = True
+    if changed:
+        existing["updatedAt"] = now
+    return changed
+
+
+def _formula_created_ts(item):
+    if not isinstance(item, dict):
+        return None
+    try:
+        ts = int(item.get("createdAt"))
+    except (TypeError, ValueError):
+        return None
+    return ts if ts > 0 else None
+
+
+def _formula_sync_apply_item(stock: dict, formula_index: dict, item, now: int, tombstones: dict) -> dict:
+    """单条公式 op（就地改 stock）。返回不带 clientOpId 的结果。"""
+
+    def rej(code, message, cid=None):
+        return {"status": "rejected", "canonicalId": cid, "reasonCode": code, "message": message}
+
+    if not isinstance(item, dict):
+        return rej("invalid_shape", "公式条目必须是对象")
+    try:
+        raw_size = len(json.dumps(item, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        raw_size = KNOWLEDGE_ITEM_MAX_BYTES + 1
+    if raw_size > KNOWLEDGE_ITEM_MAX_BYTES:
+        return rej("oversize", f"单条公式超过 {KNOWLEDGE_ITEM_MAX_BYTES // 1024}KB 上限")
+    latex = _normalize_formula(str(item.get("latex") or ""))
+    if not latex or not _looks_like_formula(latex):
+        return rej("not_formula", "不像有效公式，未收入")
+    if len(latex) > FORMULA_LATEX_MAX_CHARS:
+        return rej("oversize", f"公式长度超过 {FORMULA_LATEX_MAX_CHARS} 字符上限")
+    it = dict(item)
+    it["latex"] = latex
+    raw_id = it.get("id")
+    fid = raw_id if isinstance(raw_id, str) and _SYNC_ID_RE.match(raw_id) else ("f_" + uuid.uuid4().hex[:12])
+    it["id"] = fid
+    created_at = _coerce_created_at(it.get("createdAt"), now)
+    it["createdAt"] = created_at
+    deleted_at = tombstones.get(fid)
+    if deleted_at is not None and created_at <= deleted_at:
+        return rej("tombstoned", "该公式已被删除，不静默复活；如确需重建请作为新公式提交", cid=fid)
+    fkey = _formula_key(latex)
+    existing_id = formula_index.get(fkey)
+    if existing_id and isinstance(stock.get(existing_id), dict):
+        keep = stock[existing_id]
+        _merge_formula_fields(keep, it, now)
+        if existing_id == fid:
+            return {"status": "updated", "canonicalId": existing_id,
+                    "canonicalItem": _deep_copy_json(keep)}
+        return {"status": "merged", "canonicalId": existing_id, "mergedFromIds": [fid],
+                "canonicalItem": _deep_copy_json(keep)}
+    if fid in stock and isinstance(stock.get(fid), dict) \
+            and _formula_key(stock[fid].get("latex") or "") != fkey:
+        return rej("invalid_shape", "公式 id 与既有条目冲突且 LaTeX 不同，未收入", cid=None)
+    it.update({
+        "concept": str(it.get("concept") or "")[:80],
+        "meaning": str(it.get("meaning") or "")[:200],
+        "meaningSource": it.get("meaningSource") or "local",
+        "topic": str(it.get("topic") or "")[:60],
+        "related": [str(t) for t in (it.get("related") or [])][:8],
+        "sessionId": it.get("sessionId", ""),
+        "messageId": it.get("messageId", ""),
+        "moduleKey": it.get("moduleKey", ""),
+        "nodeId": it.get("nodeId", ""),
+        "createdAt": created_at,
+        "updatedAt": now,
+    })
+    stock[fid] = it
+    formula_index[fkey] = fid
+    return {"status": "accepted", "canonicalId": fid, "canonicalItem": _deep_copy_json(it)}
+
+
+def apply_formula_sync(account: str, payload) -> dict:
+    """POST /api/formulas/sync 领域属主实现（路由薄壳）。"""
+    env = _parse_sync_envelope(payload, "formula")
+    paths = accounts.resolve_paths(account)
+    now = int(time.time() * 1000)
+    with storage._JSON_LOCK:
+        meta = _sync_meta_read(account, "formula")
+        rev_before = int(meta.get("revision") or 0)
+        meta_ops = meta["ops"]
+        tombstones = trash.formula_tombstone_read(paths)
+        tomb_before = dict(tombstones)
+        restore_ids = env["restore_ids"]
+        if restore_ids:
+            trash.formula_tombstone_unregister(paths, restore_ids)
+            tombstones = trash.formula_tombstone_read(paths)
+        if env["deleted"]:
+            tombstones = trash.formula_tombstone_register(paths, env["deleted"])
+        tomb_changed = tombstones != tomb_before
+        results = []
+        removed_ids = []
+        upsert_ids = []
+        new_ops = {}
+        state = {"changed": False}
+
+        def updater(data):
+            stock = dict(_normalize_formula_map(data))
+            for key, deleted_at in list(tombstones.items()):
+                ts = _formula_created_ts(stock.get(key))
+                if ts is not None and ts <= deleted_at:
+                    stock.pop(key, None)
+                    removed_ids.append(key)
+                    state["changed"] = True
+            formula_index = {}
+            for sid_key, sitem in stock.items():
+                if isinstance(sitem, dict):
+                    fk = _formula_key(sitem.get("latex") or "")
+                    if fk and fk not in formula_index:
+                        formula_index[fk] = sid_key
+            for op in env["ops"]:
+                if not isinstance(op, dict):
+                    results.append({"clientOpId": "", "clientDraftId": "", "status": "rejected",
+                                    "canonicalId": None, "reasonCode": "invalid_shape",
+                                    "message": "op 必须是对象"})
+                    continue
+                raw_op_id = op.get("clientOpId")
+                op_id = raw_op_id if isinstance(raw_op_id, str) and _SYNC_ID_RE.match(raw_op_id) else ""
+                draft_id = op.get("clientDraftId") if isinstance(op.get("clientDraftId"), str) else ""
+                cached = meta_ops.get(op_id) or new_ops.get(op_id) if op_id else None
+                if cached is not None:
+                    res = dict(cached.get("result") or {})
+                    cid = res.get("canonicalId")
+                    if res.get("status") in ("accepted", "updated", "merged") and isinstance(stock.get(cid), dict):
+                        res["canonicalItem"] = _deep_copy_json(stock[cid])
+                    res["clientOpId"] = op_id
+                    res["clientDraftId"] = draft_id or res.get("clientDraftId") or ""
+                    results.append(res)
+                    if res.get("status") in ("accepted", "updated", "merged") and cid:
+                        upsert_ids.append(cid)
+                    continue
+                res = _formula_sync_apply_item(stock, formula_index, op.get("item"), now, tombstones)
+                if res.get("status") != "rejected":
+                    state["changed"] = True
+                    cid = res.get("canonicalId")
+                    if cid:
+                        upsert_ids.append(cid)
+                full = {"clientOpId": op_id, "clientDraftId": draft_id, **res}
+                results.append(full)
+                if op_id:
+                    new_ops[op_id] = {"at": now,
+                                      "result": {k: v for k, v in full.items() if k != "canonicalItem"}}
+            if not state["changed"]:
+                return None
+            before_ids = set(stock)
+            cleaned = _dedupe_formula_map(stock)
+            for gone in before_ids - set(cleaned):
+                if gone not in removed_ids:
+                    removed_ids.append(gone)
+            return cleaned
+
+        final_stock = _mutate_json(paths.formulas_path, updater)
+        if not isinstance(final_stock, dict):
+            final_stock = {}
+        for r in results:
+            cid = r.get("canonicalId")
+            if r.get("status") in ("accepted", "updated", "merged") and isinstance(final_stock.get(cid), dict):
+                r["canonicalItem"] = _deep_copy_json(final_stock[cid])
+        upserts = []
+        seen_up = set()
+        for cid in upsert_ids:
+            if cid in seen_up or not isinstance(final_stock.get(cid), dict):
+                continue
+            seen_up.add(cid)
+            upserts.append(_deep_copy_json(final_stock[cid]))
+        rev_after = rev_before + 1 if (state["changed"] or tomb_changed or restore_ids) else rev_before
+        if state["changed"] or tomb_changed or restore_ids or new_ops:
+            meta["revision"] = rev_after
+            meta["ops"].update(new_ops)
+            _sync_meta_write(account, "formula", meta, now)
+        base_rev = env["base_revision"]
+        full_sync = base_rev is None or base_rev != rev_before
+        resp = {
+            "ok": True,
+            "protocol": SYNC_PROTOCOL,
+            "revision": rev_after,
+            "fullSyncRequired": bool(full_sync),
+            "results": results,
+            "upserts": upserts,
+            "tombstones": trash.formula_tombstone_read(paths),
+            "removedIds": removed_ids,
+        }
+        if full_sync:
+            resp["formulas"] = _deep_copy_json(final_stock)
+        return resp
+
+
 def _normalize_formula_map(data) -> dict:
     if isinstance(data, dict):
         if "items" in data:
@@ -1195,4 +1990,11 @@ __all__ = [
     "_local_extract_knowledge",
     "_ai_extract_knowledge", "_formula_module_key", "_add_formulas_from_items",
     "_extract_summary", "_describe_formulas", "_delete_items_by_session",
+    # 步骤 09（A-8）：sourceRefs/个人资产/同步回执与手动合并
+    "normalize_source_refs", "_item_source_refs", "_merge_source_refs",
+    "_is_personal_knowledge", "_knowledge_item_ts", "_merge_knowledge_fields",
+    "SYNC_PROTOCOL", "SyncRequestError", "apply_knowledge_sync", "apply_formula_sync",
+    "merge_knowledge_items", "sync_revision", "bump_sync_revision",
+    "KNOWLEDGE_ITEMS_MAX", "KNOWLEDGE_ITEM_MAX_BYTES",
+    "FORMULAS_ITEMS_MAX", "FORMULA_LATEX_MAX_CHARS",
 ]

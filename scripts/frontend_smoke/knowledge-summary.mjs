@@ -726,8 +726,25 @@ check('session: 15 秒同步链带墓碑（deleted-ids 并入 Promise.all＋并�
     throw new Error('同步并集合并未剔除已删 id');
   }
   if (!kn[0].includes('invalidateKnowledgeCache')) throw new Error('写盘后未失效内存缓存（kpKnowledgeCache 残留副本会被下一次 saveKnowledgeItems 整表推回）');
-  const save = src.match(/async function _saveKnowledgeToServer\([\s\S]*?\n    \}/);
-  if (!save || !save[0].includes('deleted:')) throw new Error('全量推送 payload 未携带本地已删清单（DELETE 失败的补登记兜底）');
+  // 步骤 09（A-8）：废除本地并集硬推回 / 全量推送循环——知识改动只入 outbox 草稿，
+  // 提交 /api/knowledge/sync 由服务端唯一裁判，按逐条回执覆盖本地（rejected 进未收入草稿箱）
+  if (src.includes('_saveKnowledgeToServer')) throw new Error('旧全量推送 _saveKnowledgeToServer 应已退役（步骤 09 outbox 同步）');
+  const ksrc = readJs('src/static/js/knowledge.js');
+  for (const frag of [
+    'function _kpEnqueueKnowledgeOps',
+    'function _kpApplyKnowledgeReceipt',
+    "fetch('/api/knowledge/sync'",
+    'protocol: 2',
+    'deleted: deleted || {}',
+    "status === 'rejected'",
+    'STORAGE_KEY_KNOWLEDGE_REJECTED',
+    'fullSyncRequired',
+    '_kpApplyServerKnowledge',
+  ]) {
+    if (!ksrc.includes(frag)) throw new Error('步骤 09 知识 outbox/回执盖章缺: ' + frag);
+  }
+  const flush = ksrc.match(/async function _kpKnowledgeSyncFlush\(\)[\s\S]*?\n\}/);
+  if (!flush || !flush[0].includes("fetch('/api/knowledge/sync'")) throw new Error('知识同步 flush 未提交 /api/knowledge/sync');
   return true;
 });
 

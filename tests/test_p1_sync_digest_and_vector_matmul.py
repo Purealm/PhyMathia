@@ -82,8 +82,9 @@ def test_sync_digest_tracks_messages_and_all_kv_layers(acc_env):
     r2 = asyncio.run(session_routes.api_sync_digest(_get_request()))
     assert r1["digest"] == r2["digest"]
     assert set(r1["parts"].keys()) == {
-        "sessions", "messages", "knowledge", "kvLayers",
+        "sessions", "messages", "knowledge", "formulas", "kvLayers",
         "deletedSessions", "deletedKnowledge", "deletedFormulas",
+        "knowledgeRevision", "formulaRevision",
     }
 
     paths = accounts.resolve_paths()
@@ -363,6 +364,16 @@ function createHarness() {
       serverKnowledge = b.items || {};
       return makeResp(true, { ok: true });
     }
+    if (method === 'POST' && url === '/api/knowledge/sync') {
+      const b = JSON.parse(opts.body || '{}');
+      const results = [];
+      for (const op of (b.ops || [])) {
+        const item = op.item || {};
+        if (item.id) serverKnowledge[item.id] = item;
+        results.push({ clientOpId: op.clientOpId, clientDraftId: op.clientDraftId, status: 'accepted', canonicalId: item.id, canonicalItem: item });
+      }
+      return makeResp(true, { ok: true, revision: 1, fullSyncRequired: false, results, upserts: [], tombstones: {}, removedIds: [] });
+    }
     if (method === 'GET' && url === '/api/kv/phymathia_current_session') {
       return makeResp(true, { value: 's1' });
     }
@@ -402,6 +413,33 @@ function createHarness() {
     _lastPushedMsgsSig: new Map(),
     _flushGraphStateLocalSave: () => {},
     _fetchServerGraphStats: async () => ({}),
+    // 步骤 09：知识同步改 outbox + /api/knowledge/sync（函数属 knowledge.js，vm 只载
+    // session-storage.js，按其契约给最小桩：本地独有 → 入草稿箱 → 提交 /sync）
+    _kpApplyServerKnowledge: (serverMap, localKnow, deletedMap) => {
+      const extras = {};
+      for (const id in (localKnow || {})) {
+        if (!serverMap[id] && !(deletedMap && deletedMap[id])) extras[id] = localKnow[id];
+      }
+      if (Object.keys(extras).length) {
+        const ob = JSON.parse(localStorage.getItem('phymathia_knowledge_outbox') || '[]');
+        for (const id in extras) ob.push({ clientOpId: 'op_' + id, clientDraftId: id, item: extras[id] });
+        localStorage.setItem('phymathia_knowledge_outbox', JSON.stringify(ob));
+        return { changed: false, drafts: true };
+      }
+      return { changed: false, drafts: false };
+    },
+    _kpKnowledgeSyncFlush: async () => {
+      const ob = JSON.parse(localStorage.getItem('phymathia_knowledge_outbox') || '[]');
+      if (!ob.length) return true;
+      const resp = await fetch('/api/knowledge/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ protocol: 2, ops: ob }),
+      });
+      const data = await resp.json();
+      localStorage.setItem('phymathia_knowledge_outbox', '[]');
+      return data;
+    },
     document: {
       hidden: false,
       addEventListener: (ev, fn) => { listeners.document[ev] = fn; },
@@ -456,11 +494,12 @@ function createHarness() {
   assert(h.getServerSessions().local_only_1, 'server should receive local-only session');
   calls.length = 0;
 
-  // 场景 C：本地新增知识而服务端为空（服务端摘要未变）→ 不得跳过，必须上传到服务端
+  // 场景 C：本地新增知识而服务端为空（服务端摘要未变）→ 不得跳过，本地独有作为
+  // 草稿经 /api/knowledge/sync 提交盖章（步骤 09：不再全量 POST /api/knowledge 并集）
   store.set('phymathia_knowledge', JSON.stringify({ k_local: { id: 'k_local', title: '离线知识' } }));
   await sandbox._periodicSyncTick();
-  assert(calls.includes('POST /api/knowledge'), 'local knowledge must be uploaded when server is empty');
-  assert(h.getServerKnowledge().k_local, 'server should receive local knowledge');
+  assert(calls.includes('POST /api/knowledge/sync'), 'local knowledge draft must be submitted to /api/knowledge/sync');
+  assert(h.getServerKnowledge().k_local, 'server should receive local knowledge draft');
   calls.length = 0;
 
   // 场景 D：先建立稳态，再模拟服务端摘要变化但 _syncFromServer 网络失败 → 绝不缓存失败摘要，下一轮必须重试

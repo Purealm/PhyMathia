@@ -1014,6 +1014,11 @@ def _collect_account_section(account: str, device_id: str = None, include_files:
         value = _read_backup_json(prof_path, None, strict=strict)
         if isinstance(value, dict):
             profiles[account] = value
+    if isinstance(kv_data, dict):
+        # 步骤 09：知识/公式同步内部状态（revision + clientOpId 幂等表）是基础设施
+        # 键、不是用户数据——不进备份载荷（恢复后旧 revision 反而会与库存错位）
+        kv_data = {k: v for k, v in kv_data.items()
+                   if k not in ("knowledge_sync_meta", "formula_sync_meta")}
     return {
         "sessions": sessions,
         "messages": messages,

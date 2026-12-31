@@ -298,10 +298,8 @@
           // 服务端返回 id->item 映射（后端已归一化）；防御性兜底：非对象时视为空
           const serverMap = (kItems && typeof kItems === 'object' && !Array.isArray(kItems)) ? kItems : {};
           // 526：墓碑登记表并入本地已删清单（服务端为真源、同 id 取较大时刻），
-          // 已删 id 从本地残留与服务端响应两侧都剔除再并集合并——兄弟标签页删掉的
-          // 条目不被本地残留副本并回来，服务端收敛前的残留也不倒灌。kdelResp 非 ok
-          // 时退回本地清单兜底：本轮本页删过的条目照样不复活（登记表网络挂了不该
-          // 拖垮整轮同步，同 delResp 口径）。
+          // 已删 id 从本地残留与服务端响应两侧都剔除——兄弟标签页删掉的条目不被
+          // 本地残留副本并回来，服务端收敛前的残留也不倒灌。
           const kdelData = (kdelResp && kdelResp.ok) ? await kdelResp.json().catch(() => null) : null;
           const deletedMap = (typeof _knowledgeMergeDeleted === 'function')
             ? _knowledgeMergeDeleted(kdelData && kdelData.deleted) : {};
@@ -309,35 +307,24 @@
             delete localKnow[id];
             delete serverMap[id];
           }
-          // 并集合并：服务端优先、本地独有不丢（避免"取更多一方"覆盖本地独有数据）
-          const merged = (typeof dedupeKnowledgeItems === 'function')
-            ? dedupeKnowledgeItems({ ...(localKnow || {}), ...serverMap })
-            : { ...(localKnow || {}), ...serverMap };
-          const serverCount = Object.keys(serverMap).length;
-          const localCount = Object.keys(localKnow || {}).length;
-          if (serverCount > 0) {
-            // T204：与本地一致就不写盘、不计变化（此前每轮无条件全量写知识表）
-            const mergedJson = JSON.stringify(merged);
-            if (mergedJson !== JSON.stringify(localKnow || {})) {
-              safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE, mergedJson);
-              changed = true;
-              // 526：本地清过已删 id 时内存缓存必须同拍失效——kpKnowledgeCache 里
-              // 的残留副本会在下一次 saveKnowledgeItems 整表推回（同 T271 会话侧的
-              // 内存副本清理解）
-              if (typeof invalidateKnowledgeCache === 'function') invalidateKnowledgeCache();
-            }
-          } else if (localCount > 0) {
-            // 本地有数据但服务端为空：上传补全服务端（走 _saveKnowledgeToServer，
-            // payload 随带本地已删清单，526）
-            _serverKnownKnowledgeEmpty = true;
-            try {
-              const kOk = await _saveKnowledgeToServer(localKnow);
-              if (!kOk) uploadFailed = true;
-              else _serverKnownKnowledgeEmpty = false;
-            } catch(e) { uploadFailed = true; console.warn('[Storage] Upload knowledge failed:', e); }
+          // 步骤 09（A-8）：服务端为唯一裁判——服务端 map 即已确认基线覆盖本地已确认区；
+          // 本地独有只作为离线草稿入 outbox 交 /api/knowledge/sync 盖章，不再本地并集
+          // 硬推回（被拒/非法条目移入未收入草稿箱，绝不复活）
+          const absorb = (typeof _kpApplyServerKnowledge === 'function')
+            ? _kpApplyServerKnowledge(serverMap, localKnow, deletedMap) : null;
+          if (absorb && absorb.changed) {
+            changed = true;
+            // 526：写盘后内存缓存必须同拍失效——kpKnowledgeCache 里的残留副本会
+            // 在下一次 saveKnowledgeItems 按签名比对时被当成本地改动入草稿箱
+            if (typeof invalidateKnowledgeCache === 'function') invalidateKnowledgeCache();
           }
-          if (serverCount > 0) _serverKnownKnowledgeEmpty = false;
-          else if (localCount === 0) _serverKnownKnowledgeEmpty = true;
+          if (absorb && absorb.drafts) {
+            try {
+              const kOk = await _kpKnowledgeSyncFlush();
+              if (!kOk) uploadFailed = true;
+            } catch (e) { uploadFailed = true; console.warn('[Storage] Knowledge draft sync failed:', e); }
+          }
+          _serverKnownKnowledgeEmpty = Object.keys(serverMap).length === 0;
         }
         // 537：公式墓碑登记表并入本地已删清单，已删 id 从本地公式表剔除——
         // 兄弟标签页删掉的公式不再借 loadFormulas「保留本地有而服务端没有的」
@@ -493,14 +480,6 @@
       return stored;
     }
 
-    // 保存知识条目到服务端
-    async function _saveKnowledgeToServer(items) {
-      // 526：全量推送随带本地已删清单——服务端据此补登记墓碑并清残留条目
-      // （删除链路的 DELETE 可能失败，靠这条兜底最终收敛）
-      const deleted = (typeof _readKnowledgeDeleted === 'function') ? _readKnowledgeDeleted() : {};
-      return _postToServer('/api/knowledge', { items: items || {}, deleted: deleted });
-    }
-
     // 保存当前会话 ID 到服务端
     async function _saveCurrentSessionToServer(id) {
       return _postToServer('/api/kv/phymathia_current_session', { value: id });
@@ -609,6 +588,7 @@
           }
         }
       } catch (e) { return true; }
+      // 步骤 09（A-8）：知识/公式 outbox 有未盖章草稿 → 不能按服务端摘要跳过同步
       if (_serverKnownKnowledgeEmpty) {
         try {
           const kRaw = localStorage.getItem(STORAGE_KEY_KNOWLEDGE);
@@ -620,6 +600,16 @@
           }
         } catch (e) { return true; }
       }
+      try {
+        const kObKey = (typeof STORAGE_KEY_KNOWLEDGE_OUTBOX !== 'undefined') ? STORAGE_KEY_KNOWLEDGE_OUTBOX : 'phymathia_knowledge_outbox';
+        const kOb = JSON.parse(localStorage.getItem(kObKey) || '[]');
+        if (Array.isArray(kOb) && kOb.length > 0) return true;
+      } catch (e) {}
+      try {
+        const fObKey = (typeof STORAGE_KEY_FORMULAS_OUTBOX !== 'undefined') ? STORAGE_KEY_FORMULAS_OUTBOX : 'phymathia_formulas_outbox';
+        const fOb = JSON.parse(localStorage.getItem(fObKey) || '[]');
+        if (Array.isArray(fOb) && fOb.length > 0) return true;
+      } catch (e) {}
       return false;
     }
     const _graphBroadcast = (typeof BroadcastChannel === 'function')

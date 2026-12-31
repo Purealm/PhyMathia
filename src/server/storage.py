@@ -736,6 +736,9 @@ _KV_SOLO_KEYS = {
     "continent_gate_weights": "continent",
     "continent_regions": "continent",
     "continent_seas": "continent",
+    # 步骤 09（A-8）：知识/公式同步 revision 与 clientOpId 幂等表（共居 ksync 族）
+    "knowledge_sync_meta": "ksync",
+    "formula_sync_meta": "ksync",
 }
 
 _KV_META_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")

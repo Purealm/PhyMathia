@@ -40,7 +40,7 @@ from .knowledge import (
 )
 from .context import _is_socratic_followup
 from . import model_auth
-from .request_ctx import _account_id, _account_paths, _parse_json_object
+from .request_ctx import RequestContextError, _account_id, _account_paths, _parse_json_object
 from .storage import _mutate_json, _read_json
 
 logger = logging.getLogger(__name__)
@@ -52,10 +52,11 @@ router = APIRouter()
 # 本地单用户自伤面（防膨胀/防失控写入），不是多租户配额——上限取「正常使用永远
 # 碰不到、只有失控写入才会撞」的量级。知识/公式库存由前端定时同步**全量推送**，
 # 合法库存量级是几百条，条数上限给足一个数量级余量；单条条目合法几 KB。
-_KNOWLEDGE_ITEMS_MAX = 5000        # 单次推送条目数硬顶（失控全量推送才撞，整单 413）
-_KNOWLEDGE_ITEM_MAX_BYTES = 256 * 1024  # 单条条目序列化上限（超限丢弃该条，不拖垮整单同步）
-_FORMULAS_ITEMS_MAX = 5000         # 单次推送公式条数硬顶
-_FORMULA_LATEX_MAX_CHARS = 5000    # 单条 latex 上限（合法公式远短于此，超限视为失控跳过该条）
+# 步骤 09 起这组常量与 knowledge.py 的 /sync 领域属主共用同一份数值（不两处漂移）。
+_KNOWLEDGE_ITEMS_MAX = knowledge.KNOWLEDGE_ITEMS_MAX        # 单次推送条目数硬顶（失控全量推送才撞，整单 413）
+_KNOWLEDGE_ITEM_MAX_BYTES = knowledge.KNOWLEDGE_ITEM_MAX_BYTES  # 单条条目序列化上限（超限丢弃该条，不拖垮整单同步）
+_FORMULAS_ITEMS_MAX = knowledge.FORMULAS_ITEMS_MAX         # 单次推送公式条数硬顶
+_FORMULA_LATEX_MAX_CHARS = knowledge.FORMULA_LATEX_MAX_CHARS    # 单条 latex 上限（合法公式远短于此，超限视为失控跳过该条）
 
 
 # T147：GET /api/knowledge、/api/formulas 的缓存协商——前端 15 秒轮询此前每轮
@@ -506,13 +507,18 @@ async def api_save_knowledge(request: Request):
         # 同步都全库重写+全库去重一遍（路由内旧注释自述的痛点）。
         if merged == data:
             return None
+        state["changed"] = True
         return merged
 
     new_items = []
+    state = {"changed": False}
     account = _account_id(request, payload)
     # T201：读并+合并+去重+写盘挪 to_thread，同步推送高峰不再卡流式下发
     data = await asyncio.to_thread(
         _mutate_json, accounts.resolve_paths(account).knowledge_path, updater)
+    if state["changed"]:
+        # 步骤 09：旧写路径变更库存也递增 revision（/sync 的 baseRevision 能感知）
+        await asyncio.to_thread(knowledge.bump_sync_revision, account, "knowledge")
     _device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
     if new_items:
         events = [{"type": "extract",
@@ -520,6 +526,40 @@ async def api_save_knowledge(request: Request):
                   for it in new_items if isinstance(it, dict)]
         profile.record_implicit_event(account, events, device_id=_device_id)
     return {"ok": True, "count": len(data)}
+
+
+@router.post("/api/knowledge/sync")
+async def api_knowledge_sync(request: Request):
+    """知识同步「离线草稿→联网盖章」（步骤 09 / A-8）：服务端唯一裁判。
+
+    请求信封 {protocol:2, baseRevision, sinceRevision, ops:[{clientOpId,
+    clientDraftId, item}], deleted:{id:at}, restoreIds:[...]}；回执逐条
+    accepted/updated/merged/rejected + canonicalId/mergedFromIds/reasonCode，
+    带 revision 与 fullSyncRequired（过旧时附全量 items）。领域逻辑全在
+    knowledge.apply_knowledge_sync（路由薄壳）。"""
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    payload_dict = payload if isinstance(payload, dict) else None
+    account = _account_id(request, payload_dict)
+    try:
+        return await asyncio.to_thread(knowledge.apply_knowledge_sync, account, payload)
+    except knowledge.SyncRequestError as e:
+        raise RequestContextError(e.status_code, str(e), code=e.code)
+
+
+@router.post("/api/knowledge/merge")
+async def api_merge_knowledge(request: Request):
+    """知识总览手动合并两条（来源指针/归属/公式取并集，被并条目登记墓碑）。"""
+    payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
+    try:
+        return await asyncio.to_thread(
+            knowledge.merge_knowledge_items, account,
+            payload.get("targetId"), payload.get("sourceIds"))
+    except knowledge.SyncRequestError as e:
+        raise RequestContextError(e.status_code, str(e), code=e.code)
 
 
 @router.delete("/api/knowledge/{item_id}")
@@ -539,6 +579,7 @@ async def api_delete_knowledge(item_id: str, request: Request = None):
 
     # T240：知识表单条删除同样整文件重写，随 POST/GET 一并离线程
     await asyncio.to_thread(_mutate_json, paths.knowledge_path, updater)
+    await asyncio.to_thread(knowledge.bump_sync_revision, paths.account, "knowledge")
     return {"ok": True}
 
 
@@ -552,6 +593,7 @@ async def api_restore_knowledge(item_id: str, request: Request = None):
     """
     paths = _account_paths(request)
     await asyncio.to_thread(trash.knowledge_tombstone_unregister, paths, [item_id])
+    await asyncio.to_thread(knowledge.bump_sync_revision, paths.account, "knowledge")
     return {"ok": True}
 
 
@@ -619,6 +661,7 @@ async def api_save_formulas(request: Request):
     count = 0
     sanitized = 0
     oversized_latex = 0
+    purged_flag = [0]
 
     def updater(data):
         nonlocal count, sanitized, oversized_latex
@@ -651,6 +694,7 @@ async def api_save_formulas(request: Request):
             if ts is not None and ts <= deleted_at:
                 data.pop(key, None)
                 purged += 1
+        purged_flag[0] = purged
         if purged:
             logger.info(f"Formula tombstone purge removed {purged} stale entries")
 
@@ -759,9 +803,29 @@ async def api_save_formulas(request: Request):
     # 线程持锁写大文件会把全服务请求一起堵停
     account = _account_id(request, payload)
     await asyncio.to_thread(_mutate_json, accounts.resolve_paths(account).formulas_path, updater)
+    if count or purged_flag[0] or sanitized:
+        await asyncio.to_thread(knowledge.bump_sync_revision, account, "formula")
     if oversized_latex:
         logger.info(f"Formula cap skipped {oversized_latex} oversize latex item(s) (>{_FORMULA_LATEX_MAX_CHARS} chars each)")
     return {"ok": True, "count": count}
+
+
+@router.post("/api/formulas/sync")
+async def api_formulas_sync(request: Request):
+    """公式同步「离线草稿→联网盖章」（步骤 09 / A-8）：服务端唯一裁判。
+
+    信封与回执形状同 /api/knowledge/sync（fullSyncRequired 时全量快照键为
+    formulas）；领域逻辑全在 knowledge.apply_formula_sync（路由薄壳）。"""
+    try:
+        payload = await request.json()
+    except (json.JSONDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid JSON")
+    payload_dict = payload if isinstance(payload, dict) else None
+    account = _account_id(request, payload_dict)
+    try:
+        return await asyncio.to_thread(knowledge.apply_formula_sync, account, payload)
+    except knowledge.SyncRequestError as e:
+        raise RequestContextError(e.status_code, str(e), code=e.code)
 
 
 @router.delete("/api/formulas")
@@ -825,6 +889,8 @@ async def api_delete_formulas_by_session(session_id: str = "", request: Request 
 
     paths = _account_paths(request)
     await asyncio.to_thread(_mutate_json, paths.formulas_path, updater)
+    if removed or touched:
+        await asyncio.to_thread(knowledge.bump_sync_revision, paths.account, "formula")
     return {"ok": True, "count": len(removed)}
 
 
@@ -841,6 +907,7 @@ async def api_delete_formula(formula_id: str, request: Request = None):
         return data
 
     await asyncio.to_thread(_mutate_json, paths.formulas_path, updater)
+    await asyncio.to_thread(knowledge.bump_sync_revision, paths.account, "formula")
     return {"ok": True}
 
 
@@ -853,6 +920,7 @@ async def api_restore_formula(formula_id: str, request: Request = None):
     """
     paths = _account_paths(request)
     await asyncio.to_thread(trash.formula_tombstone_unregister, paths, [formula_id])
+    await asyncio.to_thread(knowledge.bump_sync_revision, paths.account, "formula")
     return {"ok": True}
 
 

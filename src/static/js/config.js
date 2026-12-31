@@ -469,6 +469,18 @@ const STORAGE_KEY_KNOWLEDGE = 'phymathia_knowledge';
 const STORAGE_KEY_KNOWLEDGE_DELETED = 'phymathia_knowledge_deleted';
 // 本地已删公式清单（537，同 526 口径）：公式删除传播的客户端半边
 const STORAGE_KEY_FORMULAS_DELETED = 'phymathia_formulas_deleted';
+// 步骤 09（A-8）离线草稿 outbox + 服务端回执基线 + revision：
+// - OUTBOX：待提交草稿 [{clientOpId, clientDraftId, item}]，联网后走 /sync 盖章
+// - CONFIRMED：已确认条目的内容签名 {id: sig}，save 时与本地比对只把改动入 outbox
+// - REV：上次回执的 revision，作下一轮 baseRevision（过旧则服务端回全量快照）
+// - REJECTED：「未收入草稿箱」{id: {item, reasonCode, message, at}}，绝不并回正常列表
+const STORAGE_KEY_KNOWLEDGE_OUTBOX = 'phymathia_knowledge_outbox';
+const STORAGE_KEY_KNOWLEDGE_CONFIRMED = 'phymathia_knowledge_confirmed';
+const STORAGE_KEY_KNOWLEDGE_REV = 'phymathia_knowledge_rev';
+const STORAGE_KEY_KNOWLEDGE_REJECTED = 'phymathia_knowledge_rejected';
+const STORAGE_KEY_FORMULAS_OUTBOX = 'phymathia_formulas_outbox';
+const STORAGE_KEY_FORMULAS_REV = 'phymathia_formulas_rev';
+const STORAGE_KEY_FORMULAS_REJECTED = 'phymathia_formulas_rejected';
 // 知识总览面板上次停留的标签页（knowledge/formulas，全局键；重开面板时恢复）
 const STORAGE_KEY_KP_TAB = 'phymathia_kp_tab';
 // 检测出题素材源偏好（mixed/ai/local，quiz-ui.js 写、quiz.js 读）

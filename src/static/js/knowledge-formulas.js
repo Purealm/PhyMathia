@@ -132,6 +132,134 @@ function _formulaContentFingerprint(item) {
   ]);
 }
 
+// ===== 步骤 09（A-8）：公式 outbox + 服务端回执盖章（与知识侧同款契约） =====
+// 本地改动只入 outbox 草稿，提交 /api/formulas/sync 由服务端唯一裁判；回执逐条
+// accepted/updated/merged/rejected 覆盖本地，rejected 移入「未收入草稿箱」绝不并回。
+function _kpFormulaReadOutbox() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_FORMULAS_OUTBOX);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter(op => op && typeof op === 'object' && op.item && typeof op.item === 'object') : [];
+  } catch (e) { return []; }
+}
+
+function _kpFormulaWriteOutbox(list) {
+  safeLocalStorageSet(STORAGE_KEY_FORMULAS_OUTBOX, JSON.stringify(Array.isArray(list) ? list : []));
+}
+
+function _kpFormulaEnqueueOps(items) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return 0;
+  const outbox = _kpFormulaReadOutbox();
+  const pendingSigs = {};
+  for (const op of outbox) { if (op.item && op.item.id) pendingSigs[op.item.id] = _kpItemSig(op.item); }
+  let added = 0;
+  for (const item of (items || [])) {
+    if (!item || typeof item !== 'object' || !item.id) continue;
+    const sig = _kpItemSig(item);
+    if (pendingSigs[item.id] === sig) continue;
+    outbox.push({ clientOpId: _kpNewOpId(), clientDraftId: String(item.id), item });
+    added++;
+  }
+  if (added) _kpFormulaWriteOutbox(outbox);
+  return added;
+}
+
+function _kpApplyFormulaReceipt(data, sentOps) {
+  let local = {};
+  try {
+    const raw = localStorage.getItem(FORMULAS_STORAGE_KEY);
+    const v = raw ? JSON.parse(raw) : {};
+    local = (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  } catch (e) { local = {}; }
+  const rejected = _kpReadJsonMap(STORAGE_KEY_FORMULAS_REJECTED);
+  const opById = {};
+  for (const op of (sentOps || [])) if (op.clientOpId) opById[op.clientOpId] = op;
+  let accepted = 0;
+  let rejectedN = 0;
+  for (const res of (data.results || [])) {
+    const op = opById[res.clientOpId] || null;
+    const draftId = res.clientDraftId || (op && op.clientDraftId) || '';
+    if (res.status === 'accepted' || res.status === 'updated' || res.status === 'merged') {
+      accepted++;
+      const cid = res.canonicalId;
+      if (draftId && draftId !== cid) delete local[draftId];
+      if (res.canonicalItem && cid) local[cid] = res.canonicalItem;
+    } else if (res.status === 'rejected') {
+      rejectedN++;
+      if (res.reasonCode === 'tombstoned') {
+        if (draftId) delete local[draftId];
+      } else if (draftId && local[draftId]) {
+        rejected[draftId] = { item: local[draftId], reasonCode: res.reasonCode || '', message: res.message || '', at: Date.now() };
+        delete local[draftId];
+      }
+    }
+  }
+  for (const it of (data.upserts || [])) { if (it && it.id) local[it.id] = it; }
+  for (const id of (data.removedIds || [])) delete local[id];
+  const tombstones = (data.tombstones && typeof data.tombstones === 'object') ? data.tombstones : {};
+  for (const id in tombstones) delete local[id];
+  if (data.fullSyncRequired && data.formulas && typeof data.formulas === 'object' && !Array.isArray(data.formulas)) {
+    local = {};
+    for (const id in data.formulas) {
+      const it = data.formulas[id];
+      if (it && typeof it === 'object') local[id] = it;
+    }
+  }
+  const sentIds = {};
+  for (const op of (sentOps || [])) if (op.clientOpId) sentIds[op.clientOpId] = 1;
+  const rest = _kpFormulaReadOutbox().filter(op => !(op.clientOpId && sentIds[op.clientOpId]));
+  _kpFormulaWriteOutbox(rest);
+  for (const op of rest) { if (op.item && op.item.id) local[op.item.id] = op.item; }
+  setFormulaCache(local);
+  safeLocalStorageSet(STORAGE_KEY_FORMULAS_REJECTED, JSON.stringify(rejected));
+  if (typeof data.revision === 'number') safeLocalStorageSet(STORAGE_KEY_FORMULAS_REV, String(data.revision));
+  return { accepted: accepted, rejected: rejectedN };
+}
+
+async function _kpFormulaSyncFlush(opts) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return false;
+  const outbox = _kpFormulaReadOutbox();
+  const deleted = (opts && opts.deleted && typeof opts.deleted === 'object') ? opts.deleted : _readFormulaDeleted();
+  if (!outbox.length && !Object.keys(deleted || {}).length) return true;
+  const body = {
+    protocol: 2,
+    ops: outbox.map(op => ({ clientOpId: op.clientOpId, clientDraftId: op.clientDraftId, item: op.item })),
+    deleted: deleted || {},
+  };
+  let revRaw = '';
+  try { revRaw = (localStorage.getItem(STORAGE_KEY_FORMULAS_REV) || '').trim(); } catch (e) {}
+  if (/^\d+$/.test(revRaw)) body.baseRevision = Number(revRaw);
+  const resp = await fetch('/api/formulas/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) throw new Error('Formula sync HTTP ' + resp.status);
+  const data = await resp.json();
+  const stat = _kpApplyFormulaReceipt(data, outbox);
+  if (stat.rejected > 0 && typeof showToast === 'function') {
+    showToast('已同步 ' + stat.accepted + ' 条公式，' + stat.rejected + ' 条未收入草稿箱');
+  }
+  return data;
+}
+
+// 面板加载/快速刷新共用：服务端响应即基线，本地独有公式作为草稿入 outbox 提交盖章
+function _kpFormulaQuickMerge(serverFormulas, localFormulas, deletedFormulas) {
+  const outbox = _kpFormulaReadOutbox();
+  const drafted = {};
+  for (const op of outbox) { if (op.item && op.item.id) drafted[op.item.id] = 1; }
+  const extras = [];
+  for (const id in (localFormulas || {})) {
+    if (!serverFormulas[id] && !(deletedFormulas && deletedFormulas[id]) && !drafted[id]) extras.push(localFormulas[id]);
+  }
+  const merged = dedupeFormulaItems({ ...(localFormulas || {}), ...serverFormulas });
+  for (const op of outbox) { if (op.item && op.item.id) merged[op.item.id] = op.item; }
+  setFormulaCache(merged);
+  if (extras.length) _kpFormulaEnqueueOps(extras);
+  return extras.length > 0;
+}
+
 async function saveFormulasToServer(formulas) {
   if (!formulas || formulas.length === 0) return;
   const cache = getFormulaCache();
@@ -202,29 +330,21 @@ async function saveFormulasToServer(formulas) {
   if (!pending.length) return;
 
   const snapshot = pending.map(item => ({ ...item }));
-  // 537：推送随带本地已删清单——服务端据此补登记墓碑并清残留条目（删除链的
-  // DELETE 失败靠这条兜底收敛；526 知识推送同款）
+  if (changed) {
+    const latest = getFormulaCache();
+    for (const savedItem of snapshot) {
+      latest[savedItem.id] = savedItem;
+    }
+    setFormulaCache(latest);
+  }
+  // 537：删除清单随同步请求携带（DELETE 失败时服务端据此补登墓碑并清残留）
   const deletedPayload = _readFormulaDeleted();
+  // 步骤 09（A-8）：不再全量推回——pending 只入 outbox 草稿，提交 /api/formulas/sync
+  // 由服务端裁决并按回执覆盖本地（非 2xx 不当作成功，草稿留在 outbox 重试）
+  _kpFormulaEnqueueOps(snapshot);
   const savePromise = kpFormulaSaveQueue
     .catch(() => false)
-    .then(async () => {
-      const resp = await fetch('/api/formulas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: snapshot, deleted: deletedPayload })
-      });
-      if (!resp.ok) {
-        throw new Error('Save formulas HTTP ' + resp.status);
-      }
-      if (changed) {
-        const latest = getFormulaCache();
-        for (const savedItem of snapshot) {
-          latest[savedItem.id] = savedItem;
-        }
-        setFormulaCache(latest);
-      }
-      return resp;
-    });
+    .then(async () => _kpFormulaSyncFlush({ deleted: deletedPayload }));
   kpFormulaSaveQueue = savePromise.then(() => undefined, err => {
     console.warn('Save formulas to server failed:', err);
   });
@@ -270,17 +390,25 @@ async function loadFormulas() {
       for (const it of (data.items || [])) {
         if (!deletedMap[it.id]) merged[it.id] = it;
       }
-      // 保留本地有而服务端没有的（离线收藏兜底；已删 id 不在其列）
+      // 保留本地有而服务端没有的（离线收藏兜底；已删 id 不在其列）——步骤 09 起
+      // 这些本地独有公式作为草稿入 outbox 提交 /sync 盖章，由服务端裁决去留
       const cache = getFormulaCache();
+      const extras = [];
       for (const id in cache) {
         if (deletedMap[id]) continue;
         if (!merged[id]) {
           merged[id] = cache[id];
+          extras.push(cache[id]);
         } else if (!merged[id].nodeId && cache[id].nodeId) {
           merged[id].nodeId = cache[id].nodeId;
         }
       }
       setFormulaCache(dedupeFormulaItems(merged));
+      if (extras.length && typeof _kpFormulaEnqueueOps === 'function') {
+        _kpFormulaEnqueueOps(extras);
+        kpFormulaSaveQueue = kpFormulaSaveQueue.catch(() => false)
+          .then(() => _kpFormulaSyncFlush().catch(() => false));
+      }
     }
   } catch (err) {
     console.warn('Load formulas failed, use local cache:', err);

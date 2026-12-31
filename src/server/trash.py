@@ -400,6 +400,13 @@ def restore_item(paths: accounts.AccountPaths, item_id: str) -> str:
 
     if meta.get("kind") == "messages":
         return _restore_cleared_messages(paths, item_id, meta)
+    if meta.get("kind") == "knowledge":
+        # A-8/L5-43：来源全死且非个人资产的自动知识条目入站（kind="knowledge"）。
+        # 不涉会话名单/消息，只把快照里的知识条目回写并除名墓碑（同锁事务顺序）。
+        with storage._JSON_LOCK:
+            _restore_payload_data(paths, item_dir, item_id)
+            shutil.rmtree(item_dir, ignore_errors=True)
+        return item_id
 
     sessions = storage._read_json(paths.sessions_path, {})
     if item_id in sessions:
@@ -460,10 +467,10 @@ def _restore_payload_data(paths: accounts.AccountPaths, item_dir: Path, sid: str
     # 526：回写的独占知识条目除名墓碑（删除时经会话删除链登记过）——不除名的
     # 话恢复条目的删前时间戳会被 POST 合并闸门拒收，改摘要/同步推回都收不进。
     if isinstance(knowledge, dict) and knowledge:
-        knowledge_tombstone_unregister(paths, list(knowledge.keys()))
+        knowledge_tombstone_unregister(paths, list(knowledge.keys()), strict=False)
     # 537：公式同款除名（会话删除链登记过公式的整删条目）
     if isinstance(formulas, dict) and formulas:
-        formula_tombstone_unregister(paths, list(formulas.keys()))
+        formula_tombstone_unregister(paths, list(formulas.keys()), strict=False)
 
     # 探索网快照：kv__<variant>.json 各回各的拆分文件（文件名来自捕获时的白名单形态）
     for p in sorted(item_dir.glob("kv__*.json")):
@@ -708,23 +715,15 @@ def tombstone_unregister(paths: accounts.AccountPaths, session_id: str) -> None:
         logger.warning("tombstone unregister %s failed: %s", session_id, e)
 
 
-# ====== 知识条目墓碑（526，2026-11-21：知识删除跨标签页传播） ======
-# 与会话墓碑（T271）同一套纪律：DELETE 时刻登记 id→删除毫秒；POST 合并时
-# 「updatedAt（缺省回退 createdAt，知识条目历来讲 createdAt）≤ 删除时刻」的
-# 删前旧副本拒收不重建；登记/除名一律在 knowledge.json 的 updater 内调用
-# （同持全局 _JSON_LOCK，杜绝「读表→删除登记→POST 合并」竞窗）。
-# 复活防线客户端半边：GET /api/knowledge/deleted-ids 供前端 15 秒同步清本地残留。
-
-KNOWLEDGE_DELETED_REGISTRY_NAME = "_deleted_knowledge.json"
-
-
-def knowledge_deleted_registry_path(paths: accounts.AccountPaths) -> Path:
-    return trash_root(paths) / KNOWLEDGE_DELETED_REGISTRY_NAME
-
-
-def knowledge_tombstone_read(paths: accounts.AccountPaths) -> dict:
-    """已删知识条目登记表（id→删除毫秒时刻）。脏值逐项剔除、缺失回落空表。"""
-    data = storage._read_json(knowledge_deleted_registry_path(paths), {})
+# ====== 参数化墓碑登记表原语（H-3，2026-12-31 步骤 09）======
+# 会话/知识/公式三张墓碑表（_deleted_sessions/_deleted_knowledge/_deleted_formulas）
+# 结构完全相同：{id: 删除毫秒时刻}，90 天 TTL、id 白名单、丢失回落空表。此前三
+# 处各抄一份读写注册/除名逻辑，改一处漏一处就会「已删的又复活」；现统一收口到
+# 这三个原语，三张表各自只保留「表名/路径函数」薄壳。返回值/清洗口径与原实现
+# 逐字一致（TTL 按真实时钟 GC；客户端上报的时刻钳到不晚于 now）。
+def registry_tombstone_read(registry_path: Path) -> dict:
+    """已删条目登记表（id→删除毫秒时刻）。脏值逐项剔除、缺失回落空表。"""
+    data = storage._read_json(registry_path, {})
     if not isinstance(data, dict):
         return {}
     out = {}
@@ -734,14 +733,12 @@ def knowledge_tombstone_read(paths: accounts.AccountPaths) -> dict:
     return out
 
 
-def knowledge_tombstone_register(paths: accounts.AccountPaths, item_ids, at_ms: int = None) -> dict:
-    """登记已删知识条目，返回登记后的整表（调用方免二次读）。
+def registry_tombstone_register(registry_path: Path, item_ids, at_ms: int = None) -> dict:
+    """登记已删条目，返回登记后的整表（调用方免二次读）。
 
-    item_ids 收列表（统一记 at_ms/now）或 {id: 删除时刻} 映射（POST 客户端
-    上报的逐条时刻，钳到不晚于 now 防未来时钟）。调用方在 knowledge.json 的
-    updater 内调用时同持全局锁；TTL 清理沿用会话侧 90 天口径，过期判定按真实
-    时钟（不随 at_ms 走）——登记旧时刻的条目当场被清，客户端上报的 90 天前
-    旧清单也自然拒收。"""
+    item_ids 收列表（统一记 at_ms/now）或 {id: 删除时刻} 映射（客户端上报的
+    逐条时刻，钳到不晚于 now 防未来时钟）。TTL 清理按真实时钟，过期登记当场
+    剔除。调用方应在同一条写路径的锁内调用（与删除/合并同锁）。"""
     now = int(at_ms) if at_ms and int(at_ms) > 0 else int(time.time() * 1000)
     if isinstance(item_ids, dict):
         marks = {}
@@ -757,22 +754,23 @@ def knowledge_tombstone_register(paths: accounts.AccountPaths, item_ids, at_ms: 
         marks = {s: now for s in (item_ids or [])
                  if isinstance(s, str) and _ITEM_ID_RE.match(s)}
     if not marks:
-        return knowledge_tombstone_read(paths)
-    data = knowledge_tombstone_read(paths)
+        return registry_tombstone_read(registry_path)
+    data = registry_tombstone_read(registry_path)
     data.update(marks)
     cutoff = int(time.time() * 1000) - _TOMBSTONE_TTL_MS
     data = {k: v for k, v in data.items() if v >= cutoff}
-    trash_root(paths).mkdir(parents=True, exist_ok=True)
-    storage._write_json(knowledge_deleted_registry_path(paths), data)
+    registry_path.parent.mkdir(parents=True, exist_ok=True)
+    storage._write_json(registry_path, data)
     return data
 
 
-def knowledge_tombstone_unregister(paths: accounts.AccountPaths, item_ids) -> None:
-    """回收站整画布恢复成功后，随画布回写的独占知识条目除名：恢复的条目要能
-    照常收写（改摘要/定时同步推回），否则墓碑会把删前时间戳的回写全拒掉。
+def registry_tombstone_unregister(registry_path: Path, item_ids, *, strict: bool = True) -> None:
+    """按条目除名（回收站恢复/显式撤销删除时用）。
 
-    失败不抛——恢复主体已成功，登记残留只挡这个 id 的后续写入，可由再次
-    恢复纠正。"""
+    strict=True（默认）：失败向上抛、不吞——调用方（restore 路由）必须知道
+    「墓碑没除名」这个事实，否则后续回写会被闸门静默拒收（L5-44）；调用方
+    把异常转成失败回执。strict=False：仅告警（兼容旧「恢复主体已成功不因
+    除名失败把恢复报错」的调用方，保留给会话整画布恢复）。"""
     ids = [s for s in (item_ids or []) if isinstance(s, str) and _ITEM_ID_RE.match(s)]
     if not ids:
         return
@@ -782,9 +780,40 @@ def knowledge_tombstone_unregister(paths: accounts.AccountPaths, item_ids) -> No
                 for sid in ids:
                     data.pop(sid, None)
             return data
-        storage._mutate_json(knowledge_deleted_registry_path(paths), _drop)
+        storage._mutate_json(registry_path, _drop)
     except Exception as e:
-        logger.warning("knowledge tombstone unregister failed: %s", e)
+        logger.warning("tombstone unregister failed (%s): %s", registry_path.name, e)
+        if strict:
+            raise
+
+
+# ====== 知识条目墓碑（526，2026-11-21：知识删除跨标签页传播） ======
+# 与会话墓碑（T271）同一套纪律：DELETE 时刻登记 id→删除毫秒；POST 合并时
+# 「updatedAt（缺省回退 createdAt，知识条目历来讲 createdAt）≤ 删除时刻」的
+# 删前旧副本拒收不重建；登记/除名一律在 knowledge.json 的 updater 内调用
+# （同持全局 _JSON_LOCK，杜绝「读表→删除登记→POST 合并」竞窗）。
+# 复活防线客户端半边：GET /api/knowledge/deleted-ids 供前端 15 秒同步清本地残留。
+
+KNOWLEDGE_DELETED_REGISTRY_NAME = "_deleted_knowledge.json"
+
+
+def knowledge_deleted_registry_path(paths: accounts.AccountPaths) -> Path:
+    return trash_root(paths) / KNOWLEDGE_DELETED_REGISTRY_NAME
+
+
+def knowledge_tombstone_read(paths: accounts.AccountPaths) -> dict:
+    """已删知识条目登记表（id→删除毫秒时刻）。"""
+    return registry_tombstone_read(knowledge_deleted_registry_path(paths))
+
+
+def knowledge_tombstone_register(paths: accounts.AccountPaths, item_ids, at_ms: int = None) -> dict:
+    """登记已删知识条目，返回登记后的整表（调用方免二次读）。"""
+    return registry_tombstone_register(knowledge_deleted_registry_path(paths), item_ids, at_ms)
+
+
+def knowledge_tombstone_unregister(paths: accounts.AccountPaths, item_ids, *, strict: bool = True) -> None:
+    """回收站恢复/撤销删除时按条目除名；失败默认上抛不吞（L5-44）。"""
+    registry_tombstone_unregister(knowledge_deleted_registry_path(paths), item_ids, strict=strict)
 
 
 # ====== 公式条目墓碑（537，2026-11-21：公式删除跨标签页传播，仿 526 知识墓碑） ======
@@ -802,63 +831,53 @@ def formulas_deleted_registry_path(paths: accounts.AccountPaths) -> Path:
 
 
 def formula_tombstone_read(paths: accounts.AccountPaths) -> dict:
-    """已删公式条目登记表（id→删除毫秒时刻）。脏值逐项剔除、缺失回落空表。"""
-    data = storage._read_json(formulas_deleted_registry_path(paths), {})
-    if not isinstance(data, dict):
-        return {}
-    out = {}
-    for k, v in data.items():
-        if isinstance(k, str) and _ITEM_ID_RE.match(k) and isinstance(v, (int, float)) and v > 0:
-            out[k] = int(v)
-    return out
+    """已删公式条目登记表（id→删除毫秒时刻）。"""
+    return registry_tombstone_read(formulas_deleted_registry_path(paths))
 
 
 def formula_tombstone_register(paths: accounts.AccountPaths, item_ids, at_ms: int = None) -> dict:
-    """登记已删公式条目，返回登记后的整表（调用方免二次读）。
-
-    item_ids 收列表（统一记 at_ms/now）或 {id: 删除时刻} 映射（POST 客户端
-    上报的逐条时刻，钳到不晚于 now 防未来时钟）。TTL 清理沿用会话/知识侧
-    90 天口径，过期判定按真实时钟（不随 at_ms 走）。"""
-    now = int(at_ms) if at_ms and int(at_ms) > 0 else int(time.time() * 1000)
-    if isinstance(item_ids, dict):
-        marks = {}
-        for k, v in item_ids.items():
-            if not isinstance(k, str) or not _ITEM_ID_RE.match(k):
-                continue
-            try:
-                ts = int(v)
-            except (TypeError, ValueError):
-                ts = now
-            marks[k] = min(ts, now) if ts > 0 else now
-    else:
-        marks = {s: now for s in (item_ids or [])
-                 if isinstance(s, str) and _ITEM_ID_RE.match(s)}
-    if not marks:
-        return formula_tombstone_read(paths)
-    data = formula_tombstone_read(paths)
-    data.update(marks)
-    cutoff = int(time.time() * 1000) - _TOMBSTONE_TTL_MS
-    data = {k: v for k, v in data.items() if v >= cutoff}
-    trash_root(paths).mkdir(parents=True, exist_ok=True)
-    storage._write_json(formulas_deleted_registry_path(paths), data)
-    return data
+    """登记已删公式条目，返回登记后的整表（调用方免二次读）。"""
+    return registry_tombstone_register(formulas_deleted_registry_path(paths), item_ids, at_ms)
 
 
-def formula_tombstone_unregister(paths: accounts.AccountPaths, item_ids) -> None:
-    """回收站恢复回写公式后按条目除名（526 知识侧同款）：恢复的条目要能照常
-    收写，否则墓碑会把删前时间戳的回写全拒掉。失败不抛——恢复主体已成功。"""
-    ids = [s for s in (item_ids or []) if isinstance(s, str) and _ITEM_ID_RE.match(s)]
-    if not ids:
-        return
-    try:
-        def _drop(data):
-            if isinstance(data, dict):
-                for sid in ids:
-                    data.pop(sid, None)
-            return data
-        storage._mutate_json(formulas_deleted_registry_path(paths), _drop)
-    except Exception as e:
-        logger.warning("formula tombstone unregister failed: %s", e)
+def formula_tombstone_unregister(paths: accounts.AccountPaths, item_ids, *, strict: bool = True) -> None:
+    """回收站恢复/撤销删除时按条目除名；失败默认上抛不吞（L5-44）。"""
+    registry_tombstone_unregister(formulas_deleted_registry_path(paths), item_ids, strict=strict)
+
+
+def capture_knowledge_items(paths: accounts.AccountPaths, items: dict, reason: str = "source_gone") -> bool:
+    """把「来源全死且非个人资产」的自动知识条目移入带保留期的回收站（A-8/L5-43）。
+
+    与画布回收站同目录纪律：条目目录带 meta.json 才算完整条目；恢复走
+    `restore_item` 的 kind="knowledge" 分支（回写 knowledge.json + 除墓碑）。
+    保留天数 0（回收站关闭）时返回 False——此时调用方按「直接删除」处理。
+    目录名用 `k_orphan_<毫秒>`：非会话 id，不会与画布条目目录冲突。"""
+    if not isinstance(items, dict) or not items:
+        return False
+    days = retention_days(paths.account)
+    if days == 0:
+        return False
+    now = int(time.time() * 1000)
+    item_key = f"k_orphan_{now}"
+    item_dir = trash_root(paths) / item_key
+    n = 1
+    while item_dir.exists():
+        n += 1
+        item_key = f"k_orphan_{now}_{n}"
+        item_dir = trash_root(paths) / item_key
+    item_dir.mkdir(parents=True, exist_ok=True)
+    storage._write_json(item_dir / "knowledge.json", items)
+    storage._write_json(item_dir / _META_NAME, {
+        "id": item_key,
+        "title": "来源已删除的自动知识条目",
+        "kind": "knowledge",
+        "reason": reason,
+        "deletedAt": now,
+        "purgeAt": now + days * _DAY_MS,
+        "retentionDays": days,
+        "counts": {"messages": 0, "knowledge": len(items), "formulas": 0},
+    })
+    return True
 
 
 # ====== 账号级墓碑（删账号回收站化：整个账号目录暂存，保留期内可恢复） ======

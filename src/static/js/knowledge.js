@@ -267,6 +267,172 @@ function invalidateFormulaCache() {
   kpFormulaCache = null;
 }
 
+// ===== 步骤 09（A-8 / L5-40,42~44）：知识 outbox + 服务端回执盖章 =====
+// 旧链路：保存即全量 POST /api/knowledge 合并、15 秒同步做 {…local,…server} 并集
+// ——服务端已拒收/非法的条目留在本地，下一轮又被并集推回（僵尸复活）。新链路：
+// 本地改动只进 outbox（明确标待盖章草稿），提交 /api/knowledge/sync 由服务端唯一
+// 裁判，逐条回执 accepted/updated/merged/rejected 覆盖本地；rejected 移入「未收入
+// 草稿箱」绝不并回正常列表，服务端回 fullSyncRequired 全量快照时整体替换已确认库。
+function _kpReadJsonMap(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const v = raw ? JSON.parse(raw) : {};
+    return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  } catch (e) { return {}; }
+}
+
+function _kpReadOutbox() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_KNOWLEDGE_OUTBOX);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter(op => op && typeof op === 'object' && op.item && typeof op.item === 'object') : [];
+  } catch (e) { return []; }
+}
+
+function _kpWriteOutbox(list) {
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_OUTBOX, JSON.stringify(Array.isArray(list) ? list : []));
+}
+
+// 条目内容签名（忽略服务端易变字段 updatedAt / 本地草稿标记）：确认基线与本地比对
+function _kpItemSig(item) {
+  if (!item || typeof item !== 'object') return '';
+  const out = {};
+  for (const k of Object.keys(item).sort()) {
+    if (k === 'updatedAt' || k === 'localDraft') continue;
+    out[k] = item[k];
+  }
+  try { return JSON.stringify(out); } catch (e) { return String(item.id || ''); }
+}
+
+function _kpEnsureConfirmed(items) {
+  let raw = null;
+  try { raw = localStorage.getItem(STORAGE_KEY_KNOWLEDGE_CONFIRMED); } catch (e) {}
+  if (raw !== null) return _kpReadJsonMap(STORAGE_KEY_KNOWLEDGE_CONFIRMED);
+  const m = {};
+  for (const id in (items || {})) m[id] = _kpItemSig(items[id]);
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_CONFIRMED, JSON.stringify(m));
+  return m;
+}
+
+function _kpNewOpId() {
+  return 'op_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
+}
+
+// 本地改动 → outbox 草稿：只把「与确认基线不一致 / 尚未确认」的条目入队（就地改过的
+// 缓存对象也能靠签名比对识别），同一内容不重复入队
+function _kpEnqueueKnowledgeOps(items) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return 0;
+  const confirmed = _kpReadJsonMap(STORAGE_KEY_KNOWLEDGE_CONFIRMED);
+  const outbox = _kpReadOutbox();
+  const pendingSigs = {};
+  for (const op of outbox) {
+    if (op.item && op.item.id) pendingSigs[op.item.id] = _kpItemSig(op.item);
+  }
+  let added = 0;
+  for (const id in (items || {})) {
+    const item = items[id];
+    if (!item || typeof item !== 'object' || !item.id) continue;
+    const sig = _kpItemSig(item);
+    if (confirmed[id] === sig) continue;
+    if (pendingSigs[id] === sig) continue;
+    outbox.push({ clientOpId: _kpNewOpId(), clientDraftId: String(item.id), item });
+    added++;
+  }
+  if (added) _kpWriteOutbox(outbox);
+  return added;
+}
+
+// 回执落位：upserts/tombstones/removedIds 覆盖本地已确认区；results 逐条落位
+// （merged 改指 canonicalId 并删重复项；rejected 移入「未收入草稿箱」绝不并回）
+function _kpApplyKnowledgeReceipt(data, sentOps) {
+  const local = _kpReadJsonMap(STORAGE_KEY_KNOWLEDGE);
+  const confirmed = _kpReadJsonMap(STORAGE_KEY_KNOWLEDGE_CONFIRMED);
+  const rejected = _kpReadJsonMap(STORAGE_KEY_KNOWLEDGE_REJECTED);
+  const opById = {};
+  for (const op of (sentOps || [])) if (op.clientOpId) opById[op.clientOpId] = op;
+  let accepted = 0;
+  let rejectedN = 0;
+  for (const res of (data.results || [])) {
+    const op = opById[res.clientOpId] || null;
+    const draftId = res.clientDraftId || (op && op.clientDraftId) || '';
+    const status = res.status;
+    if (status === 'accepted' || status === 'updated' || status === 'merged') {
+      accepted++;
+      const cid = res.canonicalId;
+      if (draftId && draftId !== cid) { delete local[draftId]; delete confirmed[draftId]; }
+      const item = res.canonicalItem;
+      if (item && cid) { local[cid] = item; confirmed[cid] = _kpItemSig(item); }
+      else if (cid && !local[cid]) { delete confirmed[draftId]; }
+    } else if (status === 'rejected') {
+      rejectedN++;
+      if (res.reasonCode === 'tombstoned') {
+        if (draftId) { delete local[draftId]; delete confirmed[draftId]; }
+      } else if (draftId && local[draftId]) {
+        rejected[draftId] = { item: local[draftId], reasonCode: res.reasonCode || '', message: res.message || '', at: Date.now() };
+        delete local[draftId];
+        delete confirmed[draftId];
+      }
+    }
+  }
+  for (const it of (data.upserts || [])) {
+    if (it && it.id) { local[it.id] = it; confirmed[it.id] = _kpItemSig(it); }
+  }
+  for (const id of (data.removedIds || [])) { delete local[id]; delete confirmed[id]; }
+  const tombstones = (data.tombstones && typeof data.tombstones === 'object') ? data.tombstones : {};
+  for (const id in tombstones) { delete confirmed[id]; if (local[id]) delete local[id]; }
+  // baseRevision 过旧：服务端回全量权威快照——整体替换已确认本地库
+  if (data.fullSyncRequired && data.items && typeof data.items === 'object' && !Array.isArray(data.items)) {
+    for (const id in local) delete local[id];
+    for (const id in confirmed) delete confirmed[id];
+    for (const id in data.items) {
+      const it = data.items[id];
+      if (it && typeof it === 'object') { local[id] = it; confirmed[id] = _kpItemSig(it); }
+    }
+  }
+  // 本批已回执的 op 摘除；回执后新入队的草稿保留并叠回本地显示
+  const sentIds = {};
+  for (const op of (sentOps || [])) if (op.clientOpId) sentIds[op.clientOpId] = 1;
+  const rest = _kpReadOutbox().filter(op => !(op.clientOpId && sentIds[op.clientOpId]));
+  _kpWriteOutbox(rest);
+  for (const op of rest) { if (op.item && op.item.id) local[op.item.id] = op.item; }
+  kpKnowledgeCache = dedupeKnowledgeItems(local);
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE, JSON.stringify(kpKnowledgeCache));
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_CONFIRMED, JSON.stringify(confirmed));
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_REJECTED, JSON.stringify(rejected));
+  if (typeof data.revision === 'number') safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_REV, String(data.revision));
+  if (typeof invalidateKnowledgeCache === 'function') invalidateKnowledgeCache();
+  return { accepted: accepted, rejected: rejectedN };
+}
+
+// 提交通知：有 outbox 草稿或待上报删除清单才发请求；非 2xx 不当作成功（草稿保留重试）
+async function _kpKnowledgeSyncFlush() {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return false;
+  const outbox = _kpReadOutbox();
+  const deleted = (typeof _readKnowledgeDeleted === 'function') ? _readKnowledgeDeleted() : {};
+  if (!outbox.length && !Object.keys(deleted || {}).length) return true;
+  const body = {
+    protocol: 2,
+    ops: outbox.map(op => ({ clientOpId: op.clientOpId, clientDraftId: op.clientDraftId, item: op.item })),
+    deleted: deleted || {},
+  };
+  let revRaw = '';
+  try { revRaw = (localStorage.getItem(STORAGE_KEY_KNOWLEDGE_REV) || '').trim(); } catch (e) {}
+  if (/^\d+$/.test(revRaw)) body.baseRevision = Number(revRaw);
+  const resp = await fetch('/api/knowledge/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) throw new Error('Knowledge sync HTTP ' + resp.status);
+  const data = await resp.json();
+  const stat = _kpApplyKnowledgeReceipt(data, outbox);
+  if (stat.rejected > 0 && typeof showToast === 'function') {
+    showToast('已同步 ' + stat.accepted + ' 条，' + stat.rejected + ' 条未收入草稿箱');
+  }
+  return data;
+}
+
 function getKnowledgeItems() {
   if (kpKnowledgeCache) return kpKnowledgeCache;
   try {
@@ -299,6 +465,9 @@ function getKnowledgeItems() {
     }
     kpKnowledgeCache = dedupeKnowledgeItems(kpKnowledgeCache);
   } catch { kpKnowledgeCache = {}; }
+  // 步骤 09：首次读取本地库时把现有内容记为「已确认基线」（升级即有的本地数据
+  // 不当作新草稿）；之后 save 只把相对基线的改动入 outbox
+  if (typeof _kpEnsureConfirmed === 'function') _kpEnsureConfirmed(kpKnowledgeCache);
   return kpKnowledgeCache;
 }
 
@@ -308,15 +477,18 @@ async function saveKnowledgeItems(items) {
   // 本地写失败（配额满）不阻断：队列里的服务端同步照常，数据不丢
   safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE, JSON.stringify(items));
   const snapshot = JSON.parse(JSON.stringify(items));
+  // 步骤 09：不再全量推回合并——只把与确认基线不一致的改动入 outbox 草稿，
+  // 走 /api/knowledge/sync 交服务端裁决并按回执覆盖本地
+  _kpEnqueueKnowledgeOps(snapshot);
   kpKnowledgeSaveQueue = kpKnowledgeSaveQueue
     .catch(() => false)
-    .then(() => _saveKnowledgeToServer(snapshot));
+    .then(() => _kpKnowledgeSyncFlush().catch(err => { console.warn('Knowledge sync failed:', err); return false; }));
   return kpKnowledgeSaveQueue;
 }
 
-// 面板打开时的快速刷新通道：直接 fetch 知识+公式（不经 _checkServer/全量同步），
-// 与服务端做并集合并（服务端优先、本地独有不丢），更新缓存与 localStorage。
-// 链路最短最可靠——打开面板后几百毫秒内即为服务端最新数据。
+// 面板打开时的快速刷新通道：直接 fetch 知识+公式（不经 _checkServer/全量同步）。
+// 步骤 09 起服务端为唯一裁判：服务端响应即「已确认基线」，本地独有只作为离线草稿
+// 入 outbox 提交 /sync 盖章（不再做本地并集硬推回）；已删 id 仍两侧剔除。
 async function _quickRefreshKnowledge() {
   try {
     // #637：先等在途保存/撤销恢复链落盘再发拉取——若并行先拉 deleted-ids，刚点撤销时
@@ -336,9 +508,6 @@ async function _quickRefreshKnowledge() {
     if (knowResp.ok) {
       const serverMap = await knowResp.json();
       if (serverMap && typeof serverMap === 'object' && !Array.isArray(serverMap)) {
-        // 526：并入服务端墓碑清单，已删 id 从本地残留与服务端响应两侧都剔除再
-        // 并集合并——另一标签页删掉的条目不被本地残留副本并回来（打开面板的
-        // 快速刷新同走这道闸）
         let kdelData = null;
         if (kdelResp && kdelResp.ok) {
           try { kdelData = await kdelResp.json(); } catch (e) { kdelData = null; }
@@ -349,15 +518,12 @@ async function _quickRefreshKnowledge() {
           delete local[id];
           delete serverMap[id];
         }
-        const merged = dedupeKnowledgeItems({ ...local, ...serverMap });
-        kpKnowledgeCache = merged;
-        localStorage.setItem(STORAGE_KEY_KNOWLEDGE, JSON.stringify(merged));
+        _kpApplyServerKnowledge(serverMap, local, deletedMap);
       }
     }
     if (formulaResp.ok) {
       const data = await formulaResp.json();
       // 537：公式墓碑并入本地清单，已删 id 从本地残留与服务端响应两侧剔除
-      // 再并集（与知识分支同款纪律）
       let fdelData = null;
       if (fdelResp && fdelResp.ok) {
         try { fdelData = await fdelResp.json(); } catch (e) { fdelData = null; }
@@ -369,12 +535,57 @@ async function _quickRefreshKnowledge() {
       }
       const localFormulas = getFormulaCache() || {};
       for (const id in deletedFormulas) delete localFormulas[id];
-      const mergedFormulas = dedupeFormulaItems({ ...localFormulas, ...serverFormulas });
-      setFormulaCache(mergedFormulas);
+      if (typeof _kpFormulaQuickMerge === 'function') {
+        _kpFormulaQuickMerge(serverFormulas, localFormulas, deletedFormulas);
+      } else {
+        const mergedFormulas = dedupeFormulaItems({ ...localFormulas, ...serverFormulas });
+        setFormulaCache(mergedFormulas);
+      }
     }
+    // 刷新期间本地独有已入草稿箱：触发一次 /sync 盖章（不等 15 秒轮询）
+    await Promise.all([
+      kpKnowledgeSaveQueue.catch(() => false).then(() => _kpKnowledgeSyncFlush().catch(() => false)),
+      kpFormulaSaveQueue.catch(() => false).then(() => (typeof _kpFormulaSyncFlush === 'function' ? _kpFormulaSyncFlush().catch(() => false) : false)),
+    ]);
+    kpKnowledgeCache = null;
   } catch (e) {
     console.warn('Quick refresh knowledge failed:', e);
   }
+}
+
+// 服务端知识吸收（15 秒同步 _syncFromServer 调用，行为同快速刷新）：服务端 map
+// 即已确认基线；本地独有（服务端没有且不在已删清单/草稿箱）作为离线草稿入
+// outbox 交 /sync 盖章（废除本地并集硬推回循环——被拒/非法条目不再复活）。
+function _kpApplyServerKnowledge(serverMap, localKnow, deletedMap) {
+  const outbox = _kpReadOutbox();
+  const drafted = {};
+  for (const op of outbox) { if (op.item && op.item.id) drafted[op.item.id] = 1; }
+  const extras = {};
+  for (const id in (localKnow || {})) {
+    if (!serverMap[id] && !(deletedMap && deletedMap[id]) && !drafted[id]) extras[id] = localKnow[id];
+  }
+  const confirmed = {};
+  for (const id in serverMap) confirmed[id] = _kpItemSig(serverMap[id]);
+  safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE_CONFIRMED, JSON.stringify(confirmed));
+  // 注意不做本地 dedupe 改写（T204 稳态判据：与本地原串逐字节一致才返回 changed=false）
+  const merged = { ...(localKnow || {}), ...serverMap };
+  for (const id in extras) merged[id] = extras[id];
+  // 尚未提交的草稿叠回展示（localDraft，明确与服务端已确认区分）：同 id 多条草稿
+  // 取最后一条（最新本地改动）；与本地现行内容一致则不覆盖（保 T204 逐字节稳定）
+  const draftItems = {};
+  for (const op of outbox) { if (op.item && op.item.id) draftItems[op.item.id] = op.item; }
+  for (const id in draftItems) {
+    if (JSON.stringify(merged[id]) !== JSON.stringify(draftItems[id])) merged[id] = draftItems[id];
+  }
+  const mergedJson = JSON.stringify(merged);
+  let changed = false;
+  if (mergedJson !== JSON.stringify(localKnow || {})) {
+    safeLocalStorageSet(STORAGE_KEY_KNOWLEDGE, mergedJson);
+    changed = true;
+  }
+  let drafts = 0;
+  if (Object.keys(extras).length) drafts = _kpEnqueueKnowledgeOps(extras);
+  return { changed: changed, drafts: drafts > 0 };
 }
 
 function addKnowledgeItem(item) {

@@ -2432,7 +2432,12 @@ if (!sandbox.AbortSignal) sandbox.AbortSignal = AbortSignal; // vm 上下文没�
 const syncEval = (code) => vm.runInContext(code, sandbox);
 const syncOkJson = (data) => ({ ok: true, status: 200, json: async () => data });
 const SYNC_KEYS = ['phymathia_sessions', 'phymathia_msgs_s1', 'phymathia_msgs_s2', 'phymathia_knowledge', 'phymathia_current_session'];
+// 步骤 09（A-8）：知识/公式同步改 outbox + 回执盖章，新增的本地键也纳入本块保存/还原；
+// 开工前清空草稿/基线/墓碑，免前序用例残留状态污染「两边已收敛」稳态断言
+const SYNC_EXTRA_KEYS = ['phymathia_knowledge_outbox', 'phymathia_knowledge_confirmed', 'phymathia_knowledge_rev', 'phymathia_knowledge_rejected', 'phymathia_knowledge_deleted', 'phymathia_formulas_outbox', 'phymathia_formulas_rev', 'phymathia_formulas_rejected', 'phymathia_formulas_deleted'];
+for (const k of SYNC_EXTRA_KEYS) if (!SYNC_KEYS.includes(k)) SYNC_KEYS.push(k);
 const syncSavedStore = Object.fromEntries(SYNC_KEYS.map(k => [k, storageData[k]]));
+for (const k of SYNC_EXTRA_KEYS) delete storageData[k];
 let syncTail = Promise.resolve();
 const checkSync = (name, fn) => {
   syncTail = syncTail.then(async () => {
