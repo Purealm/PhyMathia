@@ -56,7 +56,7 @@ import shutil
 import time
 from pathlib import Path
 
-from server import accounts, context, profile, storage
+from server import accounts, context, documents, profile, storage
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,16 @@ def retention_days(account: str) -> int:
 def set_retention_days(account: str, days) -> int:
     entry = accounts.set_trash_retention(account, days)
     return int(entry.get("trashRetentionDays"))
+
+
+def _resync_upload_refs(paths: accounts.AccountPaths, sid: str) -> None:
+    """A-9.1：恢复画布后按恢复出的图状态重建该画布附件引用（失败只告警）。"""
+    try:
+        state = storage.kv_read(f"graph:{sid}", None, paths.account)
+        if isinstance(state, dict):
+            documents.sync_upload_refs_for_graph(paths.account, sid, state)
+    except Exception as e:  # noqa: BLE001 - 引用核对是附带收益
+        logger.warning(f"trash restore: sync upload refs failed for {sid}: {e}")
 
 
 # ====== 捕获（删除路由先调这里，失败即中止删除） ======
@@ -425,6 +435,7 @@ def restore_item(paths: accounts.AccountPaths, item_id: str) -> str:
     shutil.rmtree(item_dir, ignore_errors=True)
     # T271：整画布复活成功，同步除名墓碑登记——恢复后的画布要能照常收写
     tombstone_unregister(paths, item_id)
+    _resync_upload_refs(paths, item_id)
     return item_id
 
 
@@ -578,6 +589,7 @@ def _restore_cleared_messages(paths: accounts.AccountPaths, item_id: str, meta: 
                 raise TrashConflictError("画布里已有新消息，恢复会覆盖它们，已中止")
         _restore_payload_data(paths, trash_root(paths) / item_id, sid)
         shutil.rmtree(trash_root(paths) / item_id, ignore_errors=True)
+    _resync_upload_refs(paths, sid)
     return sid
 
 

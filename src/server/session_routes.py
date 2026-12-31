@@ -17,7 +17,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import accounts, continent, context, graph_merge, json_io, knowledge, profile, storage, trash
+from . import accounts, continent, context, documents, graph_merge, json_io, knowledge, profile, storage, trash
 from .context import _delete_socratic_state, _graph_message_summary, merge_message_lists
 from .knowledge import _delete_items_by_session
 from .request_ctx import _account_id, _account_id_raw, _account_paths, _parse_json_object
@@ -40,6 +40,24 @@ _SESSION_TITLE_MAX_CHARS = 200               # 会话标题（前端取首问截
 _SESSION_ICON_MAX_CHARS = 64                 # 会话图标（emoji/短串）
 _MESSAGE_CONTENT_MAX_CHARS = 300_000         # 单条消息正文（助手长答/画布节点正文合法量级远小于此；截断不拒收）
 _MESSAGES_COUNT_MAX = 10_000                 # 单次消息推送条数（单个画布的合法历史远小于此；超限整单拒）
+
+
+def _sync_upload_refs_quiet(account: str, sid: str, graph_state) -> None:
+    """A-9.1：图保存/恢复后按素材节点 items[].fileId 核对维护附件引用（失败只告警，
+    不拖垮图保存本身）。"""
+    if not sid:
+        return
+    try:
+        documents.sync_upload_refs_for_graph(account, sid, graph_state)
+    except Exception as e:  # noqa: BLE001 - 引用核对是附带收益
+        logger.warning(f"sync upload refs failed for {sid}: {e}")
+
+
+def _clear_upload_refs_quiet(account: str, sid: str) -> None:
+    try:
+        documents.clear_upload_refs_for_canvas(account, sid)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"clear upload refs failed for {sid}: {e}")
 
 
 def _json_serialized_size(value) -> int:
@@ -533,6 +551,7 @@ def _delete_session_sync(paths, account, session_id, msgs_path) -> None:
                                  on_removed=lambda ids: trash.formula_tombstone_register(paths, ids))  # T146: sessionIds 感知删除
         _purge_dangling_continent_edges(session_id, account)
         _delete_socratic_state(session_id, account)
+        _clear_upload_refs_quiet(account, session_id)
         for stale in (msgs_path, paths.kv_dir / f"{session_id}.json"):
             try:
                 if stale.exists():
@@ -630,6 +649,12 @@ async def api_clear_all_sessions(request: Request = None):
             except OSError as e:
                 logger.warning(f"clear all: unlink {f.name} failed: {e}")
 
+        def _clear_all_upload_refs():
+            try:
+                documents.clear_upload_refs_for_account(account)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"clear all: clear upload refs failed: {e}")
+
         def _wipe_knowledge(data):
             trash.knowledge_tombstone_register(paths, list(data.keys()))
             knowledge.bump_sync_revision(paths.account, "knowledge")
@@ -652,6 +677,7 @@ async def api_clear_all_sessions(request: Request = None):
                     _unlink_quiet(f)
             _mutate_json(paths.knowledge_path, _wipe_knowledge, default={})
             _mutate_json(paths.formulas_path, _wipe_formulas, default={})
+            _clear_all_upload_refs()
             # L5-23：清空所有画布须保留 Φ 会话目录与主文件残留的 harness_history:phi_*
             existing_kv = _read_json(paths.kv_path, {})
             preserved_kv = (
@@ -1238,6 +1264,8 @@ async def api_set_kv(key: str, request: Request):
                     return merged
 
                 merged = storage.kv_mutate(key, _merge_updater, account=account)
+                if not is_tombstoned and sid:
+                    _sync_upload_refs_quiet(account, sid, merged)
                 # 11-24 规则：仅当有新增 fromMessage 消息节点时刷新可读 .md 归档；编辑既有节点/覆写绝不触发重写
                 if not is_tombstoned and has_new_from_msg and sid:
                     try:
@@ -1280,6 +1308,8 @@ async def api_set_kv(key: str, request: Request):
                 return value
 
             stored = storage.kv_mutate(key, _raw_updater, account=account)
+            if not is_tombstoned and sid:
+                _sync_upload_refs_quiet(account, sid, stored)
             if not is_tombstoned and has_new_from_msg and sid:
                 try:
                     storage.write_message_archive(sid, account=account)
@@ -1305,6 +1335,9 @@ async def api_set_kv(key: str, request: Request):
 async def api_delete_kv(key: str, request: Request = None):
     account = _account_id(request)
     await asyncio.to_thread(storage.kv_delete, key, account)
+    if key.startswith("graph:"):
+        # A-9.1：画布图删除即摘除该画布的附件引用（配合回收站/清理判定）
+        await asyncio.to_thread(_clear_upload_refs_quiet, account, key[len("graph:"):])
     return {"ok": True}
 
 

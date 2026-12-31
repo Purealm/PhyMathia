@@ -9,6 +9,7 @@ _summary_tasks 只在本模块内读写；tests 直取 server.models_routes._sum
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -130,6 +131,64 @@ def _sanitize_chat_images(images) -> list:
                 and _IMAGE_DATA_URL_RE.match(item):
             parts.append({"type": "image_url", "image_url": {"url": item}})
     return parts
+
+
+def _resolve_source_image_parts(source_refs, account: str) -> list:
+    """步骤 09（A-9.1/A-9.3）：按附件 fileId 引用由后端读共享 uploads 原图/渲染 PDF 页
+    （校验当前账号 owners）转 image_url 部件；过渡期与 payload.images 并行兼容。
+
+    引用形状 [{fileId, page?}]：图片条目 page 0/缺省＝原图；PDF（扫描件）page 1-based
+    按页渲染（与前端旧 pdf_pages 通道同渲染器）。任一引用非法/无权限/取不到即静默
+    跳过（图是增益，不挡发送）。上限仍由 _sanitize_chat_images 的 CHAT_IMAGES_MAX 收口。"""
+    if not isinstance(source_refs, list):
+        return []
+    from . import documents  # 局部 import：documents 只依赖 config/storage/json_io
+    urls = []
+    for ref in source_refs:
+        if len(urls) >= CHAT_IMAGES_MAX:
+            break
+        if not isinstance(ref, dict):
+            continue
+        fid = str(ref.get("fileId") or ref.get("file_id") or "")
+        if not re.match(r"^doc_[0-9a-f]{12}$", fid):
+            continue
+        try:
+            loaded = documents._read_upload(fid, account)
+        except Exception:  # noqa: BLE001 - 单张图失败不影响整条链
+            loaded = None
+        if not loaded:
+            continue
+        entry, content = loaded
+        filename = str(entry.get("filename") or "")
+        mime = documents.guess_upload_mime(filename, entry.get("mime"))
+        data = content
+        if filename.lower().endswith(".pdf") or mime == "application/pdf":
+            try:
+                page_no = int(ref.get("page") or 1)
+            except (TypeError, ValueError):
+                page_no = 1
+            if page_no < 1:
+                page_no = 1
+            data = documents.render_pdf_page(content, page_no)
+            if not data:
+                continue
+            mime = "image/jpeg"
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            continue
+        if len(data) > (CHAT_IMAGE_B64_MAX_CHARS * 3) // 4:
+            continue
+        urls.append("data:%s;base64,%s" % (mime, base64.b64encode(data).decode("ascii")))
+    return _sanitize_chat_images(urls)
+
+
+def _merge_image_parts(payload: dict, account: str) -> list:
+    """合并旧 images（dataURL）与 sourceImages（fileId 引用）两路附图来源。"""
+    parts = _sanitize_chat_images(payload.get("images"))
+    ref_parts = _resolve_source_image_parts(
+        payload.get("sourceImages") if payload.get("sourceImages") is not None
+        else payload.get("source_images"), account)
+    merged = parts + ref_parts
+    return merged[:CHAT_IMAGES_MAX]
 
 
 def _attach_images_to_last_user(messages: list, image_parts: list) -> list:
@@ -799,7 +858,7 @@ async def api_models_chat(request: Request):
                 logger.info(f"AI proxy (viz style): 兜底命中 src={source_module or '-'} judge={_judge_text[:24]!r} chars={len(_viz_block)}")
             else:
                 logger.info(f"AI proxy (viz style): 兜底未命中 src={source_module or '-'} judge={_judge_text[:24]!r}")
-        image_parts = _sanitize_chat_images(payload.get("images"))
+        image_parts = _merge_image_parts(payload, account)
         if image_parts:
             # 附图消息：文字部件在前、图片部件随后（多模态模型直接看素材原图）
             messages.append({"role": "user",
@@ -817,7 +876,7 @@ async def api_models_chat(request: Request):
             raise HTTPException(status_code=400, detail="'messages' must be a list of message objects")
         # 取材附图（T381）：messages 直传格式也收图——重试/带字修订走的是这一支，
         # 上游素材篮的图片同样要能回到模型。无图时 messages 一字不动（回归锚）。
-        raw_image_parts = _sanitize_chat_images(payload.get("images"))
+        raw_image_parts = _merge_image_parts(payload, account)
         if raw_image_parts:
             messages = _attach_images_to_last_user(messages, raw_image_parts)
         raw_text = "".join(_message_text_for_log(m) for m in messages)

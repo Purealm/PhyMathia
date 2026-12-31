@@ -189,3 +189,37 @@ def test_unhashable_level_falls_to_default():
     # 打成裸 500（T231 graph_path 同款守卫口径）——契约外形状回落默认档
     body = _chat(_payload(level={"a": 1}))
     assert "牛顿" in body["messages"][-1]["content"]
+
+
+# ===== 步骤 09（A-9.1/A-9.3）：sourceImages 按 fileId 引用由后端读原图（校验 owners）=====
+def test_source_images_fileid_refs_resolved_for_owner(tmp_path, monkeypatch):
+    from server import accounts, config as config_mod, documents
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
+    accounts._ENSURED.clear()
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    documents._save_upload("doc_aaaaaaaaaaaa", "图.png", png, "default", "image/png")
+    body = _chat(_payload(sourceImages=[{"fileId": "doc_aaaaaaaaaaaa"}]))
+    last = body["messages"][-1]
+    assert isinstance(last["content"], list), "按 fileId 引用取到原图后应转多部件数组"
+    parts = [p for p in last["content"] if p["type"] == "image_url"]
+    assert len(parts) == 1
+    assert parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    # messages 直传格式同源
+    body2 = _chat(_messages_payload(sourceImages=[{"fileId": "doc_aaaaaaaaaaaa"}]))
+    parts2 = [p for p in body2["messages"][-1]["content"] if p["type"] == "image_url"]
+    assert len(parts2) == 1
+    # 非属主/坏引用/不存在：静默跳过（不挡发送、不越权读）
+    assert models_routes._resolve_source_image_parts([{"fileId": "doc_aaaaaaaaaaaa"}], "bob") == []
+    assert models_routes._resolve_source_image_parts([{"fileId": "doc_ffffffffffff"}], "default") == []
+    assert models_routes._resolve_source_image_parts("bad", "default") == []
+
+
+def test_source_images_and_legacy_images_merge_with_cap(tmp_path, monkeypatch):
+    from server import accounts, config as config_mod, documents
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
+    accounts._ENSURED.clear()
+    png = b"\x89PNG\r\n\x1a\n" + b"1" * 16
+    documents._save_upload("doc_bbbbbbbbbbbb", "b.png", png, "default", "image/png")
+    body = _chat(_payload(images=[_IMG] * 5, sourceImages=[{"fileId": "doc_bbbbbbbbbbbb"}]))
+    parts = [p for p in body["messages"][-1]["content"] if p["type"] == "image_url"]
+    assert len(parts) == models_routes.CHAT_IMAGES_MAX, "两路附图合并后仍受统一上限约束"

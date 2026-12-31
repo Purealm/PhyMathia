@@ -27,6 +27,7 @@ os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
 from fastapi import HTTPException  # noqa: E402
 
+from server import config as config_mod  # noqa: E402
 from server import documents as docs  # noqa: E402
 from server import input_routes, ocr  # noqa: E402
 
@@ -70,15 +71,11 @@ class IngestRouteTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         tmp = Path(self._td.name)
-        # UPLOAD_DIR 在 documents/input_routes 两处各有一份模块级引用；
-        # OCR_DIR 同理（ocr.py import 时从 DATA_DIR 派生）——只 patch config 不够
+        # 步骤 09（A-9.1）：documents 附件路径已改按调用时 config.DATA_DIR 动态解析，
+        # 隔离只需 patch DATA_DIR；OCR_DIR 仍在 import 期从 DATA_DIR 派生，单独 patch
         self._patches = [
-            mock.patch.object(docs, "UPLOAD_DIR", tmp),
-            mock.patch.object(input_routes, "UPLOAD_DIR", tmp),
+            mock.patch.object(config_mod, "DATA_DIR", tmp),
             mock.patch.object(ocr, "OCR_DIR", tmp),
-            # meta 路径也隔离（2026-10-23 补）：此前只隔了目录，meta 一直写真实的
-            # data/uploads.json，每跑一轮测试就多几条测试条目
-            mock.patch.object(docs, "UPLOADS_META_PATH", tmp / "uploads.json"),
         ]
         for p in self._patches:
             p.start()
@@ -104,7 +101,7 @@ class IngestRouteTest(unittest.TestCase):
         self.assertEqual(data["text"], "简谐运动：F=-kx")
         self.assertEqual(data["chars"], len("简谐运动：F=-kx"))
         self.assertFalse(data["truncated"])
-        self.assertTrue((Path(docs.UPLOAD_DIR) / f"{data['fileId']}.bin").exists(),
+        self.assertTrue((docs.uploads_dir() / f"{data['fileId']}.bin").exists(),
                         "上传原件必须落盘，供按 fileId 重识别取回")
 
     def test_kind_routing_by_extension(self):
@@ -121,12 +118,12 @@ class IngestRouteTest(unittest.TestCase):
         self.assertTrue(data["truncated"])
         self.assertEqual(data["chars"], len(text))
         self.assertEqual(len(data["text"]), 8000)
-        full = (Path(docs.UPLOAD_DIR) / f"{data['fileId']}.txt").read_text("utf-8")
+        full = (docs.uploads_dir() / f"{data['fileId']}.txt").read_text("utf-8")
         self.assertEqual(full, text, "截断时全文必须落在 <fileId>.txt")
 
     def test_no_fulltext_when_not_truncated(self):
         data = self._post({"fileName": "短.txt", "contentBase64": _b64("短")}).json()
-        self.assertFalse((Path(docs.UPLOAD_DIR) / f"{data['fileId']}.txt").exists(),
+        self.assertFalse((docs.uploads_dir() / f"{data['fileId']}.txt").exists(),
                          "未截断时 resp.text 即全文，不另落全文文件")
 
     def test_unknown_fileid_404(self):

@@ -36,6 +36,8 @@ function _sourceItemName(node, kind, fileName, text) {
 // 条目进下游上下文时的占位（OCR 未转写/文件没抽出文本）
 function _sourceItemPlaceholder(item) {
   const label = (item && (item.fileName || item.name)) || '';
+  // 步骤 09（A-9.3）：断网上传失败保留本地占位（绝不自动删），标「待联网重试」
+  if (item && item.pendingUpload) return '[「' + label + '」待联网重试]';
   if (item && item.kind === 'image') return '[图片「' + label + '」未转写]';
   // 扫描版 PDF（T382）：文字层抽不出字，发送时按前几页转图走图片通道——占位要
   // 说清楚「它并非空料」，否则用户以为这份素材白加了
@@ -158,6 +160,8 @@ function _readFileAsBase64(file) {
 
 function _sourceDropItem(node, item, data) {
   // ingest 成功回填：name/kind/fileName 保持本地口径（服务端只补机械转写结果）
+  item.pendingUpload = false;
+  item.uploadError = '';
   item.fileId = data.fileId || '';
   item.text = String(data.text || '');
   item.chars = Number(data.chars) || item.text.length;
@@ -184,8 +188,22 @@ function _sourceDropItem(node, item, data) {
   }
 }
 
+// 断网上传待重试载荷（仅内存；条目本身带 pendingUpload 标记落盘，刷新后不假装能重试）
+const _sourcePendingPayloads = new Map();
+
+function _sourceRemoveItem(nodeId, itemId) {
+  const node = _findGraphNode(nodeId);
+  if (node && Array.isArray(node.items)) {
+    node.items = node.items.filter(it => !it || it.id !== itemId);
+    updateSourceNodeContent(node);
+    _saveCustomNodes();
+    renderGraphCanvas();
+  }
+}
+
 async function _sourceIngest(nodeId, itemId, payload, pending) {
   let data = null;
+  let failure = null;
   try {
     const resp = await fetch('/api/input/ingest', {
       method: 'POST',
@@ -194,22 +212,38 @@ async function _sourceIngest(nodeId, itemId, payload, pending) {
     });
     data = await resp.json().catch(() => null);
     if (!resp.ok || !data || !data.ok) {
-      throw new Error((data && (data.detail || data.error)) || '素材摄取失败');
+      failure = {
+        network: false,
+        status: resp.status || 0,
+        message: (data && (data.detail || data.error)) || '素材摄取失败',
+      };
     }
   } catch (err) {
-    if (pending) {
-      // 占位条目整体失败（网络/4xx）：删条目回滚，不留半成品
-      const node = _findGraphNode(nodeId);
-      if (node && Array.isArray(node.items)) {
-        node.items = node.items.filter(it => !it || it.id !== itemId);
-        updateSourceNodeContent(node);
+    failure = { network: true, status: 0, message: (err && err.message) || '网络不可用' };
+  }
+  if (failure) {
+    // 步骤 09（A-9.3 / L5-47）：区分 4xx 与网络错误——4xx 回滚删占位；
+    // 断网/本机服务暂不可达保留本地占位（绝不自动删除）并提示待联网重试
+    const retryable = failure.network || failure.status >= 500;
+    if (pending && retryable) {
+      const node0 = _findGraphNode(nodeId);
+      const it0 = node0 && Array.isArray(node0.items) ? node0.items.find(it => it && it.id === itemId) : null;
+      if (it0) {
+        it0.pendingUpload = true;
+        it0.uploadError = failure.message;
+        _sourcePendingPayloads.set(itemId, payload);
+        updateSourceNodeContent(node0);
         _saveCustomNodes();
         renderGraphCanvas();
       }
+      if (typeof showToast === 'function') showToast('本地服务未连接，素材暂存本地，联网后可重试');
+      return;
     }
-    if (typeof showToast === 'function') showToast('素材加入失败：' + (err.message || err));
+    if (pending) _sourceRemoveItem(nodeId, itemId);
+    if (typeof showToast === 'function') showToast('素材加入失败：' + failure.message);
     return;
   }
+  _sourcePendingPayloads.delete(itemId);
   // 等待期间节点/条目可能被删或被撤销：找不到就地丢弃
   const node = _findGraphNode(nodeId);
   const item = node && Array.isArray(node.items) ? node.items.find(it => it && it.id === itemId) : null;
@@ -218,6 +252,24 @@ async function _sourceIngest(nodeId, itemId, payload, pending) {
   updateSourceNodeContent(node);
   _saveCustomNodes();
   renderGraphCanvas();
+}
+
+// 断网上传占位重试（条目行/弹窗的「重试」入口）：用内存里暂存的载荷重发 ingest
+async function retrySourceIngest(nodeId, itemId) {
+  const node = _findGraphNode(nodeId);
+  const item = node && Array.isArray(node.items) ? node.items.find(it => it && it.id === itemId) : null;
+  if (!item) return;
+  const payload = _sourcePendingPayloads.get(itemId);
+  if (!payload) {
+    if (typeof showToast === 'function') showToast('请移除后重新添加该素材');
+    return;
+  }
+  item.pendingUpload = false;
+  item.uploadError = '';
+  updateSourceNodeContent(node);
+  _saveCustomNodes();
+  renderGraphCanvas();
+  await _sourceIngest(nodeId, itemId, payload, true);
 }
 
 function addSourceText(nodeId, text) {
@@ -790,6 +842,7 @@ function _blankNodeGraphPath(node) {
 window.addSourceText = addSourceText;
 window.addSourceTextFromCard = addSourceTextFromCard;
 window.addSourceFiles = addSourceFiles;
+window.retrySourceIngest = retrySourceIngest;
 window.handleSourcePaste = handleSourcePaste;
 window.deleteSourceItem = deleteSourceItem;
 window.renameSourceItem = renameSourceItem;

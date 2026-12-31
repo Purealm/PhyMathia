@@ -224,19 +224,20 @@ class CorruptRoutesAndSpecialFilesTest(StorageCorruptionBase):
 
     def test_upload_meta_corrupt_blocks_save_upload_and_keeps_original(self):
         data_dir = Path(config.DATA_DIR)
-        meta_path = data_dir / "uploads.json"
-        upload_dir = data_dir / "uploads"
+        # 步骤 09：documents 附件路径改按调用时 config.DATA_DIR 动态解析（uploads_dir()/
+        # uploads_meta_path()）——无需再逐个 patch 模块常量
+        meta_path = documents.uploads_meta_path()
+        upload_dir = documents.uploads_dir()
         upload_dir.mkdir(parents=True, exist_ok=True)
-        with mock.patch.object(documents, "UPLOAD_DIR", upload_dir), \
-                mock.patch.object(documents, "UPLOADS_META_PATH", meta_path):
-            documents._save_upload(UPLOAD_ID, "原图.png", b"PNG-BYTES")
-            self.assertEqual((upload_dir / f"{UPLOAD_ID}.bin").read_bytes(), b"PNG-BYTES")
-            self.assertIn(UPLOAD_ID, _read_json(meta_path))
+        self.assertEqual(meta_path, data_dir / "uploads.json")
+        documents._save_upload(UPLOAD_ID, "原图.png", b"PNG-BYTES")
+        self.assertEqual((upload_dir / f"{UPLOAD_ID}.bin").read_bytes(), b"PNG-BYTES")
+        self.assertIn(UPLOAD_ID, _read_json(meta_path))
 
-            meta_path.write_bytes(b'{"doc_')
-            with self.assertRaises(json_io.StorageCorruptionError):
-                documents._save_upload("doc_ffffffffffff", "第二张.png", b"NEW")
-            self.assertEqual(meta_path.read_bytes(), b'{"doc_')
+        meta_path.write_bytes(b'{"doc_')
+        with self.assertRaises(json_io.StorageCorruptionError):
+            documents._save_upload("doc_ffffffffffff", "第二张.png", b"NEW")
+        self.assertEqual(meta_path.read_bytes(), b'{"doc_')
 
 
 class BackupAndJournalSafetyTest(StorageCorruptionBase):

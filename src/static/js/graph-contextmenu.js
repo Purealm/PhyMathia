@@ -722,17 +722,26 @@ function graphCopySelectedNodes(nodes) {
     .filter(node => node && node.id && node.kind !== 'draft');
   if (!picked.length) return 0;
   const ids = new Set(picked.map(node => String(node.id)));
-  const payloadNodes = picked.map(node => ({
-    oid: String(node.id), // 仅连线重映射用，不落库
-    kind: node.kind,
-    moduleKey: node.kind === 'module' ? (node.moduleKey || '') : '',
-    manual: !!node.manual,
-    title: String(node.title || ''),
-    label: String(node.label || ''),
-    content: _graphCtxClipContent(node),
-    x: Number(node.x) || 0,
-    y: Number(node.y) || 0,
-  }));
+  const payloadNodes = picked.map(node => {
+    const out = {
+      oid: String(node.id), // 仅连线重映射用，不落库
+      kind: node.kind,
+      moduleKey: node.kind === 'module' ? (node.moduleKey || '') : '',
+      manual: !!node.manual,
+      title: String(node.title || ''),
+      label: String(node.label || ''),
+      content: _graphCtxClipContent(node),
+      x: Number(node.x) || 0,
+      y: Number(node.y) || 0,
+    };
+    // 步骤 09（A-9.1/L5-46）：素材篮剪贴板必须保留 items（每项的 fileId/文本/名称），
+    // 否则跨画布/跨账号粘贴成空篮；附件字节不随剪贴板搬，只搬引用（服务端图保存时
+    // 按 items[].fileId 补登目标账号 owners）
+    if (['source', 'input', 'material'].includes(String(node.kind || '')) && Array.isArray(node.items)) {
+      try { out.items = JSON.parse(JSON.stringify(node.items)); } catch (e) { out.items = []; }
+    }
+    return out;
+  });
   const state = typeof _graphState === 'function' ? _graphState() : {};
   const edges = (state.connections || [])
     .filter(edge => ids.has(String(edge.from)) && ids.has(String(edge.to)))
@@ -813,7 +822,7 @@ function graphPasteNodeClipboard(point) {
       busy: false,
       generated: true,
       maxItems: 0,
-      items: [],
+      items: (Array.isArray(item.items) ? JSON.parse(JSON.stringify(item.items)) : []),
       edges: [],
       fileId: '',
       fileName: '',

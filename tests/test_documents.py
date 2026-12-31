@@ -75,11 +75,17 @@ class OcrTempFileTest(unittest.TestCase):
 
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        self._orig_dir = docs.UPLOAD_DIR
-        docs.UPLOAD_DIR = Path(self._td.name)
+        # 步骤 09：附件路径按调用时 config.DATA_DIR 动态解析，隔离改 patch DATA_DIR
+        from server import config as _config
+        self._orig_data_dir = _config.DATA_DIR
+        _config.DATA_DIR = Path(self._td.name)
+        # OCR 临时文件落在 <DATA_DIR>/uploads/（uploads_dir()）
+        (Path(self._td.name) / "uploads").mkdir(parents=True, exist_ok=True)
+        self._upload_dir = Path(self._td.name) / "uploads"
 
     def tearDown(self):
-        docs.UPLOAD_DIR = self._orig_dir
+        from server import config as _config
+        _config.DATA_DIR = self._orig_data_dir
         self._td.cleanup()
 
     @staticmethod
@@ -105,7 +111,7 @@ class OcrTempFileTest(unittest.TestCase):
         self.assertEqual(got, "简谐运动")
         self.assertEqual(len(calls), 1)
         self.assertFalse(os.path.exists(calls[0]), "OCR 成功后临时文件必须删掉")
-        self.assertEqual(os.listdir(self._td.name), [], "上传目录不该留下残留")
+        self.assertEqual(os.listdir(self._upload_dir), [], "上传目录不该留下残留")
 
     def test_temp_file_removed_on_failure(self):
         """引擎抛异常时也必须删——这是最容易漏的一条尾巴。"""
@@ -114,7 +120,7 @@ class OcrTempFileTest(unittest.TestCase):
 
         with mock.patch.object(docs, "_get_ocr_engine", lambda: runner):
             self.assertEqual(docs._extract_image_text(b"fake"), "")
-        self.assertEqual(os.listdir(self._td.name), [], "失败路径也必须清理干净")
+        self.assertEqual(os.listdir(self._upload_dir), [], "失败路径也必须清理干净")
 
     def test_each_call_gets_a_unique_name(self):
         """两次调用不得共用同一个临时文件名（那正是当初改成 uuid4 的原因）。"""

@@ -15,20 +15,26 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import json_io
-from .config import UPLOAD_DIR, UPLOAD_MAX_BYTES
+from . import documents, json_io, storage
+from .config import UPLOAD_MAX_BYTES
 from .documents import (
     PDF_PAGE_MAX,
     _extract_document_text,
     _read_upload,
     _sanitize_filename,
     _save_upload,
+    add_upload_owner,
+    find_upload_by_sha256,
+    guess_upload_mime,
     pdf_is_scanned,
     pdf_page_count,
     render_pdf_page,
+    upload_fulltext_path,
+    upload_readable_by,
+    upload_sha256,
 )
 from .ocr import ocr_image
-from .request_ctx import _parse_json_object
+from .request_ctx import _account_id, _parse_json_object
 
 router = APIRouter()
 
@@ -71,14 +77,13 @@ def _ingest_kind(filename: str) -> str:
 
 
 def _guess_mime(filename: str) -> str:
-    mt, _ = mimetypes.guess_type(filename)
-    return mt or "application/octet-stream"
+    return guess_upload_mime(filename)
 
 
 def _write_fulltext(file_id: str, text: str) -> None:
     # 只在截断时落全文：没截断时 resp.text 本身就是全文，<fileId>.txt 的存在
     # 即「有超出展示额度的全文」，不额外占盘
-    json_io.atomic_write_bytes(UPLOAD_DIR / f"{file_id}.txt", text.encode("utf-8"))
+    json_io.atomic_write_bytes(upload_fulltext_path(file_id), text.encode("utf-8"))
 
 
 @router.post("/api/input/ingest")
@@ -93,12 +98,15 @@ async def api_input_ingest(request: Request):
         raise HTTPException(status_code=413, detail="文件超过 20MB 限制")
 
     payload = await _parse_json_object(request, max_bytes=_INGEST_BODY_MAX_BYTES)
+    # A-9.1（步骤 09）：所有输入路由过账号解析；新写入把当前账号加进 owners
+    account = _account_id(request, payload)
 
     filename = _sanitize_filename(str(payload.get("fileName") or "素材"))
     content = None
     file_id = str(payload.get("fileId") or "")
     if file_id:
-        loaded = await asyncio.to_thread(_read_upload, file_id)
+        # 已有 fileId 重摄取：非 owners 账号按不存在处理（404），不泄露他人附件
+        loaded = await asyncio.to_thread(_read_upload, file_id, account)
         if not loaded:
             raise HTTPException(status_code=404, detail="文件不存在，请重新上传")
         entry, content = loaded
@@ -108,8 +116,17 @@ async def api_input_ingest(request: Request):
             _decode_ingest_base64, str(payload.get("contentBase64") or ""))
         if not content:
             raise HTTPException(status_code=400, detail="缺少文件内容")
-        file_id = "doc_" + uuid.uuid4().hex[:12]
-        await asyncio.to_thread(_save_upload, file_id, filename, content)
+        # 内容去重（共用仓库 + 账号标签）：同 sha256 已在库 → 复用原 fileId，
+        # 只把当前账号补登进 owners（不同账号传同一份字节也只存一份物理文件）
+        digest = await asyncio.to_thread(upload_sha256, content)
+        existing_id, _existing_entry = await asyncio.to_thread(find_upload_by_sha256, digest)
+        if existing_id:
+            file_id = existing_id
+            await asyncio.to_thread(add_upload_owner, file_id, account)
+        else:
+            file_id = "doc_" + uuid.uuid4().hex[:12]
+            await asyncio.to_thread(_save_upload, file_id, filename, content, account,
+                                    payload.get("mime"))
 
     kind = _ingest_kind(filename)
     ocr_info = {"status": "none", "engine": "", "ms": 0, "error": ""}
@@ -173,10 +190,12 @@ _SAFE_INLINE_MIMES = frozenset({
 
 
 @router.get("/api/input/files/{file_id}")
-async def api_input_file(file_id: str):
+async def api_input_file(file_id: str, request: Request = None):
     if not _FILE_ID_RE.match(file_id):
         raise HTTPException(status_code=404, detail="文件不存在")
-    loaded = await asyncio.to_thread(_read_upload, file_id)
+    account = _account_id(request)
+    # 读取鉴权（A-9.1）：仅当前账号在 owners 内才返回，否则 404（与不存在同形）
+    loaded = await asyncio.to_thread(_read_upload, file_id, account)
     if not loaded:
         raise HTTPException(status_code=404, detail="文件不存在")
     entry, content = loaded
@@ -198,10 +217,15 @@ async def api_input_file(file_id: str):
 # 只回原始抽取文本，不参与发送链——条目 text 仍按 8000 字上限进模型；这份全文
 # 供素材弹窗查看/复制。id 形状白名单与 files 路由同口径。
 @router.get("/api/input/fulltext/{file_id}")
-async def api_input_fulltext(file_id: str):
+async def api_input_fulltext(file_id: str, request: Request = None):
     if not _FILE_ID_RE.match(file_id):
         raise HTTPException(status_code=404, detail="全文不存在")
-    path = UPLOAD_DIR / f"{file_id}.txt"
+    account = _account_id(request)
+    meta = await asyncio.to_thread(storage._read_json, documents.uploads_meta_path(), {})
+    entry = meta.get(file_id) if isinstance(meta, dict) else None
+    if not isinstance(entry, dict) or not upload_readable_by(entry, account):
+        raise HTTPException(status_code=404, detail="全文不存在")
+    path = upload_fulltext_path(file_id)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="该素材没有全文")
     try:
@@ -215,12 +239,13 @@ async def api_input_fulltext(file_id: str):
 # 页号 1-based，只放行前 PDF_PAGE_MAX 页——多页扫描件全发既超配额（一条消息 4 张）
 # 又烧时延；配额的分配规则在前端（_allocateSendImageRefs），这里只做单页渲染。
 @router.get("/api/input/pdf_pages")
-async def api_input_pdf_page(fileId: str = "", page: int = 1):
+async def api_input_pdf_page(request: Request = None, fileId: str = "", page: int = 1):
     if not _FILE_ID_RE.match(str(fileId or "")):
         raise HTTPException(status_code=404, detail="文件不存在")
     if page < 1 or page > PDF_PAGE_MAX:
         raise HTTPException(status_code=400, detail=f"页号超出范围（只渲染前 {PDF_PAGE_MAX} 页）")
-    loaded = await asyncio.to_thread(_read_upload, fileId)
+    account = _account_id(request)
+    loaded = await asyncio.to_thread(_read_upload, fileId, account)
     if not loaded:
         raise HTTPException(status_code=404, detail="文件不存在")
     entry, content = loaded
@@ -233,3 +258,20 @@ async def api_input_pdf_page(fileId: str = "", page: int = 1):
     # 同一 fileId+page 的字节是确定的：允许浏览器短缓存，翻来覆去重发同一页不重复渲染
     return Response(content=jpeg, media_type="image/jpeg",
                     headers={"Cache-Control": "private, max-age=600"})
+
+
+# ===== 机器数据管理（A-9.1 / L5-45）：全部附件只读视图 + 用户确认后的清理 =====
+@router.get("/api/data-management/uploads")
+async def api_data_management_uploads(request: Request = None):
+    """机器级只读视图：全部附件的占用、归属数、引用数、是否可清理（不按账号过滤）。"""
+    _account_id(request)
+    return await asyncio.to_thread(documents.list_uploads_admin)
+
+
+@router.post("/api/data-management/uploads/prune")
+async def api_data_management_uploads_prune(request: Request):
+    """按用户确认清理回收候选：仅 owners 空 + refs 空 + 回收站无引用才删物理文件。"""
+    payload = await _parse_json_object(request)
+    _account_id(request, payload)
+    removed = await asyncio.to_thread(documents.prune_uploads, payload.get("fileIds"))
+    return {"ok": True, "removed": removed}

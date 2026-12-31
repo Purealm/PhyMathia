@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import accounts, config, context, json_io, model_config_store, storage, trash, usage_stats
+from . import accounts, config, context, documents, json_io, model_config_store, storage, trash, usage_stats
 from .accounts import DEFAULT_ACCOUNT
 from .context import _merge_message_fields, _message_identity, merge_message_lists
 from .knowledge import (
@@ -1647,6 +1647,22 @@ def _restore_usage(entries) -> int:
     return appended
 
 
+def _recompute_upload_refs(account: str) -> None:
+    """按恢复后的各画布图状态重算附件引用（A-9.1 / L5-46）。"""
+    try:
+        kv = storage.kv_all_data(account)
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(kv, dict):
+        return
+    for key, state in kv.items():
+        if isinstance(key, str) and key.startswith("graph:"):
+            try:
+                documents.sync_upload_refs_for_graph(account, key[len("graph:"):], state)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"recompute upload refs for {key} failed: {e}")
+
+
 def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
     """素材篮附件：文件按 id 落盘（同 id 内容相同，merge 不重写），元数据合并。"""
     if not isinstance(data, dict):
@@ -2022,6 +2038,12 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
 
     # 551：归档重建放在消息、名单与 kv（画布节点）全部落盘之后，保证读到的标题/节点最新
     _rebuild_restored_archives(touched_message_sids, saved_sessions, replace, account)
+    # 步骤 09（A-9.1）：附件 refs 由图重算——旧备份里的 refs 可能缺失/过期，恢复后
+    # 按恢复出的各画布图状态（素材节点 items[].fileId）重新核对维护
+    try:
+        _recompute_upload_refs(account)
+    except Exception as e:  # noqa: BLE001 - 引用重算是附带收益，不拖垮恢复
+        logger.warning(f"restore: recompute upload refs failed: {e}")
 
     result = {
         "ok": True,
