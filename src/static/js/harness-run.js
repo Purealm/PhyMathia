@@ -1,6 +1,18 @@
   // ===== 步骤 07A：后台 run_id 持久化登记、断连回取与跨画布写回 =====
   const ACTIVE_HARNESS_RUNS_KEY = 'phymathia_active_harness_runs';
 
+  // #651：刷新/离开再回来后恢复后台 run 的进行中显示（状态行＋实时气泡＋停止按钮）。
+  // 轮询按游标拉取服务端 run 的进度事件回放；跑完仍走 _persistBackgroundHarnessResult
+  // 落回原 Φ 会话/原画布，默认不自动应用。
+  let _harnessBgDisplayRunId = '';
+  let _harnessBgDisplayCursor = 0;
+  let _harnessBgDisplayText = '';
+  let _harnessBgDisplayStatusMsg = '';
+  let _harnessBgDisplayStartTs = 0;
+  // 本页亲自发起的 run：仍在当前 Φ 会话 epoch 内时由流式路径自己显示，轮询不抢屏；
+  // 切过 Φ 会话后 epoch 变了（流式路径已作废不再更新界面），轮询可以接管回显。
+  const _liveHarnessRunIds = new Set();
+
   function _readTrackedHarnessRuns() {
     try {
       const raw = JSON.parse(localStorage.getItem(ACTIVE_HARNESS_RUNS_KEY) || '{}');
@@ -23,6 +35,7 @@
 
   function _dropTrackedHarnessRun(runId) {
     if (!runId) return;
+    _liveHarnessRunIds.delete(runId);
     const map = _readTrackedHarnessRuns();
     if (map[runId]) {
       delete map[runId];
@@ -31,6 +44,105 @@
     if (window.__currentHarnessRunId === runId) window.__currentHarnessRunId = '';
   }
   window._dropTrackedHarnessRun = _dropTrackedHarnessRun;
+
+  // ===== #651：后台 run 进行中回显（状态行/实时气泡/停止入口） =====
+  function _harnessBgDisplayActive() { return !!_harnessBgDisplayRunId; }
+  window._harnessBgDisplayActive = _harnessBgDisplayActive;
+
+  function _harnessBgBaseStatusText() {
+    const raw = String(_harnessBgDisplayText || '');
+    let visible = raw;
+    if (typeof _stripThinkText === 'function') visible = _stripThinkText(raw);
+    else visible = raw.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '');
+    if (visible && (/^\s*(\{|```)/.test(visible) || visible.includes('```json'))) {
+      return '后台任务：' + _harnessStreamProgressLabel(raw);
+    }
+    const msg = String(_harnessBgDisplayStatusMsg || '').trim();
+    if (msg) return '后台任务：' + msg;
+    return '后台任务生成中…';
+  }
+
+  function _harnessBgApplyEvents(events) {
+    if (!Array.isArray(events) || !events.length) return false;
+    let changed = false;
+    for (const evt of events) {
+      if (!evt || typeof evt !== 'object') continue;
+      if (evt.type === 'status' && evt.message) {
+        // 与流式 onStreamEvent 同口径：新一轮重试/换备用模型时丢弃已累积正文
+        const shouldReset = (evt.stage === 'model' && (Number(evt.attempt) > 0 || Number(evt.step) > 0))
+          || (evt.stage === 'fallback' && (evt.reset === true || String(evt.message || '').indexOf('已跳过') < 0));
+        if (shouldReset && _harnessBgDisplayText) {
+          _harnessBgDisplayText = '';
+          changed = true;
+        }
+        _harnessBgDisplayStatusMsg = String(evt.message);
+        changed = true;
+      } else if (evt.type === 'delta' && evt.text) {
+        _harnessBgDisplayText += String(evt.text);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function _harnessBgStartDisplay(runId, meta, run) {
+    _harnessBgDisplayRunId = runId;
+    _harnessBgDisplayCursor = 0;
+    _harnessBgDisplayText = '';
+    _harnessBgDisplayStatusMsg = '';
+    const started = Number(meta && meta.startedAt) || 0;
+    const createdMs = Number(run && run.created_at) ? Math.round(Number(run.created_at) * 1000) : 0;
+    _harnessBgDisplayStartTs = started > 0 ? started : (createdMs > 0 ? createdMs : Date.now());
+    window.__currentHarnessRunId = runId;
+    if (typeof _setHarnessBusy === 'function') _setHarnessBusy(true);
+    if (typeof _harnessStartProgressTick === 'function') _harnessStartProgressTick(_harnessBgDisplayStartTs);
+  }
+
+  function _harnessBgClearDisplay(opts) {
+    const o = opts || {};
+    if (!_harnessBgDisplayRunId) return false;
+    const runId = _harnessBgDisplayRunId;
+    _harnessBgDisplayRunId = '';
+    _harnessBgDisplayCursor = 0;
+    _harnessBgDisplayText = '';
+    _harnessBgDisplayStatusMsg = '';
+    _harnessBgDisplayStartTs = 0;
+    if (window.__currentHarnessRunId === runId) window.__currentHarnessRunId = '';
+    if (typeof _harnessStopProgressTick === 'function') _harnessStopProgressTick(null);
+    if (typeof _harnessRemoveLiveBubble === 'function') _harnessRemoveLiveBubble();
+    if (!o.keepBusy && typeof _setHarnessBusy === 'function') _setHarnessBusy(false);
+    if (!o.keepStatus && typeof _setHarnessStatus === 'function') {
+      _setHarnessStatus(o.statusText || '', o.statusKind || '');
+    }
+    if (!o.keepQueue && typeof _flushSendQueue === 'function') { try { _flushSendQueue(); } catch (e) {} }
+    return true;
+  }
+  // 切/清/删 Φ 会话时由 resetHarnessSession 调：撤掉回显、清状态行（run 仍在后台）
+  window._harnessClearBgDisplay = function () {
+    if (!_harnessBgDisplayRunId) return false;
+    return _harnessBgClearDisplay({ statusText: '', statusKind: '', keepQueue: true });
+  };
+  window._harnessResumeBgDisplay = function () {
+    if (!_harnessBgDisplayRunId) return false;
+    if (typeof _setHarnessBusy === 'function') _setHarnessBusy(true);
+    if (typeof _harnessStartProgressTick === 'function') {
+      _harnessStartProgressTick(_harnessBgDisplayStartTs || Date.now());
+    }
+    if (typeof _setHarnessStatus === 'function') _setHarnessStatus(_harnessBgBaseStatusText(), 'running');
+    if (typeof _harnessPaintLiveBubble === 'function' && _harnessBgDisplayText) _harnessPaintLiveBubble(_harnessBgDisplayText);
+    return true;
+  };
+
+  function _harnessBgSyncRunning(runId, meta, run, events, nextCursor) {
+    if (_harnessBgDisplayRunId !== runId) {
+      if (_harnessBgDisplayRunId) _harnessBgClearDisplay({ keepStatus: true, keepQueue: true });
+      _harnessBgStartDisplay(runId, meta, run);
+    }
+    _harnessBgApplyEvents(events);
+    if (typeof nextCursor === 'number' && nextCursor >= 0) _harnessBgDisplayCursor = nextCursor;
+    if (typeof _setHarnessStatus === 'function') _setHarnessStatus(_harnessBgBaseStatusText(), 'running');
+    if (typeof _harnessPaintLiveBubble === 'function' && _harnessBgDisplayText) _harnessPaintLiveBubble(_harnessBgDisplayText);
+  }
 
   // 结果 → 历史助手条目（前台流式结束与后台 run 轮询回收共用同一形状）。
   // decision:'pending' 必须带上：气泡操作与「应用所选/应用全部」按钮都靠它
@@ -86,6 +198,11 @@
 
   function _persistBackgroundHarnessResult(meta, data) {
     if (!meta || !meta.phiSessionId || !data || typeof data !== 'object') return;
+    // #651：该 run 正在 Φ 面板回显进行中（可能是流式路径晚到收尾，或轮询回收）——
+    // 先撤掉回显（停表/收实时气泡/放忙位），再落最终历史与状态行
+    if (meta.runId && _harnessBgDisplayRunId === meta.runId) {
+      _harnessBgClearDisplay({ keepStatus: true, keepQueue: true });
+    }
     const phiId = meta.phiSessionId;
     const targetDeleted = !!(data.canvas_deleted || (meta.targetCanvasId && typeof _phiCanvasAlive === 'function' && !_phiCanvasAlive(meta.targetCanvasId)));
     const isFailed = data.status === 'error';
@@ -156,16 +273,19 @@
         body: JSON.stringify({ value: arr }),
       }).catch(() => {});
     } catch (e) {}
-    _setHarnessStatus(
-      isFailed
-        ? ('后台任务失败（结果已保留在原 Φ 会话）：' + summaryBase.slice(0, 60))
-        : (isCancelled
-          ? '后台任务已取消（已记录在原 Φ 会话）'
-          : (targetDeleted
-            ? '目标画布已删除，未落笔（结果已保留在原 Φ 会话）'
-            : (meta.targetCanvasTitle ? '针对画布《' + meta.targetCanvasTitle + '》的建议已就绪，切回即可查看或应用' : '后台任务已完成'))),
-      statusTone
-    );
+    // 当前会话正有任务在跑（含刷新后恢复的回显）时不抢状态行，免得盖掉进行中进度
+    if (!harnessBusy && !_harnessBgDisplayRunId) {
+      _setHarnessStatus(
+        isFailed
+          ? ('后台任务失败（结果已保留在原 Φ 会话）：' + summaryBase.slice(0, 60))
+          : (isCancelled
+            ? '后台任务已取消（已记录在原 Φ 会话）'
+            : (targetDeleted
+              ? '目标画布已删除，未落笔（结果已保留在原 Φ 会话）'
+              : (meta.targetCanvasTitle ? '针对画布《' + meta.targetCanvasTitle + '》的建议已就绪，切回即可查看或应用' : '后台任务已完成'))),
+        statusTone
+      );
+    }
   }
 
   let _harnessPollTimer = null;
@@ -183,58 +303,132 @@
     }
   }
 
+  // 串行化：启动/切会话/切画布/online/visibilitychange 可能并发触发；并发轮询会
+  // 用同一游标重复拉同一批增量事件，把 delta 回放两遍（气泡里字翻倍）。
+  let _harnessPollBusy = false;
+  let _harnessPollAgain = false;
   async function pollPendingHarnessRuns() {
+    if (_harnessPollBusy) { _harnessPollAgain = true; return; }
+    _harnessPollBusy = true;
+    try {
+      await _pollPendingHarnessRunsOnce();
+    } finally {
+      _harnessPollBusy = false;
+      if (_harnessPollAgain) {
+        _harnessPollAgain = false;
+        _scheduleHarnessPoll();
+      }
+    }
+  }
+
+  async function _pollPendingHarnessRunsOnce() {
     const map = _readTrackedHarnessRuns();
     const runIds = Object.keys(map);
+    const phiId = typeof _phiId === 'function' ? _phiId() : '';
+    // 已离开原 Φ 会话/记录被清掉：撤掉进行中回显（run 仍在后台，切回后按游标恢复）
+    if (_harnessBgDisplayRunId) {
+      const shownMeta = map[_harnessBgDisplayRunId];
+      if (!shownMeta || (shownMeta.phiSessionId || '') !== phiId) {
+        _harnessBgClearDisplay({ statusText: '', statusKind: '', keepQueue: true });
+      }
+    }
     if (!runIds.length) {
+      if (_harnessBgDisplayRunId) _harnessBgClearDisplay({ statusText: '', statusKind: '', keepQueue: true });
       _stopHarnessPoll();
       return;
     }
     let hasStillRunning = false;
+    let displayFetchFailed = false;
+    const fetched = [];
     for (const runId of runIds) {
       const meta = map[runId];
       if (!meta) continue;
+      // 回显中的 run 只拉游标之后的新事件；其它 run 不消费事件（从 0 拉也无妨）
+      const after = (_harnessBgDisplayRunId === runId) ? (Number(_harnessBgDisplayCursor) || 0) : 0;
       try {
-        const resp = await fetch('/api/harness/runs/' + encodeURIComponent(runId));
+        const resp = await fetch('/api/harness/runs/' + encodeURIComponent(runId) + '?events_after=' + after);
         if (resp.status === 404) {
+          if (_harnessBgDisplayRunId === runId) {
+            _harnessBgClearDisplay({ statusText: '后台任务已失效（服务可能已重启）', statusKind: 'error' });
+          }
           _dropTrackedHarnessRun(runId);
           continue;
         }
         if (!resp.ok) {
           hasStillRunning = true;
+          if (_harnessBgDisplayRunId === runId) displayFetchFailed = true;
           continue;
         }
         const payload = await resp.json();
         const run = payload && payload.run;
         if (!run) {
           const startedAt = Number(meta.startedAt || meta.createdAt || 0);
-          if (!startedAt || (Date.now() - startedAt) < 30 * 60 * 1000) hasStillRunning = true;
-          else _dropTrackedHarnessRun(runId);
+          if (!startedAt || (Date.now() - startedAt) < 30 * 60 * 1000) {
+            hasStillRunning = true;
+            if (_harnessBgDisplayRunId === runId) displayFetchFailed = true;
+          } else {
+            if (_harnessBgDisplayRunId === runId) _harnessBgClearDisplay({ keepQueue: true });
+            _dropTrackedHarnessRun(runId);
+          }
           continue;
         }
-        if (run.status === 'running') {
-          hasStillRunning = true;
-          continue;
-        }
-        _dropTrackedHarnessRun(runId);
-        if (run.status === 'completed' && run.result) {
-          if (run.canvas_deleted) run.result.canvas_deleted = true;
-          _persistBackgroundHarnessResult(meta, run.result);
-        } else if (run.status === 'error') {
-          const errRes = (run.result && typeof run.result === 'object') ? run.result : {
-            status: 'error',
-            summary: '后台审阅执行失败，请稍后重试',
-          };
-          _persistBackgroundHarnessResult(meta, errRes);
-        } else if (run.status === 'cancelled') {
-          _persistBackgroundHarnessResult(meta, {
-            status: 'cancelled',
-            summary: '后台审阅已取消',
-          });
-        }
+        fetched.push({ runId, meta, run });
       } catch (e) {
         hasStillRunning = true;
+        if (_harnessBgDisplayRunId === runId) displayFetchFailed = true;
       }
+    }
+    // 当前 Φ 会话里仍在跑的后台 run：挑最新发起的一条在 Φ 面板回显进行中状态与进度。
+    // 本页流式路径仍持有同一 epoch 的 run 不回显（流式路径自己更新状态与气泡）。
+    let displayCandidate = null;
+    for (const item of fetched) {
+      const { runId, meta, run } = item;
+      if (run.status !== 'running') continue;
+      hasStillRunning = true;
+      const samePhi = !!(phiId && (meta.phiSessionId || '') === phiId);
+      const liveOwned = _liveHarnessRunIds.has(runId)
+        && Number((meta.binding && meta.binding.epoch) || 0) === Number(harnessSessionEpoch);
+      if (!samePhi || liveOwned) continue;
+      const started = Number(meta.startedAt || meta.createdAt || 0);
+      const bestStarted = displayCandidate
+        ? Number(displayCandidate.meta.startedAt || displayCandidate.meta.createdAt || 0)
+        : -1;
+      if (!displayCandidate || started > bestStarted) displayCandidate = item;
+    }
+    if (displayCandidate) {
+      const d = displayCandidate;
+      const nextCursor = (typeof d.run.events_cursor === 'number')
+        ? d.run.events_cursor
+        : (Number(d.run.events_count) || 0);
+      _harnessBgSyncRunning(d.runId, d.meta, d.run, Array.isArray(d.run.events) ? d.run.events : [], nextCursor);
+    } else if (_harnessBgDisplayRunId && !displayFetchFailed) {
+      // 回显的 run 已不在运行/不再属于当前会话：先撤回显，终态由下方循环落盘
+      _harnessBgClearDisplay({ keepStatus: true, keepQueue: true });
+    }
+    let persistedTerminal = false;
+    for (const item of fetched) {
+      const { runId, meta, run } = item;
+      if (run.status === 'running') continue;
+      _dropTrackedHarnessRun(runId);
+      persistedTerminal = true;
+      if (run.status === 'completed' && run.result) {
+        if (run.canvas_deleted) run.result.canvas_deleted = true;
+        _persistBackgroundHarnessResult(meta, run.result);
+      } else if (run.status === 'error') {
+        const errRes = (run.result && typeof run.result === 'object') ? run.result : {
+          status: 'error',
+          summary: '后台审阅执行失败，请稍后重试',
+        };
+        _persistBackgroundHarnessResult(meta, errRes);
+      } else if (run.status === 'cancelled') {
+        _persistBackgroundHarnessResult(meta, {
+          status: 'cancelled',
+          summary: '后台审阅已取消',
+        });
+      }
+    }
+    if (persistedTerminal && typeof _flushSendQueue === 'function') {
+      try { _flushSendQueue(); } catch (e) {}
     }
     if (hasStillRunning) {
       _scheduleHarnessPoll();
@@ -1031,6 +1225,33 @@ var _harnessRunSeq = 0;
     }
   }
 
+  // 把一段流式正文画进实时气泡（流式路径与 #651 刷新后恢复后台 run 共用）。
+  // JSON 开头/带 ```json 围栏时只显示进度占位（已解析 N 条操作），不把半截 JSON 上屏。
+  function _harnessPaintLiveBubble(rawText) {
+    const raw = String(rawText || '');
+    if (!raw) return;
+    let text = typeof _stripThinkText === 'function' ? _stripThinkText(raw) : raw.replace(/<think>[\s\S]*?(<\/think>|$)/gi, '');
+    // JSON 开头直接占位；正文里任何位置出现 ```json 围栏也占位（思考在前、
+    // 结构化输出在后的模型，否则会先把思考散文打出来再出现 JSON）。
+    // 只认带 json 语言标记的围栏，避免误伤正文里合法的代码块。
+    if (/^\s*(\{|```)/.test(text) || text.includes('```json')) text = _harnessStreamProgressLabel(raw);
+    if (!text) return;
+    // T102：流式期间也走 Markdown 渲染，与结束后的气泡同口径（公式/加粗边生成
+    // 边成形，不再结束时「突然变好看」）；renderMarkdown 缺席的异常环境退回纯转义。
+    // T122：正文只写进聊天区的实时气泡一处——过去同一段文字还在结果区再打一次
+    // 印（真机读成「出现了两个面板，两块里是同一段输出」）。
+    const html = (typeof renderMarkdown === 'function' ? renderMarkdown(text) : _escapeHtml(text))
+      + '<span class="graph-harness-stream-cursor" aria-hidden="true">▍</span>';
+    const bubble = _harnessLiveBubble();
+    if (!bubble) return;
+    const content = bubble.querySelector('.graph-harness-message-content');
+    if (content) content.innerHTML = html;
+    const chatBox = document.getElementById('graphHarnessChat');
+    if (chatBox && chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 80) {
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+  }
+
   // T90 排队中的消息先以一条临时气泡出现在对话流里：它不入 harnessHistory，本轮结束
   // 重渲染时自然消失，随后真实发送会再出现一次——可接受的时序，不做特殊处理。
   function _appendQueuedHarnessMessage(text) {
@@ -1436,27 +1657,7 @@ var _harnessRunSeq = 0;
     const renderStreamPreview = () => {
       streamTimer = null;
       if (!stillCurrent()) return;
-      let text = typeof _stripThinkText === 'function' ? _stripThinkText(streamText) : streamText;
-      // JSON 开头直接占位；正文里任何位置出现 ```json 围栏也占位（思考在前、
-      // 结构化输出在后的模型，否则会先把思考散文打出来再出现 JSON）。
-      // 只认带 json 语言标记的围栏，避免误伤正文里合法的代码块。
-      if (/^\s*(\{|```)/.test(text) || text.includes('```json')) text = _harnessStreamProgressLabel(streamText);
-      if (!text) return;
-      // T102：流式期间也走 Markdown 渲染，与结束后的气泡同口径（公式/加粗边生成
-      // 边成形，不再结束时「突然变好看」）；renderMarkdown 缺席的异常环境退回纯转义。
-      // T122：正文只写进聊天区的实时气泡一处——过去同一段文字还在结果区再打一次
-      // 印（真机读成「出现了两个面板，两块里是同一段输出」）。
-      const html = (typeof renderMarkdown === 'function' ? renderMarkdown(text) : _escapeHtml(text))
-        + '<span class="graph-harness-stream-cursor" aria-hidden="true">▍</span>';
-      const bubble = _harnessLiveBubble();
-      if (bubble) {
-        const content = bubble.querySelector('.graph-harness-message-content');
-        if (content) content.innerHTML = html;
-        const chatBox = document.getElementById('graphHarnessChat');
-        if (chatBox && chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 80) {
-          chatBox.scrollTop = chatBox.scrollHeight;
-        }
-      }
+      _harnessPaintLiveBubble(streamText);
     };
     const onStreamEvent = (evt) => {
       if (!stillCurrent()) return;
@@ -1566,7 +1767,11 @@ var _harnessRunSeq = 0;
         startedAt: Date.now(),
       } : null;
       activeRunMeta = runMeta;
-      if (runMeta) _trackHarnessRun(runMeta);
+      if (runMeta) {
+        _trackHarnessRun(runMeta);
+        // 标记本页流式路径持有：轮询在同一个 Φ 会话 epoch 内不抢屏（切走会话后 epoch 变化才接管回显）
+        if (serverRunId) _liveHarnessRunIds.add(serverRunId);
+      }
       const data = await _readHarnessStreamResponse(resp, onStreamEvent);
       if (serverRunId) _dropTrackedHarnessRun(serverRunId);
       if (!stillCurrent()) {
@@ -1734,6 +1939,8 @@ var _harnessRunSeq = 0;
       }
     } finally {
       if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
+      // 本页流式连接已结束（成功/中止/出错）：此后该 run 若仍在后台跑，轮询可以接管回显
+      if (activeRunMeta && activeRunMeta.runId) _liveHarnessRunIds.delete(activeRunMeta.runId);
       // 旧请求被新请求取代（停止后立刻重发）时，实时气泡与进度表归新请求所有，
       // 这里只清本请求自己的定时器；其余全局 UI 清理交给仍持有最新序号的那一轮。
       const ownsRun = requestRunId === _harnessRunSeq;

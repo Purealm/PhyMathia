@@ -195,6 +195,43 @@ class TestStep07ARunRegistry(unittest.TestCase):
         self.assertEqual(marked, 1)
         self.assertTrue(rec["canvas_deleted"])
 
+    def test_run_events_incremental_cursor_and_delta_merge(self):
+        """#651：run 进度事件按游标增量下发；连续 delta 合并存储不改原事件。"""
+        rec = harness_api._register_run({"target_canvas_id": "c1"}, account="alice")
+        harness_api._record_run_event(rec, {"type": "status", "stage": "model", "message": "正在思考方案…"})
+        first_delta = {"type": "delta", "text": '{"summary":'}
+        harness_api._record_run_event(rec, first_delta)
+        harness_api._record_run_event(rec, {"type": "delta", "text": '"ok"}'})
+        harness_api._record_run_event(rec, {"type": "status", "stage": "validate", "message": "方案已生成，正在校验操作…"})
+        # 连续 delta 合并为一条，SSE 队列持有的原 dict 不被改写
+        self.assertEqual(first_delta["text"], '{"summary":')
+        self.assertEqual(len(rec["events"]), 3)
+        self.assertEqual(rec["events"][1]["text"], '{"summary":"ok"}')
+
+        r_all = self.client.get(f"/api/harness/runs/{rec['run_id']}?account_id=alice")
+        body = r_all.json()["run"]
+        self.assertEqual(body["events_count"], 3)
+        self.assertEqual(body["events_cursor"], 3)
+        self.assertEqual([e["type"] for e in body["events"]], ["status", "delta", "status"])
+
+        r_inc = self.client.get(f"/api/harness/runs/{rec['run_id']}?account_id=alice&events_after=2")
+        inc = r_inc.json()["run"]
+        self.assertEqual(len(inc["events"]), 1)
+        self.assertEqual(inc["events"][0]["message"], "方案已生成，正在校验操作…")
+        self.assertEqual(inc["events_cursor"], 3)
+
+        # 游标越界 / 坏值不报错：分别返回空增量与全量
+        r_tail = self.client.get(f"/api/harness/runs/{rec['run_id']}?account_id=alice&events_after=99")
+        self.assertEqual(r_tail.json()["run"]["events"], [])
+        r_bad = self.client.get(f"/api/harness/runs/{rec['run_id']}?account_id=alice&events_after=abc")
+        self.assertEqual(len(r_bad.json()["run"]["events"]), 3)
+
+        # 非 delta 事件仍受 256 条上限保护
+        rec2 = harness_api._register_run({"target_canvas_id": "c2"}, account="alice")
+        for i in range(300):
+            harness_api._record_run_event(rec2, {"type": "status", "message": f"m{i}"})
+        self.assertEqual(len(rec2["events"]), 256)
+
     def test_registry_prunes_even_when_all_running(self):
         for i in range(harness_api._RUN_REGISTRY_MAX + 15):
             harness_api._register_run({"target_canvas_id": f"c_{i}"}, account="alice")

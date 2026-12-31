@@ -77,7 +77,19 @@ def _new_run_id() -> str:
     return "run_%06d%s" % (int(time.time() * 1000) % 10**9, _secrets.token_hex(6))
 
 
-def _serialize_run(rec: dict) -> dict:
+def _serialize_run(rec: dict, events_after: int = 0) -> dict:
+    """序列化后台 run。events_after 为进度事件游标（#651）：只回游标之后的增量
+    events，events_cursor 为下一次应传的游标（等于当前事件总数）。"""
+    events = rec.get("events") or []
+    total = len(events)
+    try:
+        after = int(events_after)
+    except (TypeError, ValueError):
+        after = 0
+    if after < 0:
+        after = 0
+    if after > total:
+        after = total
     return {
         "run_id": rec["run_id"],
         "account": rec["account"],
@@ -89,8 +101,28 @@ def _serialize_run(rec: dict) -> dict:
         "updated_at": rec["updated_at"],
         "canvas_deleted": bool(rec.get("canvas_deleted")),
         "result": rec.get("result"),
-        "events_count": len(rec.get("events") or []),
+        "events_count": total,
+        "events_cursor": total,
+        "events": events[after:],
     }
+
+
+_RUN_EVENTS_MAX = 256
+_RUN_DELTA_TEXT_MAX = 40000
+
+
+def _record_run_event(run_rec: dict, event: dict) -> None:
+    """把一条进度事件记进 run 记录（#651：刷新后按游标回放进行中进度）。
+
+    连续 delta 合并为一条存：SSE 增量很碎，逐条存会很快吃光 256 条上限、把
+    status 阶段事件挤掉；存副本不改 SSE 队列里的原事件 dict。"""
+    evts = run_rec.setdefault("events", [])
+    if event.get("type") == "delta" and evts and evts[-1].get("type") == "delta":
+        prev = evts[-1]
+        prev["text"] = (str(prev.get("text") or "") + str(event.get("text") or ""))[:_RUN_DELTA_TEXT_MAX]
+    elif len(evts) < _RUN_EVENTS_MAX:
+        evts.append(dict(event))
+    run_rec["updated_at"] = round(time.time(), 3)
 
 
 def _register_run(payload: dict, account: str) -> dict:
@@ -562,10 +594,7 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list, run_r
 
     def progress(event: dict) -> None:
         if run_rec is not None:
-            evts = run_rec.setdefault("events", [])
-            if len(evts) < 256:
-                evts.append(event)
-            run_rec["updated_at"] = round(time.time(), 3)
+            _record_run_event(run_rec, event)
         _put_drop_oldest(event)
 
     async def _run():
@@ -1232,7 +1261,8 @@ async def harness_run_status(run_id: str, request: Request):
     req_account = _request_account(request, {})
     if rec.get("account") != req_account:
         return _harness_json_error(404, "未找到对应的后台运行任务")
-    return {"status": "ok", "run": _serialize_run(rec)}
+    events_after = _safe_int(request.query_params.get("events_after", 0), 0)
+    return {"status": "ok", "run": _serialize_run(rec, events_after=events_after)}
 
 
 @router.post("/runs/{run_id}/cancel")

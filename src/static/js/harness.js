@@ -491,9 +491,11 @@ let harnessLastAppliedReport = null;
     return sec >= 3 ? ' · ' + sec + 's' : '';
   }
 
-  function _harnessStartProgressTick() {
+  // startTs 可选（#651）：刷新后恢复后台 run 时传入原发起时间，秒表从真实用时续算
+  function _harnessStartProgressTick(startTs) {
     if (harnessStatusTickId) { clearInterval(harnessStatusTickId); harnessStatusTickId = null; }
-    harnessRunStartTs = Date.now();
+    const ts = Number(startTs);
+    harnessRunStartTs = (ts > 0 && ts <= Date.now()) ? ts : Date.now();
     harnessStatusTickId = window.setInterval(() => {
       if (!harnessBusy) { _harnessStopProgressTick(null); return; }
       const status = document.getElementById('graphHarnessStatus');
@@ -595,14 +597,23 @@ let harnessLastAppliedReport = null;
 
   function stopGraphHarness() {
     const activeRunId = window.__currentHarnessRunId || '';
+    // #651：刷新后恢复的后台任务没有本页流式连接，停止时保留追踪让轮询回收「已取消」
+    // 条目（取消请求若晚于完成，结果仍能被轮询收下，不会丢）。
+    const restoredRun = !!(activeRunId && _harnessBgDisplayRunId === activeRunId);
     if (activeRunId) {
       window.__currentHarnessRunId = '';
       try {
-        fetch('/api/harness/runs/' + encodeURIComponent(activeRunId) + '/cancel', { method: 'POST' }).catch(() => {});
+        fetch('/api/harness/runs/' + encodeURIComponent(activeRunId) + '/cancel', { method: 'POST' })
+          .then(() => { if (restoredRun && typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns(); })
+          .catch(() => { if (restoredRun && typeof window.pollPendingHarnessRuns === 'function') window.pollPendingHarnessRuns(); });
       } catch (e) {}
-      if (typeof window._dropTrackedHarnessRun === 'function') {
+      if (!restoredRun && typeof window._dropTrackedHarnessRun === 'function') {
         window._dropTrackedHarnessRun(activeRunId);
       }
+    }
+    if (restoredRun && typeof _harnessBgClearDisplay === 'function') {
+      // 立即撤掉进行中回显、状态落「已停止」并放行排队消息；终态条目由随后一轮轮询落盘
+      _harnessBgClearDisplay({ statusText: '已停止', statusKind: 'ok' });
     }
     if (harnessAbortController) {
       harnessAbortController.abort();
@@ -610,7 +621,7 @@ let harnessLastAppliedReport = null;
     }
     harnessPhiError = false;
     harnessPhiCelebrate = false;
-    _setHarnessStatus('已停止', 'ok');
+    if (!restoredRun) _setHarnessStatus('已停止', 'ok');
     _setHarnessBusy(false);
     _setPhiMode('idle');
   }
@@ -1118,10 +1129,13 @@ let harnessLastAppliedReport = null;
     _setHarnessPetYield(true);
     _syncHarnessSessionBtn();
     _refreshHarnessScopeHint();
-    _setHarnessStatus('');
+    // #651：刷新后恢复的后台任务在跑时，开面板不清掉进行中状态行；重渲染历史后再挂回实时气泡
+    const bgRunActive = !!_harnessBgDisplayRunId;
+    if (!bgRunActive) _setHarnessStatus('');
     // T122：面板不再有独立结果区与应用按钮行要清（两者都在对话流里，随历史渲染）
     await _loadHarnessHistory();
     _renderHarnessChat();
+    if (bgRunActive && typeof window._harnessResumeBgDisplay === 'function') window._harnessResumeBgDisplay();
     // 主动体检芯片（2026-10-26）：开面板即对绑定画布跑一次本地零模型体检（结构问题
     // 才挂芯片）。fire-and-forget——体检结果到位时自己重渲染，不阻塞面板打开。
     if (typeof runHarnessHealthCheck === 'function') runHarnessHealthCheck();

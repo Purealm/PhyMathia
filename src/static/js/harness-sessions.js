@@ -37,6 +37,10 @@
     if (_rs1) _rs1.disabled = false;
     const _rs2 = document.getElementById('graphHarnessApplyAllBtn');
     if (_rs2) _rs2.disabled = false;
+    // #651：切/清/删 Φ 会话时撤掉后台 run 的进行中回显（run 仍在后台，切回后会按游标恢复）
+    if (typeof window._harnessClearBgDisplay === 'function') {
+      try { window._harnessClearBgDisplay(); } catch (e) {}
+    }
     _setHarnessBusy(false);
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
     _loadHarnessHistory().then(() => {
