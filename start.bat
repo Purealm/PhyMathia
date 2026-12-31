@@ -52,3 +52,6 @@ start /min powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 6
 echo PhyMathia 启动中: %URL%
 echo 关闭本窗口即停止服务
 "%PY%" src\main.py -p %PORT%
+echo.
+echo 服务已停止（若属意外退出，请截屏上方报错信息）
+pause

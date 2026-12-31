@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Windows 双击启动脚本必须用 CRLF，否则 cmd.exe 解析错乱、窗口一闪而过
+*.bat text eol=crlf
