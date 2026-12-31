@@ -229,7 +229,7 @@ class _HTTPChecks(unittest.TestCase):
         self.assertEqual(profile["explicit"]["style"]["detail"], "详细")
         return {"version": 4, "scope": "account", "sessions": sessions, "messages": messages,
                 "knowledge": knowledge, "formulas": formulas, "kv": kv,
-                "profiles": {self.device: profile},
+                "profiles": {"default": profile},
                 # 586：覆盖补齐的六类——本夹具都没播种，导出应是空壳/默认态
                 "skills": {},
                 "skillsState": {"router": True, "disabled": [], "scope": {}},
@@ -318,15 +318,16 @@ class _HTTPChecks(unittest.TestCase):
         self.assertEqual(set(before), set(expected) | {"exportedAt"})
         self.assertIsInstance(before["exportedAt"], (int, float))
         self.assertEqual({k: v for k, v in before.items() if k != "exportedAt"}, expected)
-        profile_path = f"profiles/{self.device}.json"
-        self.assertEqual(self.disk(profile_path), expected["profiles"][self.device])
+        profile_path = "profile.json"
+        self.assertEqual(self.disk(profile_path), expected["profiles"]["default"])
+        self.assertTrue((self.data / "users" / "default" / profile_path).is_file())
         self.assertEqual(self.request("DELETE", "/api/profile", params={"device_id": self.device}), {"ok": True})
         self.assertFalse((self.data / profile_path).exists())
         self.assertEqual(self.request("DELETE", "/api/sessions"), {"ok": True})
         for name in ("sessions.json", "knowledge.json", "formulas.json", "kv_store.json"):
             self.assertEqual(self.disk(name), {}, name)
         self.assertEqual(list((self.data / "users" / "default" / "messages").glob("*.json")), [])
-        self.assertEqual(list((self.data / "profiles").glob("*.json")), [])
+        self.assertEqual(list((self.data / "users" / "default").glob("profile.json")), [])
         self.assertEqual(self.request("GET", "/api/sessions"), {})
         for sid in expected["sessions"]:
             self.assertEqual(self.request("GET", f"/api/sessions/{sid}/messages"), [])
@@ -341,8 +342,8 @@ class _HTTPChecks(unittest.TestCase):
                           "trash": 0, "usage": 0, "uploads": 0})
         after = self.request("GET", "/api/backup/export")
         self.assertGreater(after["exportedAt"], before["exportedAt"])
-        self.assertGreater(after["profiles"][self.device]["updatedAt"],
-                           before["profiles"][self.device]["updatedAt"])
+        self.assertGreater(after["profiles"]["default"]["updatedAt"],
+                           before["profiles"]["default"]["updatedAt"])
         self.assertEqual(self.stable_backup(after), self.stable_backup(after_expected))
         for section, filename in (("sessions", "sessions.json"), ("knowledge", "knowledge.json"),
                                   ("formulas", "formulas.json"), ("kv", "kv_store.json")):
@@ -351,8 +352,8 @@ class _HTTPChecks(unittest.TestCase):
         for sid, items in after_expected["messages"].items():
             self.assertEqual(self.disk(f"messages/{sid}.json"), items)
             self.assertEqual(self.request("GET", f"/api/sessions/{sid}/messages"), items)
-        self.assertEqual(self.disk(profile_path), after["profiles"][self.device])
-        self.assertEqual(self.get_profile(), after["profiles"][self.device])
+        self.assertEqual(self.disk(profile_path), after["profiles"]["default"])
+        self.assertEqual(self.get_profile(), after["profiles"]["default"])
 
     def test_backup_merge(self):
         self.roundtrip("merge")
@@ -372,7 +373,7 @@ class _HTTPChecks(unittest.TestCase):
         new_fact = next(f for f in background["facts"] if f["id"] != target)
         self.put_profile({"enabled": False, "explicit": {"goal": "另一标签页的新目标"}})
         before_delete = self.get_profile()
-        profile_path = self.data / "profiles" / f"{self.device}.json"
+        profile_path = self.data / "users" / "default" / "profile.json"
         raw_before_get = profile_path.read_bytes()
         self.assertEqual(self.get_profile(), before_delete)
         self.assertEqual(profile_path.read_bytes(), raw_before_get, "GET must not write a stale snapshot")
@@ -387,7 +388,7 @@ class _HTTPChecks(unittest.TestCase):
         expected["updatedAt"] = final["updatedAt"]
         self.assertEqual(final, expected)
         self.assertFalse(final["enabled"])
-        self.assertEqual(self.disk(f"profiles/{self.device}.json"), final)
+        self.assertEqual(self.disk("profile.json"), final)
         # Delayed background collection while disabled must not resurrect data.
         disk_before = profile_path.read_bytes()
         ignored = self.candidates([{"fact": "目标：考研", "category": "goal"}])

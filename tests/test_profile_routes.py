@@ -150,12 +150,24 @@ class ProfileMemoryTest(RouteTestBase):
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertEqual(body["changed"], 1)
-        p = profile_mod.get_profile(self._dev())
+        p = profile_mod.get_profile("default")  # 请求未传 account_id，路由账号为 default
         self.assertEqual(p["pending"][0]["source"], "quiz")
+        # 同 device_id 但显式另一账号（需注册）看不到 default 的候选——账号隔离不串号
+        from server import accounts
+        accounts.register_account("other_prof_acc", "B")
+        r_other = self.client.post("/api/profile/candidates",
+                                   params={"account_id": "other_prof_acc"},
+                                   json={"device_id": self._dev(),
+                                         "candidates": [{"fact": "我是大学生", "category": "stage"}]})
+        self.assertEqual(r_other.status_code, 200)
+        p_other = profile_mod.get_profile("other_prof_acc")
+        self.assertFalse(any(x.get("source") == "quiz" for x in p_other["pending"]))
 
-    def test_candidates_endpoint_requires_device(self):
+    def test_candidates_endpoint_without_device_uses_account(self):
+        # T184：device_id 仅可选元数据，不再必填；缺省落当前请求账号（default）
         resp = self.client.post("/api/profile/candidates", json={"candidates": []})
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["changed"], 0)
 
     def test_extract_returns_profile_promoted(self):
         """提取链路：模型输出的 profile_ops 合并进画像，响应带 promoted 供前端提示。"""
@@ -169,7 +181,7 @@ class ProfileMemoryTest(RouteTestBase):
                 {"op": "new", "fact": "我是高二学生", "category": "stage"},
                 {"op": "confirm", "id": "pf_missing"},  # 未知 id 应被安全忽略
             ])
-        profile_mod.apply_profile_ops(self._dev(), [
+        profile_mod.apply_profile_ops("default", [
             {"op": "new", "fact": "喜欢天体物理", "category": "interest"}])
         orig = knowledge_mod._ai_extract_knowledge
         knowledge_mod._ai_extract_knowledge = _fake_extract
@@ -188,7 +200,7 @@ class ProfileMemoryTest(RouteTestBase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["profile"]["promoted"], ["我是高二学生"])
         self.assertTrue(any(f["fact"] == "我是高二学生"
-                            for f in profile_mod.get_profile(self._dev())["facts"]))
+                            for f in profile_mod.get_profile("default")["facts"]))
 
     def test_style_fact_injected_into_style_section(self):
         """style 类别事实须并入【偏好】段：否则记了永不注入，却一直被 lastUsedAt 刷新成死数据。"""
@@ -222,7 +234,7 @@ class ProfileMemoryTest(RouteTestBase):
         finally:
             knowledge_mod._ai_extract_knowledge = orig
         self.assertEqual(resp.status_code, 200)
-        p = profile_mod.get_profile(self._dev())
+        p = profile_mod.get_profile("default")
         stage_facts = [f for f in p["facts"] if f["fact"] == "我是高二学生"]
         self.assertEqual(len(stage_facts), 1)
         self.assertEqual(stage_facts[0]["occurrences"], 1)

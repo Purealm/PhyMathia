@@ -5,7 +5,7 @@
 - M 能力向量：BKT 贝叶斯更新 × 半衰期保留（HLR），半衰期按每次答题在线校准
 - F 风格向量：双极轴 EMA（f1 直觉↔形式、f2 具象↔抽象），只排呈现配比不设能力上限
 设计原则：「可以推断，但必须可见可纠」——每个分量带证据账本，面板可冻结/改值。
-状态挂 profile["implicit"]（与显式记忆同一份 JSON、同一套 device 隔离），零出网。
+状态挂 profile["implicit"]（与显式记忆同一份 JSON、统一存 data/users/<account>/profile.json，按账号隔离），零出网。
 
 事件采集（v1）：
 - 服务端 6 类挂已有数据写入点：ask/节奏（/api/extract_knowledge 主回答路径）、
@@ -13,7 +13,7 @@
   formula（/api/extract_knowledge 公式自动入库）、quiz/socratic_answer
   （/api/kv/phymathia_quiz_stats 写入时新旧差分）
 - 前端 3 类（expand/visualize/difficulty）走 POST /api/profile/event
-- 评估留痕（T177）：真实答题（quiz/socratic_answer）逐条追加 data/profiles/{device}.eval.jsonl
+- 评估留痕（T177）：真实答题（quiz/socratic_answer）逐条追加 data/users/<account>/profile.eval.jsonl（旧版 device 文件已一次性随迁）
   （含当时 p̂/Δt，T176），供 §10 有效性验证精确口径；回填不写、reset 同步删
 所有函数路径参数化（path 显式传入），本模块不 import profile，避免循环。
 """
@@ -60,10 +60,10 @@ QUIZ_KV_KEY = "phymathia_quiz_stats"
 KNOWLEDGE_PATH = None
 
 
-def _knowledge_path(account: str = DEFAULT_ACCOUNT):
+def _knowledge_path(account: str = ""):
     if KNOWLEDGE_PATH is not None:
         return KNOWLEDGE_PATH
-    return accounts.resolve_paths(account).knowledge_path
+    return accounts.resolve_paths(account or DEFAULT_ACCOUNT).knowledge_path
 
 # 事件兴趣权重 α（文档 §1 表）；socratic_answer 是 kv 差分出的「苏格拉底答题」
 ALPHA = {
@@ -176,6 +176,77 @@ def normalize_implicit(raw) -> dict:
         state["frozen"] = {d: bool(frozen.get(d)) for d in FROZEN_DIMS}
     state["seeded"] = bool(raw.get("seeded"))
     return state
+
+
+def merge_implicit_states(states: list) -> dict:
+    """合并多份隐式画像状态（T184 设备画像一次性迁账号目录用）。
+
+    全部输入先过 normalize_implicit 归一，合并规则与模型口径自洽：
+    - W 兴趣：跨源同主题权重相加（各源本来自带时间衰减），wAt 取最新；
+    - M 能力：ans/ok 累计，p/h 按答题数加权（无答题取均值），hAt 取最新；
+    - 风格 EMA：按账本深度加权平均；节奏：24 小时计数相加、avgLen 按事件数加权；
+    - events 累计、frozen 任一冻结即冻结、seeded 任一已回填即置位（防重复冷启动回填）、
+      streak 取时间最新者、confusedAt 逐主题取最新时刻。不修改入参。
+    """
+    normed = [normalize_implicit(s) for s in (states or []) if isinstance(s, dict)]
+    out = default_implicit()
+    if not normed:
+        return out
+    topics: dict = {}
+    for st in normed:
+        for name, t in st["topics"].items():
+            cur = topics.get(name)
+            if cur is None:
+                topics[name] = copy.deepcopy(t)
+                continue
+            n1, n2 = max(int(cur.get("ans") or 0), 1), max(int(t.get("ans") or 0), 1)
+            total_n = n1 + n2
+            merged = {
+                "w": max(float(cur.get("w", 0.0)), 0.0) + max(float(t.get("w", 0.0)), 0.0),
+                "wAt": max(_ts(cur.get("wAt")), _ts(t.get("wAt"))),
+                "p": _clamp((cur.get("p", 0.2) * n1 + t.get("p", 0.2) * n2) / total_n, 0.0, 1.0),
+                "h": _clamp((cur.get("h", H0_DAYS) * n1 + t.get("h", H0_DAYS) * n2) / total_n, H_MIN_DAYS, H_MAX_DAYS),
+                "hAt": max(_ts(cur.get("hAt")), _ts(t.get("hAt"))),
+                "ans": max(int(cur.get("ans") or 0), 0) + max(int(t.get("ans") or 0), 0),
+                "ok": max(int(cur.get("ok") or 0), 0) + max(int(t.get("ok") or 0), 0),
+                "ledger": _norm_ledger(list(cur.get("ledger") or []) + list(t.get("ledger") or [])),
+            }
+            merged["ok"] = min(merged["ok"], merged["ans"])
+            topics[name] = merged
+    out["topics"] = dict(sorted(topics.items())[:MAX_TOPICS])
+    ledger_w1 = len(normed[0]["style"].get("ledger") or [])
+    f1_sum, f2_sum, w_sum = 0.0, 0.0, 0.0
+    for st in normed:
+        w = float(len(st["style"].get("ledger") or [])) + 1.0
+        f1_sum += st["style"]["f1"] * w
+        f2_sum += st["style"]["f2"] * w
+        w_sum += w
+        ledger_w1 = max(ledger_w1, len(st["style"].get("ledger") or []))
+    style_ledger = _norm_ledger([e for st in normed for e in (st["style"].get("ledger") or [])])
+    out["style"] = {
+        "f1": _clamp(round(f1_sum / max(w_sum, 1.0), 4), -1.0, 1.0),
+        "f2": _clamp(round(f2_sum / max(w_sum, 1.0), 4), -1.0, 1.0),
+        "ledger": style_ledger[-LEDGER_K:],
+    }
+    total_events = sum(max(int(st.get("events") or 0), 0) for st in normed)
+    out["rhythm"] = {
+        "h": [round(sum(st["rhythm"]["h"][i] for st in normed), 3) for i in range(24)],
+        "avgLen": (round(sum(st["rhythm"]["avgLen"] * max(st["events"], 1) for st in normed)
+                         / max(sum(max(st["events"], 1) for st in normed), 1), 3) if normed else 0.0),
+        "at": max(_ts(st["rhythm"]["at"]) for st in normed),
+    }
+    out["events"] = total_events
+    latest_st = max(normed, key=lambda st: _ts(st.get("streak", {}).get("at")))
+    out["streak"] = copy.deepcopy(latest_st["streak"])
+    confused: dict = {}
+    for st in normed:
+        for k, v in st["confusedAt"].items():
+            confused[k] = max(confused.get(k, 0.0), _ts(v))
+    out["confusedAt"] = confused
+    out["frozen"] = {d: any(bool(st["frozen"].get(d)) for st in normed) for d in FROZEN_DIMS}
+    out["seeded"] = any(bool(st.get("seeded")) for st in normed)
+    return out
+
 
 
 def _norm_ledger(raw) -> list:
@@ -334,7 +405,7 @@ def prune_topics(state: dict, now: float):
 # ---- 持久化入口（profile.py 包装后对外） ----
 
 def eval_trace_path(path):
-    """评估留痕文件路径：与画像 JSON 同目录同名（同一 device 隔离），后缀 .eval.jsonl（T177）。"""
+    """评估留痕文件路径：与画像 JSON 同目录同名（账号画像即 profile.eval.jsonl），后缀 .eval.jsonl（T177）。"""
     return path.with_name(f"{path.stem}.eval.jsonl")
 
 
@@ -392,11 +463,11 @@ def record_events(path, events: list, now: float = None) -> bool:
     return bool(applied)
 
 
-def ensure_seeded(path, account: str = DEFAULT_ACCOUNT) -> bool:
+def ensure_seeded(path, account: str = "") -> bool:
     """一次性回填（文档 §6 冷启动）：knowledge.json → W、历史测验 → M 全量回放。
 
     幂等：seeded 标记已置位时零写入（updater 返回 None）。返回是否发生了回填。
-    知识库与测验统计按 account 账号域读取（画像文件本身仍按 path 的 device 键）。
+    知识库与测验统计按 account 账号域读取（path 为账号画像文件路径）。
     """
     applied = []
 
@@ -515,7 +586,7 @@ def manage_implicit(path, action: str, dim: str = "", key: str = "", value=None)
 
 # ---- 消费端 ----
 
-def topic_vocab(account: str = DEFAULT_ACCOUNT) -> list:
+def topic_vocab(account: str = "") -> list:
     """归题词表：知识库的 topic/concept 全集（_read_json 有缓存，代价可控）。"""
     data = _read_json(_knowledge_path(account), {})
     terms = []
@@ -530,7 +601,7 @@ def topic_vocab(account: str = DEFAULT_ACCOUNT) -> list:
     return terms
 
 
-def assign_topic(text, vocab: list = None, account: str = DEFAULT_ACCOUNT) -> str:
+def assign_topic(text, vocab: list = None, account: str = "") -> str:
     """v1 归题：词表最长包含匹配；空文本/无命中返回空串（事件仍计入成熟度与节奏）。
 
     T232：文档口径「最长包含匹配」此前没落实——词表序首个命中就返回，「求偏导数」
@@ -593,7 +664,7 @@ def _explicit_interest_text(profile: dict) -> str:
     return re.sub(r"\s+", "", "；".join(parts))
 
 
-def _knowledge_domains(account: str = DEFAULT_ACCOUNT) -> dict:
+def _knowledge_domains(account: str = "") -> dict:
     """知识库领域归类：topic/concept 词 → category 集合（§8.2 相邻关系 v1 数据源）。"""
     mapping = {}
     data = _read_json(_knowledge_path(account), {})
@@ -609,7 +680,7 @@ def _knowledge_domains(account: str = DEFAULT_ACCOUNT) -> dict:
 
 
 def _stretch_picks(rows, picked_names: list, explicit_norm: str, limit: int = 2,
-                   account: str = DEFAULT_ACCOUNT) -> list:
+                   account: str = "") -> list:
     """§8.2 拉伸分布 v1：三成探索位从「低活跃但相邻/同领域」的已归题主题里点名 1-2 个。
 
     相邻 = 知识库 category 同域归类（与举例主侧任一主题同域者优先）；
@@ -642,7 +713,7 @@ def _stretch_picks(rows, picked_names: list, explicit_norm: str, limit: int = 2,
 
 
 def compile_user_model(state, profile: dict, max_chars: int = 700,
-                       account: str = DEFAULT_ACCOUNT) -> list:
+                       account: str = "") -> list:
     """把隐式状态编译成【画像】注入段条目（文档 §8.1 回答偏向＋§8.2 举例偏向）。数据不足返回 []。
 
     预算裁剪由调用方（profile_context 的逐条回退循环）兜底；本函数自限 max_chars。

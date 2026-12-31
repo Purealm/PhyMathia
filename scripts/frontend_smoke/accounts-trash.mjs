@@ -908,16 +908,17 @@ check('回收站：已删账号小节（行渲染/stone 消毒/查阅态只展�
   return true;
 });
 
-check('学习画像按账号隔离（2026-10-07）：备份两路由恒带 device_id 圈定键', () => {
+check('学习画像按账号隔离（T184）：画像存账号目录，备份仍兼容旧 device 备份归属', () => {
   const uisrc = fs.readFileSync('src/static/js/ui-backup.js', 'utf8');
   if (!uisrc.includes("'/api/backup/export?device_id=' + encodeURIComponent(getDeviceId())")) {
-    throw new Error('备份导出缺 device_id（服务端按账号圈定画像的提示键）');
+    throw new Error('备份导出缺 device_id（可选客户端元数据提示）');
   }
-  if (!uisrc.includes('device_id: getDeviceId(), backup: data')) throw new Error('备份导入缺 device_id');
+  if (!uisrc.includes('device_id: getDeviceId(), backup: data')) throw new Error('备份导入缺 device_id 元数据');
   const pysrc = fs.readFileSync('src/server/backup.py', 'utf8');
-  for (const frag of ['_account_profile_keys', 'device_key as _device_key']) {
-    if (!pysrc.includes(frag)) throw new Error('backup.py 缺账号画像圈定：' + frag);
-  }
+  // 计数守卫：_profile_account_path 定义 + 收集/恢复/回滚多处引用（不再按 PROFILES_DIR 全目录圈定）
+  const profCalls = pysrc.match(/_profile_account_path\(/g) || [];
+  if (profCalls.length < 3) throw new Error('backup.py 未按账号目录读写画像（_profile_account_path 接线不足）');
+  if (pysrc.includes('for path in sorted(PROFILES_DIR.glob')) throw new Error('备份导出不应再按 PROFILES_DIR 全目录 glob 圈定');
   const accpy = fs.readFileSync('src/server/accounts.py', 'utf8');
   if (!accpy.includes('def account_devices') || !accpy.includes('def add_account_devices')) {
     throw new Error('accounts.py 缺账号↔设备绑定（entry.devices 归属快照）');

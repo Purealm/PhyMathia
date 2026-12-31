@@ -274,10 +274,10 @@ async def api_accounts_delete(request: Request):
         if days == 0:
             # 552 窗口二：画像清除在前、账号数据销毁殿后——rmtree(ignore_errors)
             # 不抛也不可逆，若先清数据、画像清除再抛，restore_entry 就是在复活
-            # 数据已物理销毁的账号。两步互不依赖（画像在 data/profiles/，账号
+            # 数据已物理销毁的账号。两步互不依赖（画像含账号目录内 profile.json，账号
             # 数据在 data/users/<id>/），倒序对成功路径零语义变化；失败时必然
             # 一无所毁，restore_entry ＋ 文案「原账号未受影响」才属实。
-            trash.purge_bound_profiles(entry)  # 本账号归属的画像设备一并彻底清除（2026-10-07 画像按账号隔离）
+            trash.purge_bound_profiles(entry)  # 本账号画像（账号目录内 profile.json 及遗留 device 文件）彻底清除（T184）
             trash.purge_account_data(account)  # 回收站关闭：删除即彻底清除（与画布同口径）
         else:
             in_trash = trash.capture_account(account, entry, days) is not None
@@ -1146,13 +1146,12 @@ async def api_set_kv(key: str, request: Request):
             # 差分，另一设备先同步过的答案会被重复计入）
             if key == profile.QUIZ_STATS_KEY:
                 _device_id = str(payload.get("device_id") or "")
-                if _device_id:
-                    try:
-                        _events = profile.quiz_stats_events(old_value, merged)
-                        if _events:
-                            profile.record_implicit_event(_device_id, _events, account=account)
-                    except Exception as e:
-                        logger.warning(f"Quiz stats implicit diff failed: {e}")
+                try:
+                    _events = profile.quiz_stats_events(old_value, merged)
+                    if _events:
+                        profile.record_implicit_event(account, _events, device_id=_device_id)
+                except Exception as e:
+                    logger.warning(f"Quiz stats implicit diff failed: {e}")
 
         await asyncio.to_thread(_run_known_merger)
         return {"ok": True}

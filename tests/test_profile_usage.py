@@ -25,16 +25,16 @@ def _isolate_account_registry(monkeypatch, tmp_path):
     monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
 
 
-def seed_profile(device_id="dev-usage", enabled=True, facts=None):
-    """学段/目标一条即固化；其余类别按约定同批两次陈述才固化。"""
-    profile_mod.update_profile(device_id, {"enabled": enabled})
+def seed_profile(account="default", enabled=True, facts=None):
+    """学段/目标一条即固化；其余类别按约定同批两次陈述才固化（写入默认账号画像）。"""
+    profile_mod.update_profile(account, {"enabled": enabled})
     ops = []
     for fact, category in (facts or []):
         hits = 2 if category not in ("stage", "goal") else 1
         ops.extend([{"op": "new", "fact": fact, "category": category}] * hits)
     if ops:
-        profile_mod.apply_profile_ops(device_id, ops, source="test")
-    return profile_mod.get_profile(device_id)
+        profile_mod.apply_profile_ops(account, ops, source="test")
+    return profile_mod.get_profile(account)
 
 
 # ---------- 契约：sections 与正文同源 ----------
@@ -42,7 +42,7 @@ def seed_profile(device_id="dev-usage", enabled=True, facts=None):
 def test_sections_match_injected_text(tmp_path):
     profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[("我是高二学生", "stage"), ("目标：高考物理90分", "goal")])
-    ctx = profile_mod.profile_context("dev-usage")
+    ctx = profile_mod.profile_context("default")
     assert ctx["sections"], "有内容时必须给出分节快照"
     labels = [s["label"] for s in ctx["sections"]]
     assert "学段" in labels and "目标" in labels, f"标签不应带书名号：{labels}"
@@ -53,15 +53,15 @@ def test_sections_match_injected_text(tmp_path):
 def test_sections_empty_when_disabled_or_empty(tmp_path):
     profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[("我是高二学生", "stage")])
-    profile_mod.update_profile("dev-usage", {"enabled": False})
-    ctx = profile_mod.profile_context("dev-usage")
+    profile_mod.update_profile("default", {"enabled": False})
+    ctx = profile_mod.profile_context("default")
     assert ctx["text"] == "" and ctx["sections"] == [] and ctx["factIds"] == []
 
 
 def test_sections_only_contain_budget_survivors(tmp_path):
     profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[(f"薄弱点{i}：" + "x" * 30, "weakness") for i in range(8)])
-    ctx = profile_mod.profile_context("dev-usage")
+    ctx = profile_mod.profile_context("default")
     assert ctx["text"], "precondition: 有预算内内容"
     for section in ctx["sections"]:
         for item in section["text"].split("；"):
@@ -135,7 +135,7 @@ class ProfileUsageRouteTest(RouteTestBase):
 
     def test_streaming_usage_empty_when_profile_disabled(self):
         self._seed()
-        profile_mod.update_profile("dev-usage", {"enabled": False})
+        profile_mod.update_profile("default", {"enabled": False})
         resp, _ = self._post_chat(
             {"device_id": "dev-usage"},
             upstream_body=httpx.Response(
@@ -172,7 +172,9 @@ class ProfileUsageRouteTest(RouteTestBase):
         self.assertFalse(any("profile_usage" in f for f in frames))
         self.assertNotIn("user_profile", json.dumps(seen["body"], ensure_ascii=False))
 
-    def test_no_device_id_carries_no_usage(self):
+    def test_no_device_id_still_injects_account_profile(self):
+        # T184：画像按账号注入（graph_path-only 锚定），device_id 仅可选元数据；
+        # 不带 device_id 也注入当前请求账号（default）画像
         self._seed()
         resp, _ = self._post_chat(
             {},
@@ -181,7 +183,17 @@ class ProfileUsageRouteTest(RouteTestBase):
             stream=True,
         )
         frames = self._stream_frames(resp)
-        self.assertFalse(any("profile_usage" in f for f in frames))
+        self.assertTrue(any("profile_usage" in f for f in frames))
+
+    def test_other_account_does_not_see_default_profile(self):
+        self._seed()
+        from server import accounts
+        accounts.register_account("other_acc", "B")
+        resp, _ = self._post_chat({"account_id": "other_acc"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        # 邻账号 own profile 为空 → factCount=0（不注入 default 的学段事实）
+        assert body.get("profile_usage", {}).get("factCount", 0) == 0
 
     def test_non_streaming_json_carries_usage(self):
         self._seed()

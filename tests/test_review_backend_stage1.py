@@ -9,7 +9,7 @@ import pytest
 
 from test_review_backend_stage0 import isolated, seed_sessions, save_messages
 import main as main_mod
-from server import backup, context, http_client, models_routes, storage
+from server import accounts, backup, context, http_client, models_routes, storage
 
 
 async def clear(kind):
@@ -111,7 +111,8 @@ def test_s1_alias_collision_preserves_actual_other_owner(isolated, collision):
 @pytest.mark.parametrize("replace", [False, True])
 def test_b1_late_snapshot_failure_never_writes_or_rolls_back(isolated, replace):
     seed_sessions(alias=True)
-    target = backup.PROFILES_DIR / "device.json"
+    target = accounts.resolve_paths("default").root / "profile.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b'{"original":true}')
     before = {p: p.read_bytes() for p in backup._restore_target_paths() if p.exists()}
     read = Path.read_bytes

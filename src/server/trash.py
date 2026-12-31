@@ -1042,34 +1042,44 @@ def _devices_still_in_use(exclude_account: str = None, exclude_stone: str = None
 
 
 def purge_bound_profiles(entry: dict, exclude_stone: str = None) -> int:
-    """彻底清除账号时连画像一起删：entry.devices 是该账号用过的画像设备键。
+    """彻底清除账号时连画像一起删（T184）。
 
-    画像文件按 device_id 键、不在账号目录里（data/profiles/<stem>.json 与
-    <stem>.eval.jsonl），墓碑保留期内刻意原地不动——画像对其他账号不可见，
-    原地保留让「恢复账号→同一 localStorage 命名空间→同一 device_id」无缝
-    重连；到期彻底清除（或保留天数 0 的即删）才连归属设备一起抹掉。
-    共享设备保护（T188）：删前收集仍被使用的设备键（注册表其它条目 ∪ 墓碑区
-    其它墓碑 meta.entry），命中就跳过——同一 device 键被多账号绑定（垫片安装
-    失败/dev_local 兜底/手工拷键）时，清 A 不得抹掉 B 还要用的画像本体与 eval
-    留痕；B 也没了（墓碑全清）才真删。绑定未覆盖的设备（服务端从未见过该设备
-    的画像活动，如只浏览过从未触发事件的浏览器）会漏删成孤儿文件，无害：无归
-    属即无人读它。
+    主存储画像在账号目录内（`data/users/<account>/profile.json` 及 `profile.eval.jsonl`）：
+    正常墓碑流程已随账号目录整体移入墓碑区并随 rmtree 删除；本函数仍显式清理账号目录内
+    残留画像文件（如保留天数 0 的即删路径在 rmtree 前调用、或直接单测调用），确保无幽灵画像。
+    旧版 `data/profiles/<stem>.json` 遗留文件保留共享设备保护（T188：仍被其它注册表账号
+    或未到期墓碑引用的旧文件跳过）。
     """
-    devices = [d for d in ((entry or {}).get("devices") or []) if isinstance(d, str) and d]
-    keep = _devices_still_in_use(exclude_account=(entry or {}).get("id"),
-                                 exclude_stone=exclude_stone)
+    entry = entry if isinstance(entry, dict) else {}
     removed = 0
-    for dev in devices:
-        if dev in keep:
-            continue
-        for suffix in (".json", ".eval.jsonl"):
-            p = profile.PROFILES_DIR / (dev + suffix)
+    acc_id = entry.get("id")
+    if isinstance(acc_id, str) and accounts.is_valid_account_id(acc_id):
+        acc_root = accounts.resolve_paths(acc_id).root
+        for p in (acc_root / "profile.json", acc_root / "profile.eval.jsonl"):
             try:
                 if p.exists():
                     p.unlink()
                     removed += 1
             except OSError:
                 pass
+    # 旧版按 device 折叠的文件：共享设备保护（仍被其它账号/墓碑绑定则跳过）
+    devices = [d for d in (entry.get("devices") or []) if isinstance(d, str) and d]
+    keep = _devices_still_in_use(exclude_account=entry.get("id"),
+                                 exclude_stone=exclude_stone)
+    legacy_dir = profile._legacy_profiles_dir()
+    for dev in devices:
+        if dev in keep:
+            continue
+        stems = {dev, profile.device_key(dev)}
+        for stem in stems:
+            for suffix in (".json", ".eval.jsonl"):
+                p = legacy_dir / (stem + suffix)
+                try:
+                    if p.exists():
+                        p.unlink()
+                        removed += 1
+                except OSError:
+                    pass
     return removed
 
 
@@ -1081,8 +1091,7 @@ def purge_account_tombstone(stone_id: str) -> None:
         raise KeyError(f"account tombstone not found: {stone_id}")
     meta = storage._read_json(stone_dir / _META_NAME, {})
     shutil.rmtree(stone_dir, ignore_errors=True)
-    # 画像不在账号目录里，随墓碑一并彻底清除（exclude_stone 防 rmtree 失败时
-    # 本墓碑的 devices 把自己保护成漏删）
+    # 账号目录画像已随 rmtree 删除；顺带清理遗留 data/profiles 旧文件（共享设备保护）
     purge_bound_profiles(meta.get("entry") or {}, exclude_stone=stone_id)
 
 
@@ -1104,8 +1113,7 @@ def purge_expired_tombstones() -> int:
         if expired or orphan:
             shutil.rmtree(child, ignore_errors=True)
             if expired and isinstance(meta.get("entry"), dict):
-                # 到期墓碑同款：画像随账号彻底清除（排除当前墓碑——循环里逐个清，
-                # 保护集按「除这个之外」算，共享设备等它的绑定者全没了才真删）
+                # 到期墓碑同款：遗留旧画像清理（共享设备保护按「除这个之外」算）
                 purge_bound_profiles(meta["entry"], exclude_stone=child.name)
             purged += 1
     return purged

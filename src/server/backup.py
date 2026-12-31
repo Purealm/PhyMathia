@@ -22,7 +22,8 @@ from .knowledge import (
     _normalize_knowledge,
     _strip_nonfinite_ts,
 )
-from .profile import PROFILES_DIR, device_key as _device_key, save_profile
+from . import profile as profile_mod
+from .profile import PROFILES_DIR, device_key as _device_key  # 兼容外部补丁引用；新逻辑按账号目录走
 from .storage import (
     _SESSION_ID_RE,
     _get_messages_path,
@@ -58,19 +59,34 @@ def _new_backup_stamp_id(reason: str) -> tuple:
         return stamp, f"{stamp}-{reason}-{ms:03d}{_BACKUP_SEQ:03d}"
 
 
-def _account_profile_keys(account: str = DEFAULT_ACCOUNT, device_id: str = "") -> set | None:
-    """账号的画像归属键集合（注册表绑定 ∪ 请求设备提示）。
+def _profile_account_path(account: str) -> Path:
+    """账号主画像文件路径（data/users/<account>/profile.json）。"""
+    return accounts.resolve_paths(account).root / "profile.json"
 
-    None＝归属完全未知（账号从未有过画像活动、请求也没带 device_id）→ 调用方
-    回退旧口径（画像全量），兼容既有调用与 curl 直调；浏览器请求恒带
-    device_id（2026-10-07 起前端备份两路由补传），正常路径不会是 None。
+
+def _select_backup_profiles_for_restore(profiles: dict, account: str,
+                                        device_id: str = "") -> tuple:
+    """从备份的 `profiles` 段挑出属于本账号的画像列表（T184）。
+
+    - 新格式：键为账号 id（`profiles[account]`）→ 直接归属本账号；
+    - 旧格式兼容：键为旧设备文件 stem → 只接受本账号注册表 `account_devices` 绑定
+      或当前 `device_id` 提示折叠键匹配的条目（按 updatedAt 确定性排序合并）；
+    - 两者都不命中（含陌生/孤儿设备键）→ 返回空列表，不硬塞给本账号。
+    返回 `(items_list, is_new_account_key)`。
     """
-    keys = set(accounts.account_devices(account))
+    if not isinstance(profiles, dict) or not profiles:
+        return [], False
+    direct = profiles.get(account)
+    if isinstance(direct, dict):
+        return [direct], True
+    allowed_stems = {str(d) for d in accounts.account_devices(account)}
     if device_id:
-        hint = _device_key(device_id)
-        if hint:
-            keys.add(hint)
-    return keys or None
+        allowed_stems.add(str(device_id))
+        allowed_stems.add(_device_key(device_id))
+    matched = [(k, v) for k, v in sorted(profiles.items())
+               if isinstance(k, str) and k in allowed_stems and isinstance(v, dict)]
+    matched.sort(key=lambda kv: (_item_ts(kv[1]), kv[0]))
+    return [v for _, v in matched], False
 
 
 _AUTO_BACKUP_KEEP = 10          # 导入/恢复前的轻量快照保留份数（不含附件字节）
@@ -990,17 +1006,14 @@ def _collect_account_section(account: str, device_id: str = None, include_files:
             messages[sid] = context.project_graph_state_to_messages(graph_state, legacy_msgs)
         else:
             messages[sid] = [dict(m) for m in legacy_msgs if isinstance(m, dict)]
+    # 画像按账号目录打包（T184）：`profiles` dict 键为账号 id，值为本账号 profile.json
+    # 原样 JSON（不含任何 API Key）；文件不存在则为 {}。device_id 不参与定位。
     profiles = {}
-    # 画像按账号隔离（2026-10-07）：只带走本账号归属的设备画像——旧口径全量
-    # 打包会把邻账号的画像一并塞进备份文件、恢复时还会覆盖对方（A 的备份
-    # 回滚 B 的画像）。归属未知（无绑定且无设备提示）时回退全量兼容旧调用。
-    profile_keys = _account_profile_keys(account, device_id)
-    for path in sorted(PROFILES_DIR.glob("*.json")):
-        if profile_keys is not None and path.stem not in profile_keys:
-            continue
-        value = _read_backup_json(path, None, strict=strict)
+    prof_path = _profile_account_path(account)
+    if prof_path.exists():
+        value = _read_backup_json(prof_path, None, strict=strict)
         if isinstance(value, dict):
-            profiles[path.stem] = value
+            profiles[account] = value
     return {
         "sessions": sessions,
         "messages": messages,
@@ -1235,14 +1248,10 @@ def _restore_target_paths(account: str = DEFAULT_ACCOUNT, extra_upload_ids=None)
     history = storage.history_dir(account)
     if history.is_dir():
         paths.extend(sorted(history.glob("*.md")))
-    # 画像按账号隔离（T189）：快照与回滚枚举只覆盖本账号归属的画像——回滚第二
-    # 段「快照外新文件一并移除」用同一枚举，不过滤会把导入窗口内邻账号新建的
-    # 画像误删；归属未知（无绑定）回退全量，与导出/replace 清理同口径。
-    profile_keys = _account_profile_keys(account, None)
-    for path in sorted(PROFILES_DIR.glob("*.json")):
-        if profile_keys is not None and path.stem not in profile_keys:
-            continue
-        paths.append(path)
+    # 画像回滚枚举（T184）：本账号目录内的 profile.json 与 profile.eval.jsonl，
+    # 天然只覆盖本账号——快照外新文件清理也绝不会误删邻账号画像。
+    paths.append(p.root / "profile.json")
+    paths.append(p.root / "profile.eval.jsonl")
     # 会话级 KV 拆分文件也是恢复目标：回滚与「新建文件清理」都必须覆盖
     if p.kv_dir.exists():
         paths.extend(sorted(p.kv_dir.glob("*.json")))
@@ -1951,21 +1960,17 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     profiles = backup.get("profiles") or {}
     profile_count = 0
     if isinstance(profiles, dict) and profiles:
-        # 画像按账号隔离（2026-10-07）：replace 只清本账号归属的画像文件（旧
-        # 口径全删会把邻账号的画像一并抹掉）；备份里不属本账号的设备画像
-        # （旧版全量备份会带）不写回——那是对别人的快照，恢复它＝回滚对方。
-        # 归属未知（无绑定且无设备提示）时回退旧口径兼容。
-        profile_keys = _account_profile_keys(account, device_id)
-        if replace:
-            for p in PROFILES_DIR.glob("*.json"):
-                if profile_keys is None or p.stem in profile_keys:
-                    p.unlink(missing_ok=True)
-        for dev, pdata in profiles.items():
-            if profile_keys is not None and dev not in profile_keys:
-                continue
-            if isinstance(pdata, dict):
-                save_profile(str(dev), pdata)
-                profile_count += 1
+        matched_profs, _ = _select_backup_profiles_for_restore(profiles, account, device_id)
+        if matched_profs:
+            current_path = _profile_account_path(account)
+            existing_raw = _read_backup_json(current_path, None, strict=False)
+            if replace or not isinstance(existing_raw, dict):
+                final_prof = profile_mod.merge_profile_dicts(matched_profs, base=None, include_base_lists=False)
+            else:
+                final_prof = profile_mod.merge_profile_dicts(matched_profs, base=existing_raw, include_base_lists=True)
+            # 恢复写入也先刷新内存画像（merge_profile_dicts 已归一化，save_profile 原子落盘）
+            profile_mod.save_profile(account, final_prof)
+            profile_count += 1
 
     # 586：补集内容（技能/模型槽位/回收站/用量/素材）。恢复口径统一为
     # 「不删本机现有内容」——素材与用量只增、回收站只写进回收站目录，

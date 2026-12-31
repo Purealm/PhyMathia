@@ -131,7 +131,7 @@ class CorruptReadWriteGuardTest(StorageCorruptionBase):
         self.assertEqual(kv_file.read_bytes(), b'{"graph:sess_bad":')
 
     def test_profile_direct_save_blocked_on_corrupt_target(self):
-        p = Path(config.DATA_DIR) / "profiles" / "dev_guard.json"
+        p = Path(config.DATA_DIR) / "users" / "dev_guard" / "profile.json"
         self._write_raw(p, b'{"facts": [')
         with self.assertRaises(json_io.StorageCorruptionError):
             profile.save_profile("dev_guard", {"facts": []})

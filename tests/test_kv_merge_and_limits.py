@@ -480,7 +480,7 @@ def test_set_kv_quiz_stats_profile_diff_after_merge(acc_env, monkeypatch):
     """隐式画像差分改在合并结果上：另一设备已同步过的答案不重复计事件。"""
     events_seen = []
     monkeypatch.setattr(session_routes.profile, "record_implicit_event",
-                        lambda device, events, account=None: events_seen.extend(events))
+                        lambda account, events, now=None, device_id="", **kw: events_seen.extend(events))
     # 设备 A 先答一题并已同步到服务端
     async def _a():
         return await session_routes.api_set_kv("phymathia_quiz_stats", _fake_request({

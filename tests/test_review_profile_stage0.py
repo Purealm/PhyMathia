@@ -188,7 +188,9 @@ class ReviewStage0ProfileTest(RouteTestBase):
             "pending": [], "archive": [],
             "createdAt": 1700000000.0, "updatedAt": 1700000000.0,
         }
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(dirty, ensure_ascii=False), encoding="utf-8")
+        profile_mod._invalidate_json_cache(path)
 
         data, err = _call(lambda: profile_mod.get_profile(dev))
         self.assertIsNone(err, f"读取损坏画像不应崩溃：{err!r}")
@@ -204,7 +206,9 @@ class ReviewStage0ProfileTest(RouteTestBase):
                   "explicit": {"stage": "高一"},
                   "facts": [{"id": "pf_old", "fact": "喜欢几何"}],
                   "pending": [], "archive": []}
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+        profile_mod._invalidate_json_cache(path)
         p = profile_mod.get_profile(dev)
         self.assertEqual(p["facts"][0]["fact"], "喜欢几何")
         self.assertEqual(p["explicit"]["stage"], "高一")

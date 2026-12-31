@@ -29,20 +29,21 @@ router = APIRouter()
 async def api_profile_candidates(request: Request):
     """画像候选通用入口：确定性信号（检测错题/苏格拉底答错等）直接落候选。
 
-    body: {"device_id": str, "candidates": [{"fact", "category", "sourceSession"?}], "source"?}
-    合并语义与对话采集一致（new/规范化查重/两击固化），返回 {"changed", "promoted"}。
+    body: {"account_id"? (fetch 自动注入), "device_id"? (可选元数据), "candidates": [...], "source"?}
+    合并语义与对话采集一致（new/规范化查重/两击固化），写入当前请求账号画像，返回 {"changed", "promoted"}。
     """
     payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
     device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="缺少 device_id")
+    if device_id and not _readonly_request(request):
+        profile.note_device_binding(device_id, account=account)
     candidates = payload.get("candidates")
     # 单批上限：正常信号源（检测/提取）一次最多几条，超量只可能是异常或恶意输入
     if isinstance(candidates, list):
         candidates = candidates[:50]
     source = str(payload.get("source") or "signal")[:32]
     try:
-        return profile.apply_profile_ops(device_id, candidates, source=source, report_acceptance=True)
+        return profile.apply_profile_ops(account, candidates, source=source, report_acceptance=True)
     except Exception as e:
         logger.warning(f"Profile candidates ingest failed: {e}")
         raise HTTPException(status_code=500, detail="记忆候选保存失败，请稍后重试") from e
@@ -52,43 +53,53 @@ async def api_profile_candidates(request: Request):
 async def api_profile_manage(request: Request):
     """画像条目原子管理操作：只动目标 ID，不整份覆盖其他数据（并发安全）。
 
-    body: {"device_id": str, "action": delete_fact|restore_fact|confirm_pending|
-           delete_pending|restore_archive|delete_archive, "fact_id": str}
-    返回 {"changed", "promoted", "accepted"}；accepted=false 表示 ID 不存在或
-    容量不足（200，与 400 参数错误区分）。记忆开关关闭时管理操作仍可用。
+    body: {"action": delete_fact|restore_fact|confirm_pending|
+           delete_pending|restore_archive|delete_archive, "fact_id": str, "device_id"?}
+    按请求账号定位画像；返回 {"changed", "promoted", "accepted"}；accepted=false 表示
+    ID 不存在或容量不足（200，与 400 参数错误区分）。记忆开关关闭时管理操作仍可用。
     """
     payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
     device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="缺少 device_id")
+    if device_id and not _readonly_request(request):
+        profile.note_device_binding(device_id, account=account)
     action = str(payload.get("action") or "")
     fact_id = str(payload.get("fact_id") or payload.get("factId") or "")
     if action not in ("delete_fact", "restore_fact", "confirm_pending", "delete_pending", "restore_archive", "delete_archive") or not fact_id:
         raise HTTPException(status_code=400, detail="无效 action 或缺少 fact_id")
     try:
-        return profile.manage_profile_fact(device_id, action, fact_id)
+        return profile.manage_profile_fact(account, action, fact_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 # ====== 用户画像（记忆）API ======
 @router.get("/api/profile")
-async def api_get_profile(device_id: str = ""):
-    return profile.get_profile(device_id)
+async def api_get_profile(request: Request, device_id: str = ""):
+    """按请求账号读取画像；device_id 可选（仅作元数据，不参与文件定位）。"""
+    account = _account_id(request)
+    if device_id and not _readonly_request(request):
+        profile.note_device_binding(device_id, account=account)
+    return profile.get_profile(account)
 
 
 @router.put("/api/profile")
 async def api_update_profile(request: Request):
     payload = await _parse_json_object(request)
-    device_id = str(payload.get("device_id") or "")
+    account = _account_id(request, payload)
+    device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
+    if device_id and not _readonly_request(request):
+        profile.note_device_binding(device_id, account=account)
     updates = payload.get("updates")
     if not isinstance(updates, dict):
         raise HTTPException(status_code=400, detail="updates must be an object")
-    return profile.update_profile(device_id, updates)
+    return profile.update_profile(account, updates)
 
 
 @router.delete("/api/profile")
-async def api_delete_profile(device_id: str = ""):
-    profile.delete_profile(device_id)
+async def api_delete_profile(request: Request, device_id: str = ""):
+    """按请求账号清除画像（不碰邻账号）；device_id 可选兼容。"""
+    account = _account_id(request)
+    profile.delete_profile(account)
     return {"ok": True}
 
 
@@ -96,17 +107,16 @@ async def api_delete_profile(device_id: str = ""):
 async def api_profile_event(request: Request):
     """隐式画像事件上报（前端 expand/visualize/difficulty 等纯前端信号）。
 
-    body: {"device_id": str, "events": [{"type", "topic"?, "value"?}...]}
-    fire-and-forget 语义：失败只记日志，绝不影响调用方 UI。
+    body: {"events": [{"type", "topic"?, "value"?}...], "device_id"?}
+    fire-and-forget 语义：写入请求账号画像，失败只记日志，绝不影响调用方 UI。
     """
     payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
     device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="缺少 device_id")
     events = payload.get("events")
     if not isinstance(events, list) or not events or len(events) > 20:
         raise HTTPException(status_code=400, detail="events must be a non-empty list (≤20)")
-    recorded = profile.record_implicit_event(device_id, events, account=_account_id(request, payload))
+    recorded = profile.record_implicit_event(account, events, device_id=device_id)
     return {"ok": True, "recorded": bool(recorded)}
 
 
@@ -114,11 +124,9 @@ async def api_profile_event(request: Request):
 async def api_profile_implicit_manage(request: Request):
     """隐式画像面板管理：freeze / unfreeze / set / reset（可见可纠原则的用户侧）。"""
     payload = await _parse_json_object(request)
-    device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="缺少 device_id")
+    account = _account_id(request, payload)
     try:
-        return profile.manage_implicit(device_id, str(payload.get("action") or ""),
+        return profile.manage_implicit(account, str(payload.get("action") or ""),
                                        dim=str(payload.get("dim") or ""),
                                        key=str(payload.get("key") or ""),
                                        value=payload.get("value"))
@@ -127,18 +135,15 @@ async def api_profile_implicit_manage(request: Request):
 
 
 @router.get("/api/profile/dashboard")
-async def api_profile_dashboard(request: Request = None, device_id: str = ""):
-    """画像仪表盘：隐式状态的派生视图（衰减/保留/成熟度/账本都在服务端算）。"""
-    if not device_id:
-        raise HTTPException(status_code=400, detail="缺少 device_id")
+async def api_profile_dashboard(request: Request, device_id: str = ""):
+    """画像仪表盘（按请求账号）：隐式状态的派生视图（衰减/保留/成熟度/账本都在服务端算）。"""
     account = _account_id(request)
-    # 打开画像面板＝最自然的归属登记点（新账号首次看面板即绑定，无需先聊天）。
-    # 只读查阅态跳过（T187）：查阅者的设备不能绑进被查阅账号——否则挤占对方
-    # 绑定上限（8 个）、对方备份带走查阅者画像、对方彻底清除时误删查阅者画像
-    # 文件。面板本身照常出（读的是查阅者自己 device 的画像，不是对方的）。
+    # 打开画像面板＝设备绑定元数据登记点；只读查阅态跳过（T187），绝不登记查阅者设备。
+    # device_id 仅作元数据，画像本体读的是当前请求账号的 profile.json。
     if not _readonly_request(request):
-        profile.note_device_binding(device_id, account=account)
-    return profile.implicit_dashboard(device_id)
+        if device_id:
+            profile.note_device_binding(device_id, account=account)
+    return profile.implicit_dashboard(account)
 
 
 

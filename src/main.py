@@ -276,6 +276,11 @@ async def lifespan(_app: FastAPI):
     except Exception as e:
         logger.error(f"startup interrupted-restore recovery failed: {e}")
     _migrate_shared_models()
+    # T184：旧版设备画像一次性迁移到账号目录（迁移前回滚快照、非 trash 留存、线程安全幂等）
+    try:
+        await asyncio.to_thread(profile.migrate_legacy_profiles)
+    except Exception as _pm_e:
+        logger.warning(f'startup profile account migration skipped: {_pm_e}')
     _migrate_kv_split_all_accounts()
     try:
         swept = await asyncio.to_thread(_sweep_stale_busy_all_accounts)

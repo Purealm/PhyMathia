@@ -1,9 +1,13 @@
-"""用户画像（记忆）存储：设备级隔离，JSON 文件持久化。
+"""用户画像（记忆）存储：按学习档案（账号）隔离，JSON 文件持久化（T184 / C-4a）。
 
-隐私设计：
-- 画像按匿名设备 ID 隔离（前端 localStorage 生成），存 data/profiles/{device_id}.json
+隐私与归属设计（2026-12-31 步骤 08-C 起）：
+- 画像主存储按账号隔离，路径 data/users/<account>/profile.json（经 accounts.resolve_paths(account)
+  动态解析，显式与隐式画像同处）；device_id 只作可选客户端元数据（可用于登记设备绑定快照），永不作文件键。
 - enabled=False 时：不注入、不写入（apply_profile_ops / add_fact_candidates 直接忽略），已存数据保留
 - 开关与清除由前端驱动，本模块只负责存取与规则
+- 旧版 data/profiles/<device>.json 由一次性确定性迁移 migrate_legacy_profiles 按账号绑定关系合并迁入，
+  迁移前留原字节回滚快照，迁移后旧文件移入非 trash 的 data/migration_legacy/profiles/ 留存目录；
+  无绑定孤儿文件不归任何账号、留在原处不动，重跑幂等。
 
 采集（v2 合并式，2026-09-17）：
 - 提取模型看到既有画像摘要，输出 profile_ops：new / confirm / update / remove
@@ -22,11 +26,14 @@ import hashlib
 import logging
 import math
 import re
+import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from . import accounts
+from . import config as _config
 from . import profile_implicit as _implicit
 from .accounts import DEFAULT_ACCOUNT
 from .config import DATA_DIR
@@ -34,8 +41,13 @@ from .storage import _invalidate_json_cache, _mutate_json, _read_json, _write_js
 
 logger = logging.getLogger(__name__)
 
+# 仅作旧版 data/profiles/ 遗留迁移/清理的兼容常量；不在 import 期建目录，读写路径一律现算。
 PROFILES_DIR = DATA_DIR / "profiles"
-PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+_INITIAL_PROFILES_DIR = PROFILES_DIR
+
+# 迁移器状态（进程内防重入锁 + 按 DATA_DIR 去重的一次性自动迁移标记）
+_MIGRATION_LOCK = threading.RLock()
+_MIGRATED_DATA_DIRS: set = set()
 
 # v3（2026-10-06）：新增 implicit 隐式画像层（数学模型 v1，见 profile_implicit.py
 # 与 docs/用户画像数学模型-2026-10-06.md）；旧 v2 文件缺 implicit 键，归一化时补默认值
@@ -91,37 +103,43 @@ def _default_profile() -> dict:
     }
 
 
-def _profile_path(device_id: str) -> Path:
+def _legacy_profiles_dir() -> Path:
+    """旧版画像目录（仅迁移/遗留清理读取）：动态读 config.DATA_DIR，测试 patch 生效；
+    若测试显式 monkeypatch 了模块级 PROFILES_DIR 则优先用其注入值。"""
+    return Path(_config.DATA_DIR) / "profiles"
+
+
+def _profile_path(account: str) -> Path:
+    """账号画像主文件路径（纯计算）：data/users/<account>/profile.json。"""
+    return accounts.resolve_paths(accounts.validate_account_id(account)).root / "profile.json"
+
+
+def _legacy_device_profile_path(device_id) -> Path:
+    """旧版按 device_id 折叠的文件路径（仅供一次性迁移与遗留清理定位旧文件）。"""
     safe = re.sub(r"[^A-Za-z0-9._-]", "", str(device_id or ""))
     if not safe:
         safe = "default"
     elif len(safe) > 64:
-        # 超长 id 不能折叠到 default：多个设备会互相串画像。
-        # 保留可读前缀 + 全 id 短哈希（48+1+12=61 ≤ 64，稳定且互不碰撞）
         digest = hashlib.sha1(str(device_id).encode("utf-8")).hexdigest()[:12]
         safe = safe[:48] + "-" + digest
-    return PROFILES_DIR / f"{safe}.json"
+    return _legacy_profiles_dir() / f"{safe}.json"
 
 
 def device_key(device_id) -> str:
-    """device_id → 画像文件名 stem（与 _profile_path 同一折叠规则，绑定/圈定
-    备份范围时用它对齐文件键）。"""
-    return _profile_path(device_id).stem
+    """旧版 device_id → 文件名 stem 折叠规则（仅迁移/旧备份归属匹配用，不作新存储键）。"""
+    return _legacy_device_profile_path(device_id).stem
 
 
-# 只收与文件名折叠完全一致的原始 id（且必须字母数字开头，挡住 ".."/".x" 这类
-# 纯标点假 id）：超长/含非法字符的 id 折叠后无法反查原始值，宁可不绑（归属
-# 缺一条只影响备份圈定回退到提示值），不误绑
 _DEVICE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
-def note_device_binding(device_id, account: str = DEFAULT_ACCOUNT) -> None:
-    """登记账号↔设备归属（学习画像按账号隔离的依据）。
+def note_device_binding(device_id, account: str = "default") -> None:
+    """登记账号↔设备归属元数据（存注册表 entry.devices）。
 
-    画像文件仍按 device_id 键（P1 拍板：device_id 保持画像归因键，别改成按
-    账号路径存）——「按账号隔离」靠这份归属快照在边界处圈定哪些 device 属于
-    谁：备份导出/导入只碰本账号设备、删账号彻底清除连带删本账号画像文件。
-    异常静默：归属登记是画像的附属信息，不影响任何主链路。
+    T184 起画像读写一律走账号目录，device_id 不再决定画像文件位置；本绑定表仍保留：
+    一供一次性迁移按 accounts.account_devices(account) 找本账号绑定过的旧设备文件，
+    二供旧版备份 `profiles` dict（按设备 stem 键）在恢复时判定归属与设备提示圈定。
+    异常静默：归属登记是附属元数据，不影响主链路。
     """
     try:
         raw = str(device_id or "")
@@ -255,27 +273,42 @@ def _normalize_profile(data) -> dict:
     _merge_explicit(base["explicit"], data.get("explicit"))
     _normalize_fact_lists(base, data)
     base["implicit"] = _implicit.normalize_implicit(data.get("implicit"))
+    migrated_from = data.get("migratedFrom")
+    if isinstance(migrated_from, list):
+        base["migratedFrom"] = sorted({str(x) for x in migrated_from if isinstance(x, str) and x})
     return base
 
 
-def get_profile(device_id: str) -> dict:
-    """读取画像；不存在或损坏时返回默认画像。"""
-    return _normalize_profile(_read_json(_profile_path(device_id), None))
+def _account_profile_path(account: str, *, migrate: bool = True) -> Path:
+    """账号画像文件路径；默认在首次访问某 DATA_DIR 前自动跑一次性迁移（线程安全）。"""
+    if migrate:
+        _ensure_profiles_migrated_once()
+    return _profile_path(account)
 
 
-def save_profile(device_id: str, profile: dict) -> dict:
+def get_profile(account: str, device_id: str = "") -> dict:
+    """按账号读取画像；不存在或损坏时返回默认画像（device_id 仅为可选元数据）。"""
+    return _normalize_profile(_read_json(_account_profile_path(account), None))
+
+
+def save_profile(account: str, profile: dict, device_id: str = "") -> dict:
+    """按账号整份写入画像（原样保留扩展字段，updatedAt 刷新为当前时间）。"""
+    if not isinstance(profile, dict):
+        profile = {}
     profile["updatedAt"] = time.time()
-    _write_json(_profile_path(device_id), profile)
+    path = _account_profile_path(account)
+    _write_json(path, profile)
     return profile
 
 
-def update_profile(device_id: str, updates: dict) -> dict:
+def update_profile(account: str, updates: dict, device_id: str = "") -> dict:
     """合并更新：支持 explicit / enabled / facts / pending / archive 局部更新。
 
     读-改-写全程在 _mutate_json 锁内，并发更新不再互相覆盖。
     """
     if not isinstance(updates, dict):
-        return get_profile(device_id)
+        return get_profile(account)
+    path = _account_profile_path(account)
 
     def updater(raw):
         profile = _normalize_profile(raw)
@@ -286,16 +319,19 @@ def update_profile(device_id: str, updates: dict) -> dict:
         profile["updatedAt"] = time.time()
         return profile
 
-    return _mutate_json(_profile_path(device_id), updater)
+    return _mutate_json(path, updater)
 
 
-def delete_profile(device_id: str) -> bool:
-    """删除设备画像文件，返回是否存在。"""
-    path = _profile_path(device_id)
+def delete_profile(account: str, device_id: str = "") -> bool:
+    """删除本账号画像文件（连同隐式评估留痕），返回画像文件是否存在。不碰其他账号。"""
+    path = _account_profile_path(account)
     existed = path.exists()
     if existed:
         path.unlink(missing_ok=True)
         _invalidate_json_cache(path)
+    trace = _implicit.eval_trace_path(path)
+    if trace.exists():
+        trace.unlink(missing_ok=True)
     return existed
 
 
@@ -335,8 +371,8 @@ def _sanitize_op(op) -> dict:
     }
 
 
-def apply_profile_ops(device_id: str, ops: list, source: str = "",
-                      *, report_acceptance: bool = False) -> dict:
+def apply_profile_ops(account: str, ops: list, source: str = "",
+                      *, report_acceptance: bool = False, device_id: str = "") -> dict:
     """合并式采集入口：按 op 类型合并进画像，返回 {"changed", "promoted"}。
 
     - new：规范化查重后撞上已有事实按 confirm 处理；stage/goal 直接入 facts，其余进 pending
@@ -510,18 +546,18 @@ def apply_profile_ops(device_id: str, ops: list, source: str = "",
             result["accepted"] = bool(result["acceptedIndices"])
         return profile
 
-    _mutate_json(_profile_path(device_id), updater)
+    _mutate_json(_account_profile_path(account), updater)
     return result
 
 
-def add_fact_candidates(device_id: str, candidates: list) -> int:
-    """旧入口兼容：候选数组（无 op 字段）按 new 语义合并。返回处理条数。"""
+def add_fact_candidates(account: str, candidates: list, device_id: str = "") -> int:
+    """旧入口兼容：候选数组（无 op 字段）按 new 语义合并进账号画像。返回处理条数。"""
     if not isinstance(candidates, list):
         return 0
-    return apply_profile_ops(device_id, candidates, source="legacy")["changed"]
+    return apply_profile_ops(account, candidates, source="legacy", device_id=device_id)["changed"]
 
 
-def manage_profile_fact(device_id: str, action, fact_id) -> dict:
+def manage_profile_fact(account: str, action, fact_id, device_id: str = "") -> dict:
     """用户管理单条记忆的原子操作（面板专用，替代整份 PUT 回写）。
 
     语义对齐原 memory.js 面板行为，避免业务漂移：
@@ -609,11 +645,11 @@ def manage_profile_fact(device_id: str, action, fact_id) -> dict:
         profile["updatedAt"] = now
         return profile
 
-    _mutate_json(_profile_path(device_id), updater)
+    _mutate_json(_account_profile_path(account), updater)
     return result
 
 
-def mark_profile_used(device_id: str, fact_ids: list) -> None:
+def mark_profile_used(account: str, fact_ids: list, device_id: str = "") -> None:
     """注入回写：命中事实刷新 lastUsedAt；长期未命中的事实转入 idle 休眠。
 
     只在注入路径调用（每轮主回答一次）；休眠事实不参与后续注入，
@@ -645,48 +681,49 @@ def mark_profile_used(device_id: str, fact_ids: list) -> None:
         return profile
 
     try:
-        _mutate_json(_profile_path(device_id), updater)
+        _mutate_json(_account_profile_path(account), updater)
     except Exception as e:  # pragma: no cover - 存储异常不阻断回答
         logger.warning(f"Profile mark_used failed: {e}")
 
 
-def record_implicit_event(device_id: str, events: list, now: float = None,
-                          account: str = DEFAULT_ACCOUNT) -> bool:
-    """隐式画像事件入口（行为痕迹 → W/M/F，数学模型 v1）。
+def record_implicit_event(account: str, events: list, now: float = None,
+                          device_id: str = "") -> bool:
+    """隐式画像事件入口（行为痕迹 → W/M/F，数学模型 v1），写入账号画像。
 
     enabled=False 时忽略（与显式采集同一开关）；首次调用触发一次性回填
-    （knowledge.json → W、历史测验 → M 回放）；异常静默——画像采集
-    永不影响主回答链路。事件形态见 profile_implicit.ALPHA 的键。
-    account 是知识库/测验统计的账号域（画像文件本身仍按 device_id 键）。
+    （账号 knowledge.json → W、历史测验 → M 回放）；异常静默——画像采集
+    永不影响主回答链路。device_id 只作可选元数据登记绑定，不作文件键。
     """
-    if not device_id or not isinstance(events, list) or not events:
+    if not account or not isinstance(events, list) or not events:
         return False
-    note_device_binding(device_id, account=account)
+    acc = accounts.validate_account_id(account)
+    if device_id:
+        note_device_binding(device_id, account=acc)
     try:
-        path = _profile_path(device_id)
-        _implicit.ensure_seeded(path, account=account)
+        path = _account_profile_path(acc)
+        _implicit.ensure_seeded(path, account=acc)
         return _implicit.record_events(path, events, now=now)
     except Exception as e:  # pragma: no cover - 存储异常不阻断回答
         logger.warning(f"Implicit profile event failed: {e}")
         return False
 
 
-def manage_implicit(device_id: str, action: str, dim: str = "",
-                    key: str = "", value=None) -> dict:
+def manage_implicit(account: str, action: str, dim: str = "",
+                    key: str = "", value=None, device_id: str = "") -> dict:
     """面板原子操作（freeze/unfreeze/set/reset），用户主动管理不受 enabled 限制。
 
     返回操作后的 implicit 状态子树（面板直接消费 frozen 等字段）。
     """
-    result = _implicit.manage_implicit(_profile_path(device_id), action, dim=dim,
+    result = _implicit.manage_implicit(_account_profile_path(account), action, dim=dim,
                                        key=key, value=value)
     if isinstance(result, dict) and "implicit" in result:
         return result["implicit"]
     return result if isinstance(result, dict) else {}
 
 
-def implicit_dashboard(device_id: str) -> dict:
+def implicit_dashboard(account: str, device_id: str = "") -> dict:
     """仪表盘派生视图（衰减到当前的 W/π、保留调整后的 m̂、成熟度、账本）。"""
-    profile = get_profile(device_id)
+    profile = get_profile(account)
     if not profile.get("enabled", True):
         return {"enabled": False}
     view = _implicit.dashboard_view(profile.get("implicit"))
@@ -770,31 +807,30 @@ def _profile_section_texts(profile: dict) -> tuple:
     return sections, [fid for _, _, ids in sections for fid in ids if fid]
 
 
-def profile_context(device_id: str, max_chars: int = INJECTION_MAX_CHARS,
-                    account: str = DEFAULT_ACCOUNT) -> dict:
-    """生成契约化注入段；返回 {"text", "factIds", "sections"}。
+def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
+                    device_id: str = "") -> dict:
+    """按账号生成契约化注入段；返回 {"text", "factIds", "sections"}。
 
-    契约：不再丢一团事实让模型自由发挥，而是按类别给段落 + 明确的行为规则
-    （学段定素材与术语、薄弱点加铺垫、冲突以对话为准），弱模型也能遵守。
-    factIds 恒等于实际进入 text 的事实（预算裁剪时逐条回退），保证
-    lastUsedAt 只刷新真正展示过的内容；sections 是同一份选中的
-    `[{"label", "text"}]`，供回答角标展示「本次实际注入了什么」——前端不再
-    自己重新算一遍，两套同构算法不会随改动漂移。
-    account 是知识库/测验统计的账号域（画像文件本身仍按 device_id 键）。
+    本函数只读组装正文（必要时做一次性 implicit 冷启动回填），不刷新 lastUsedAt——
+    由调用方在确认注入后显式调 mark_profile_used(account, ctx["factIds"])。
+    device_id 只作可选客户端元数据（传入则登记账号↔设备绑定快照）。
     """
-    note_device_binding(device_id, account=account)
-    profile = get_profile(device_id)
+    acc = accounts.validate_account_id(account)
+    if device_id:
+        note_device_binding(device_id, account=acc)
+    path = _account_profile_path(acc)
+    profile = get_profile(acc)
     if not profile.get("enabled", True):
         return {"text": "", "factIds": [], "sections": []}
     # 一次性回填（幂等）：seeded 标记缺失时补 W/M 冷启动，回填后重读一遍再编译
     try:
-        if _implicit.ensure_seeded(_profile_path(device_id), account=account):
-            profile = get_profile(device_id)
+        if _implicit.ensure_seeded(path, account=acc):
+            profile = get_profile(acc)
     except Exception as e:  # pragma: no cover - 回填失败不影响显式注入
         logger.warning(f"Implicit profile seed failed: {e}")
     sections, _ = _profile_section_texts(profile)
     # 隐式画像段挂最尾：预算不足时逐条回退循环先丢它（显式事实优先）；无事实 id 占位
-    implicit_items = _implicit.compile_user_model(profile.get("implicit"), profile, account=account)
+    implicit_items = _implicit.compile_user_model(profile.get("implicit"), profile, account=acc)
     if implicit_items:
         sections.append(("【画像】", implicit_items, [None] * len(implicit_items)))
     if not sections:
@@ -839,14 +875,13 @@ def profile_context(device_id: str, max_chars: int = INJECTION_MAX_CHARS,
     return {"text": "", "factIds": [], "sections": []}
 
 
-def profile_review_digest(device_id: str, max_chars: int = 220) -> str:
-    """给 Φ（harness）的一句话画像摘要：与 profile_context 同一份分节口径压成一行。
+def profile_review_digest(account: str, max_chars: int = 220, device_id: str = "") -> str:
+    """给 Φ（harness）的一句话画像摘要（按账号只读读取）：与 profile_context 同一份分节口径。
 
     形态：`学段：高中；目标：考研；薄弱：等时性、三角函数；偏好：详略=详细`。
-    只读不记账：Φ 消费画像不刷新 lastUsedAt——休眠判定只挂在真实文本注入
-    （graph_path-only 锚定 / 旧格式 messages）上，Φ 只是「看了一眼」。超预算从尾部整节丢弃（学段/目标/薄弱在前）。
+    只读不记账、不回填、不刷新 lastUsedAt——Φ 只是「看了一眼」。超预算从尾部整节丢弃。
     """
-    profile = get_profile(device_id)
+    profile = get_profile(account)
     if not profile.get("enabled", True):
         return ""
     sections, _ = _profile_section_texts(profile)
@@ -861,13 +896,12 @@ def profile_review_digest(device_id: str, max_chars: int = 220) -> str:
     return "；".join(parts)[:max_chars]
 
 
-def profile_weak_terms(device_id: str, limit: int = 4) -> list:
-    """薄弱关键词（概念检索加权用）：显式薄弱章节 + weakness 类事实拆成短词。
+def profile_weak_terms(account: str, limit: int = 4, device_id: str = "") -> list:
+    """按账号只读提取薄弱关键词（概念检索加权用）：显式薄弱章节 + weakness 类事实拆短词。
 
-    只提供「排序倾向」，不做检索放水——调用方（concept）必须保证候选已过
-    检索闸门，本函数的输出只参与已入围条目的排序加分。
+    只提供「排序倾向」，不做检索放水，也不刷新 lastUsedAt。
     """
-    profile = get_profile(device_id)
+    profile = get_profile(account)
     if not profile.get("enabled", True):
         return []
     raw = []
@@ -876,7 +910,6 @@ def profile_weak_terms(device_id: str, limit: int = 4) -> list:
         raw.append(exp)
     for f in profile["facts"]:
         if f.get("category") == "weakness" and f.get("status", "active") == "active":
-            # 确定性信号的入库形态带前缀（「检测多次答错：X」），剥掉再拆词
             raw.append(re.sub(r"^(?:检测多次答错|苏格拉底答错|经常提问)[:：]", "", str(f.get("fact") or "")))
     terms = []
     for text in raw:
@@ -889,9 +922,9 @@ def profile_weak_terms(device_id: str, limit: int = 4) -> list:
     return terms
 
 
-def profile_ops_digest(device_id: str, max_lines: int = 20) -> str:
-    """给提取模型的既有画像摘要：facts 与 pending 各带 id，供 confirm/update/remove 引用。"""
-    profile = get_profile(device_id)
+def profile_ops_digest(account: str, max_lines: int = 20, device_id: str = "") -> str:
+    """按账号只读生成给提取模型的既有画像摘要：facts 与 pending 各带 id。"""
+    profile = get_profile(account)
     if not profile.get("enabled", True):
         return ""
     lines = []
@@ -902,8 +935,316 @@ def profile_ops_digest(device_id: str, max_lines: int = 20) -> str:
     return "\n".join(lines)
 
 
+
+# ===== 画像合并与一次性迁移（T184） =====
+
+def _merge_fact_group(group: list) -> dict:
+    """合并同一规范化事实的多条记录：occurrences 取最大，createdAt 取最早非零，
+    updatedAt/lastUsedAt 取最大，history 并集按时间排序保尾，status 全 idle 才 idle。"""
+    newest = max(group, key=lambda it: (_timestamp(it.get("updatedAt")), str(it.get("id") or "")))
+    base = copy.deepcopy(newest)
+    base["occurrences"] = max(int(it.get("occurrences") or 1) for it in group)
+    created_vals = [v for v in (_timestamp(it.get("createdAt")) for it in group) if v]
+    base["createdAt"] = min(created_vals) if created_vals else 0
+    base["updatedAt"] = max(_timestamp(it.get("updatedAt")) for it in group)
+    base["lastUsedAt"] = max(_timestamp(it.get("lastUsedAt")) for it in group)
+    base["status"] = "idle" if all(it.get("status") == "idle" for it in group) else "active"
+    hist = []
+    seen_h = set()
+    for it in sorted(group, key=lambda x: (_timestamp(x.get("updatedAt")), str(x.get("id") or ""))):
+        for h in it.get("history") or []:
+            if not isinstance(h, dict):
+                continue
+            hk = (str(h.get("fact") or ""), _timestamp(h.get("at")))
+            if hk not in seen_h:
+                seen_h.add(hk)
+                hist.append(h)
+    base["history"] = hist[-MAX_FACT_HISTORY:]
+    return base
+
+
+def _merge_fact_lists(lists: list, key: str) -> list:
+    """按规范化文本（空文本回退 id）合并 facts 或 pending 列表，保序去重。"""
+    groups: dict = {}
+    order = []
+    for items in lists:
+        for it in (items or []):
+            if not isinstance(it, dict):
+                continue
+            norm = _norm_fact(str(it.get("fact") or "")) or ("id:" + str(it.get("id") or ""))
+            if norm not in groups:
+                groups[norm] = []
+                order.append(norm)
+            groups[norm].append(it)
+    return [_merge_fact_group(groups[n]) for n in order]
+
+
+def merge_profile_dicts(sources: list, base: dict = None,
+                        include_base_lists: bool = False) -> dict:
+    """确定性合并多份画像（迁移/备份合并共用），返回规范化完整画像 dict，不改入参。
+
+    规则（对应 T184 契约）：
+    - enabled：base（账号本已存在的画像）显式 enabled 优先；否则 sources 显式 False 优先于缺省 True；
+    - explicit：sources 按给定顺序合并（非空字符串覆盖、style 非默认值覆盖），base 的非空显式最后叠加
+      （手动表单/本账号显式设置优先）；
+    - facts：按规范化键取并集，同义保留较大 occurrences 并合并时间/历史；
+    - pending：同键去重并集，且排除已在 facts 中的键（未确认留在 pending，绝不借合并直接注入）；
+    - archive：按规范化键并集（同键取 removedAt 较新者）；
+    - implicit：走 profile_implicit.merge_implicit_states（既有模型规则合并）。
+    """
+    raws = [p for p in (sources or []) if isinstance(p, dict)]
+    normed = [_normalize_profile(p) for p in raws]
+    base_norm = _normalize_profile(base) if isinstance(base, dict) else None
+
+    out = _default_profile()
+    created_vals = [n["createdAt"] for n in normed if n.get("createdAt")] + (
+        [base_norm["createdAt"]] if base_norm and base_norm.get("createdAt") else [])
+    if created_vals:
+        out["createdAt"] = min(created_vals)
+    elif normed:
+        out["createdAt"] = normed[0].get("createdAt") or 0
+    else:
+        out["createdAt"] = 0
+    out["updatedAt"] = max([n.get("updatedAt") or 0 for n in normed] + (
+        [base_norm.get("updatedAt") or 0] if base_norm else [0]))
+
+    if base_norm is not None and isinstance(base, dict) and "enabled" in base:
+        out["enabled"] = bool(base.get("enabled"))
+    elif normed:
+        out["enabled"] = not any(p.get("enabled") is False for p in (raws or []))
+    else:
+        out["enabled"] = True
+
+    for n in normed:
+        _merge_non_empty_explicit(out["explicit"], n["explicit"])
+    if base_norm is not None:
+        _merge_non_empty_explicit(out["explicit"], base_norm["explicit"])
+
+    fact_lists = [n["facts"] for n in normed]
+    pending_lists = [n["pending"] for n in normed]
+    if include_base_lists and base_norm is not None:
+        fact_lists.append(base_norm["facts"])
+        pending_lists.append(base_norm["pending"])
+    facts = _merge_fact_lists(fact_lists, "facts")
+    fact_norms = {_norm_fact(f["fact"]) for f in facts}
+    pending = [p for p in _merge_fact_lists(pending_lists, "pending")
+               if _norm_fact(p["fact"]) not in fact_norms]
+    archive_lists = [n["archive"] for n in normed] + ([base_norm["archive"]] if (include_base_lists and base_norm) else [])
+    archive = _merge_fact_lists(archive_lists, "archive")[-MAX_ARCHIVE:]
+
+    out["facts"] = facts[-MAX_FACTS:]
+    out["pending"] = pending[-MAX_PENDING:]
+    out["archive"] = archive
+    implicit_sources = [n["implicit"] for n in normed]
+    if include_base_lists and base_norm is not None:
+        implicit_sources.append(base_norm["implicit"])
+    out["implicit"] = _implicit.merge_implicit_states(implicit_sources)
+    migrated = sorted({s for r in raws for s in (r.get("migratedFrom") or []) if isinstance(s, str)})
+    if migrated:
+        out["migratedFrom"] = migrated
+    return out
+
+
+def _merge_non_empty_explicit(dest: dict, src: dict) -> None:
+    if not isinstance(src, dict):
+        return
+    for key in ("stage", "goal", "interests", "weakAreas"):
+        v = src.get(key)
+        if isinstance(v, str) and v.strip():
+            dest[key] = v[:200]
+    if isinstance(src.get("style"), dict):
+        for axis, allowed in STYLE_VALUES.items():
+            val = src["style"].get(axis)
+            default_val = DEFAULT_EXPLICIT["style"][axis]
+            if val in allowed and val != default_val:
+                dest["style"][axis] = val
+
+
+def _profile_retention_dir() -> Path:
+    """非 trash 的旧画像迁移留存目录：data/migration_legacy/profiles/。"""
+    return Path(_config.DATA_DIR) / "migration_legacy" / "profiles"
+
+
+def _profile_snapshot_dir() -> Path:
+    """迁移前原字节回滚快照目录：data/migration_legacy/profiles-pre-account-migration/。"""
+    return Path(_config.DATA_DIR) / "migration_legacy" / "profiles-pre-account-migration"
+
+
+def migrate_legacy_profiles() -> dict:
+    """把旧版 data/profiles/<device>.json 按注册表绑定关系一次性确定性迁入账号目录。
+
+    线程安全（进程内 RLock 串行）；幂等（已迁移的 `<stem>` 记入账号 profile 的
+    `migratedFrom`，且旧文件移出 data/profiles/ 到留存目录，重跑找不到源文件即零动作）；
+    崩溃后重跑不会重复合并同一旧文件。步骤：
+      1. 按 accounts.account_devices(account) 找到本账号绑定过的现存旧文件；
+         孤儿旧文件（不属于任何账号绑定）不归户、不搬运，原样留在 data/profiles/；
+      2. 无新增可迁移文件 → 直接返回零计数（不建目录、不碰已有画像）；
+      3. 先把当前 data/profiles/ 全部 .json/.eval.jsonl 原字节复制进回滚快照目录
+         （已存在的快照文件绝不覆盖，保住最早现场）；
+      4. 逐账号确定性合并并原子写 data/users/<account>/profile.json，随迁 `.eval.jsonl`
+         到账号 `profile.eval.jsonl`（按行去重）；
+      5. 已合并旧文件移到非 trash 留存目录 data/migration_legacy/profiles/（防双写）。
+    """
+    with _MIGRATION_LOCK:
+        legacy_dir = _legacy_profiles_dir()
+        empty_summary = {"migratedAccounts": 0, "movedFiles": 0, "orphanFiles": 0, "skipped": True}
+        if not legacy_dir.is_dir():
+            return empty_summary
+        json_files = sorted(p for p in legacy_dir.glob("*.json") if p.is_file())
+        if not json_files:
+            return empty_summary
+
+        try:
+            entries = accounts.load_registry()
+        except Exception as e:
+            logger.warning(f"profile migration skipped (registry unreadable): {e}")
+            return {**empty_summary, "error": str(e)}
+
+        account_ids = sorted(set(entries.keys()) | {accounts.DEFAULT_ACCOUNT})
+        # 先读全部旧文件，避免共享绑定在逐账号处理时漏读（先全量合并，再统一搬运）
+        disk_profiles: dict = {}
+        for p in json_files:
+            try:
+                raw = _read_json(p, None)
+            except Exception as e:
+                logger.warning(f"profile migration read failed {p.name}: {e}")
+                continue
+            if isinstance(raw, dict):
+                disk_profiles[p.stem] = raw
+
+        plan: dict = {}  # acc -> list of stems (sorted)
+        claimed_stems: set = set()
+        for acc in account_ids:
+            devices = accounts.account_devices(acc)
+            stems = set()
+            for dev in devices:
+                for cand in (str(dev), device_key(dev)):
+                    if cand in disk_profiles:
+                        stems.add(cand)
+            if stems:
+                # 过滤掉本账号已迁移过的 stem（崩溃续跑不重复合并）
+                existing_acc_raw = _read_json(_profile_path(acc), None)
+                already = set(existing_acc_raw.get("migratedFrom") or []) if isinstance(existing_acc_raw, dict) else set()
+                fresh_stems = sorted(stems - already)
+                # 即使 fresh_stems 为空但文件仍在（上次写完未搬走），也要纳入搬运清单
+                if fresh_stems or stems:
+                    plan[acc] = fresh_stems
+                    claimed_stems |= stems
+
+        if not plan:
+            return empty_summary
+
+        # 3. 迁移前回滚快照（全量原始文件字节，含孤儿，先快照后写/移）
+        snapshot_dir = _profile_snapshot_dir()
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+        for src in sorted(legacy_dir.iterdir()):
+            if src.is_file() and (src.suffix == ".json" or src.name.endswith(".eval.jsonl")):
+                dst = snapshot_dir / src.name
+                if not dst.exists():
+                    shutil.copy2(str(src), str(dst))
+
+        # 4. 逐账号合并落盘 + eval trace 随迁
+        retention_dir = _profile_retention_dir()
+        merged_count = 0
+        for acc in sorted(plan.keys()):
+            fresh_stems = plan[acc]
+            acc_path = _profile_path(acc)
+            existing_raw = _read_json(acc_path, None)
+            if fresh_stems:
+                ordered = sorted(fresh_stems, key=lambda st: (_timestamp(disk_profiles[st].get("updatedAt")), st))
+                sources = [disk_profiles[st] for st in ordered]
+                merged = merge_profile_dicts(sources, base=existing_raw, include_base_lists=False)
+                prior_migrated = existing_raw.get("migratedFrom") if isinstance(existing_raw, dict) else []
+                merged["migratedFrom"] = sorted(set(prior_migrated or []) | set(fresh_stems))
+                _write_json(acc_path, merged)
+                merged_count += 1
+            # eval trace 随迁（按行去重后追加到账号 profile.eval.jsonl）
+            trace_stems = _account_all_bound_stems(acc, disk_profiles, account_ids, entries)
+            new_lines = []
+            existing_trace = _implicit.eval_trace_path(acc_path)
+            seen_lines = set()
+            if existing_trace.exists():
+                try:
+                    seen_lines = {ln for ln in existing_trace.read_text(encoding="utf-8").splitlines() if ln.strip()}
+                except OSError:
+                    seen_lines = set()
+            for st in trace_stems:
+                legacy_trace = legacy_dir / f"{st}.eval.jsonl"
+                if not legacy_trace.is_file():
+                    continue
+                try:
+                    for ln in legacy_trace.read_text(encoding="utf-8").splitlines():
+                        if ln.strip() and ln not in seen_lines:
+                            seen_lines.add(ln)
+                            new_lines.append(ln)
+                except OSError:
+                    continue
+            if new_lines:
+                try:
+                    with open(existing_trace, "a", encoding="utf-8") as tf:
+                        for ln in new_lines:
+                            tf.write(ln + "\n")
+                except OSError as e:
+                    logger.warning(f"eval trace migration failed for {acc}: {e}")
+
+        # 5. 统一把已认领旧文件移入非 trash 留存目录（孤儿不动）
+        retention_dir.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        for st in sorted(claimed_stems):
+            for suffix in (".json", ".eval.jsonl"):
+                src = legacy_dir / f"{st}{suffix}"
+                if not src.exists():
+                    continue
+                dst = retention_dir / src.name
+                try:
+                    if dst.exists():
+                        src.unlink(missing_ok=True)
+                    else:
+                        shutil.move(str(src), str(dst))
+                    moved += 1
+                except OSError as e:
+                    logger.warning(f"legacy profile move failed {src.name}: {e}")
+        orphan_count = sum(1 for p in legacy_dir.glob("*.json") if p.is_file())
+        manifest = {
+            "version": 1,
+            "finishedAt": time.time(),
+            "retentionDir": str(retention_dir),
+            "snapshotDir": str(snapshot_dir),
+            "movedLegacyStems": sorted(claimed_stems),
+            "remainingOrphans": sorted(p.stem for p in legacy_dir.glob("*.json") if p.is_file()),
+        }
+        try:
+            _write_json(Path(_config.DATA_DIR) / "migration_legacy" / "profile_migration_manifest.json", manifest)
+        except Exception:
+            pass
+        return {"migratedAccounts": merged_count, "movedFiles": moved,
+                "orphanFiles": orphan_count, "skipped": False}
+
+
+def _account_all_bound_stems(acc, disk_profiles, account_ids, entries):
+    stems = set()
+    for dev in accounts.account_devices(acc):
+        for cand in (str(dev), device_key(dev)):
+            if cand in disk_profiles:
+                stems.add(cand)
+    return stems
+
+
+def _ensure_profiles_migrated_once() -> None:
+    """每个 DATA_DIR 进程内首次访问账号画像时自动跑一次迁移（线程安全，失败可重试）。"""
+    try:
+        key = str(Path(_config.DATA_DIR).resolve())
+    except Exception:
+        return
+    with _MIGRATION_LOCK:
+        if key in _MIGRATED_DATA_DIRS:
+            return
+        migrate_legacy_profiles()
+        _MIGRATED_DATA_DIRS.add(key)
+
+
 __all__ = [
-    "PROFILES_DIR", "get_profile", "save_profile", "update_profile",
+    "PROFILES_DIR", "get_profile", "save_profile", "update_profile", "migrate_legacy_profiles", "merge_profile_dicts",
     "delete_profile", "add_fact_candidates", "apply_profile_ops", "manage_profile_fact",
     "mark_profile_used", "profile_context",
     "profile_review_digest", "profile_weak_terms",

@@ -482,12 +482,15 @@ def _profile_digest_for(payload: dict) -> str:
     事实源）。server 包不可用（battery 测试桩/独立部署）或画像关闭/为空时
     静默降级为空串——Φ 无画像可提，行为与从前逐字节一致。
     """
-    device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if not device_id:
+    has_identity = any(str(payload.get(k) or "").strip()
+                       for k in ("account_id", "accountId", "device_id", "deviceId"))
+    if not has_identity:
         return ""
     try:
         from server import profile as server_profile
-        return str(server_profile.profile_review_digest(device_id) or "")
+        # T184：画像按账号读取（Q4 白名单仍只准 profile_review_digest 单符号，签名改 account 优先）
+        account = resolve_request_account(None, payload)
+        return str(server_profile.profile_review_digest(account) or "")
     except Exception:
         logger.exception("harness profile digest failed")
         return ""

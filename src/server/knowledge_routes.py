@@ -514,11 +514,11 @@ async def api_save_knowledge(request: Request):
     data = await asyncio.to_thread(
         _mutate_json, accounts.resolve_paths(account).knowledge_path, updater)
     _device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    if _device_id and new_items:
+    if new_items:
         events = [{"type": "extract",
                    "topic": str(it.get("topic") or it.get("concept") or "")[:60]}
                   for it in new_items if isinstance(it, dict)]
-        profile.record_implicit_event(_device_id, events, account=account)
+        profile.record_implicit_event(account, events, device_id=_device_id)
     return {"ok": True, "count": len(data)}
 
 
@@ -903,16 +903,15 @@ async def api_extract_knowledge(request: Request):
     ):
         # 分支守卫：追问/没看懂/苏格拉底不做知识提取，但这是可靠的兴趣/风格信号——
         # 记一条隐式画像事件（主题按用户分支问题文本归题）再返回
-        _branch_device = payload.get("device_id") or payload.get("deviceId") or ""
-        if _branch_device:
-            _branch_user = next((m.get("content") for m in reversed(messages)
-                                 if m.get("role") == "user"), "")
-            _branch_type = {"confused": "confused", "socratic": "socratic"}.get(
-                latest_assistant.get("branchType"), "followup")
-            profile.record_implicit_event(_branch_device, [{
-                "type": _branch_type,
-                "topic": profile.assign_topic(str(_branch_user or "")[:500], account=account),
-            }], account=account)
+        _branch_device = str(payload.get("device_id") or payload.get("deviceId") or "")
+        _branch_user = next((m.get("content") for m in reversed(messages)
+                             if m.get("role") == "user"), "")
+        _branch_type = {"confused": "confused", "socratic": "socratic"}.get(
+            latest_assistant.get("branchType"), "followup")
+        profile.record_implicit_event(account, [{
+            "type": _branch_type,
+            "topic": profile.assign_topic(str(_branch_user or "")[:500], account=account),
+        }], device_id=_branch_device)
         return {"items": []}
     # 推理泄漏闸门（先于 AI/本地两条路径）：正文其实是模型的思维链时，本轮不做提取。
     # 否则「用户要求：…」这类假标题 + 系统提示词回显的假公式会进库，并顺着
@@ -939,10 +938,10 @@ async def api_extract_knowledge(request: Request):
     items = []
     profile_facts = []
     profile_ops = []
-    # 搭车画像采集：把既有画像摘要带给提取模型，模型输出 new/confirm/update/remove 合并操作
-    # （记忆开关关闭时后端自动忽略；device_id 需在读摘要前解析）
-    device_id = payload.get("device_id") or payload.get("deviceId") or ""
-    profile_digest = profile.profile_ops_digest(device_id) if device_id else ""
+    # 搭车画像采集（T184 按账号归户）：把本账号既有画像摘要带给提取模型；
+    # device_id 仅作可选客户端元数据，不再决定是否读写画像
+    device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
+    profile_digest = profile.profile_ops_digest(account)
     # D-L5-7：主链 knowledge_extract 默认走 descriptor 槽，空槽时回退 agent 槽并明示实际模型与回退原因
     key_optional_providers = ("opencode", "opencode-go", "ollama", "lmstudio", "llama")
     use_desc_slot = bool((desc_api_key or desc_provider in key_optional_providers) and desc_model)
@@ -999,32 +998,31 @@ async def api_extract_knowledge(request: Request):
             logger.info(f"Local extract: {len(items)} items for session {session_id}")
 
     profile_result = None
-    if device_id:
-        # 旧格式 profile_facts 兼容：按 new 语义并入 ops（合并式采集内部按规范化文本去重）。
-        # 模型同时输出新旧两种格式时，同一句陈述会在这里被数两次（第二条撞重直接固化，
-        # 绕过两击门槛），故并入前按规范化文本与 ops 的 new/update 去重
-        all_ops = list(profile_ops or [])
-        op_norms = {profile._norm_fact(str(o.get("fact") or ""))
-                    for o in all_ops
-                    if isinstance(o, dict) and str(o.get("op") or "").lower() in ("new", "update")}
-        for pf in profile_facts or []:
-            if isinstance(pf, dict) and str(pf.get("fact") or "").strip():
-                if profile._norm_fact(str(pf.get("fact") or "")) in op_norms:
-                    continue
-                pf.setdefault("sourceSession", session_id)
-                all_ops.append({"op": "new", **pf})
-        for op in all_ops:
-            if isinstance(op, dict):
-                op.setdefault("sourceSession", session_id)
-                op.setdefault("source", "chat")
-        if all_ops:
-            try:
-                accepted = profile.apply_profile_ops(device_id, all_ops, source="chat")
-                profile_result = {"changed": accepted.get("changed", 0), "promoted": accepted.get("promoted", [])}
-                if accepted.get("changed"):
-                    logger.info(f"Profile ops applied for device {device_id[:8]}: {accepted}")
-            except Exception as e:
-                logger.warning(f"Profile fact ingest failed: {e}")
+    # 旧格式 profile_facts 兼容：按 new 语义并入 ops（合并式采集内部按规范化文本去重）。
+    # 模型同时输出新旧两种格式时，同一句陈述会在这里被数两次（第二条撞重直接固化，
+    # 绕过两击门槛），故并入前按规范化文本与 ops 的 new/update 去重
+    all_ops = list(profile_ops or [])
+    op_norms = {profile._norm_fact(str(o.get("fact") or ""))
+                for o in all_ops
+                if isinstance(o, dict) and str(o.get("op") or "").lower() in ("new", "update")}
+    for pf in profile_facts or []:
+        if isinstance(pf, dict) and str(pf.get("fact") or "").strip():
+            if profile._norm_fact(str(pf.get("fact") or "")) in op_norms:
+                continue
+            pf.setdefault("sourceSession", session_id)
+            all_ops.append({"op": "new", **pf})
+    for op in all_ops:
+        if isinstance(op, dict):
+            op.setdefault("sourceSession", session_id)
+            op.setdefault("source", "chat")
+    if all_ops:
+        try:
+            accepted = profile.apply_profile_ops(account, all_ops, source="chat")
+            profile_result = {"changed": accepted.get("changed", 0), "promoted": accepted.get("promoted", [])}
+            if accepted.get("changed"):
+                logger.info(f"Profile ops applied for account {account}: {accepted}")
+        except Exception as e:
+            logger.warning(f"Profile fact ingest failed: {e}")
 
     # 整卡摘要双重用途（P2 起）：主模型 <summary> 只落 anchorSummary（画布定位锚点），
     # 不再覆盖各条目的展示 summary——AI 逐条摘要保优合并靠 summarySource 等级；
@@ -1062,22 +1060,20 @@ async def api_extract_knowledge(request: Request):
     added = _add_formulas_from_items(items, session_id, descriptions, message_id, account=account)
     if added:
         logger.info(f"Auto added {added} formulas to library")
-    if device_id:
-        # 隐式画像：主回答 = ask 事件（归题＋节奏篇幅）；带公式的条目 = formula 事件。
-        # extract 事件不在这里记——条目要等前端经 /api/knowledge 落库，那边按新 id 差分
-        try:
-            _ask_user = next((m.get("content") for m in reversed(messages)
-                              if m.get("role") == "user"), "")
-            _events = [{"type": "ask",
-                        "topic": profile.assign_topic(str(_ask_user or "")[:500], account=account),
-                        "len": len(str((latest_assistant or {}).get("content") or ""))}]
-            for it in items:
-                if isinstance(it, dict) and it.get("formulas"):
-                    _events.append({"type": "formula",
-                                    "topic": str(it.get("topic") or it.get("title") or "")[:60]})
-            profile.record_implicit_event(device_id, _events, account=account)
-        except Exception as e:
-            logger.warning(f"Implicit ask event failed: {e}")
+    # 隐式画像（按账号）：主回答 = ask 事件（归题＋节奏篇幅）；带公式的条目 = formula 事件
+    try:
+        _ask_user = next((m.get("content") for m in reversed(messages)
+                          if m.get("role") == "user"), "")
+        _events = [{"type": "ask",
+                    "topic": profile.assign_topic(str(_ask_user or "")[:500], account=account),
+                    "len": len(str((latest_assistant or {}).get("content") or ""))}]
+        for it in items:
+            if isinstance(it, dict) and it.get("formulas"):
+                _events.append({"type": "formula",
+                                "topic": str(it.get("topic") or it.get("title") or "")[:60]})
+        profile.record_implicit_event(account, _events, device_id=device_id)
+    except Exception as e:
+        logger.warning(f"Implicit ask event failed: {e}")
 
     return {
         "items": items,

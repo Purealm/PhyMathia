@@ -694,34 +694,25 @@ async def api_models_chat(request: Request):
         # 路径与树尾部块之后——留在兄弟公共前缀之外，不回头挤缓存命中。
         if _wf_target:
             context_parts.append(_wf_target)
-        # 概念地基（M4 / P1-A）：knowledge 条目首次作为检索基底参与 prompt——
-        # 消息层管「我们聊到哪」，这一段管「这个话题的地基是什么」。
-        # 与画像注入同一范围（graph_path-only 锚定请求；画布模块生成 workflow_context
-        # 与支线 branch_id 不注入）：
-        # 支线与模块重生成是局部动作，多这一层只会挤 token。查空返回空串 = 零回归。
-        # 记忆第二步「用起来」：画像薄弱词传给检索作排序加权（只重排、不放水）。
-        _device_id = payload.get("device_id") or payload.get("deviceId") or ""
+        # 概念地基（M4 / P1-A）与画像注入：仅 graph_path-only 锚定请求（画布模块生成
+        # workflow_context / 支线 branch_id 不注入）。T184 起画像按账号隔离与读取，
+        # device_id 只作可选元数据（不再要求带 device_id 才注入本账号画像）。
+        _device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
         if not workflow_context and not branch_id:
             concept_text = concept.concept_context_text(
                 prompt, session_id=session_id,
-                weak_terms=(profile.profile_weak_terms(_device_id) if _device_id else None),
+                weak_terms=profile.profile_weak_terms(account),
                 account=account,
             )
             if concept_text:
                 context_parts.append(concept_text)
-        # 用户画像（记忆）注入：仅 graph_path-only 锚定请求（画布模块生成 / 支线
-        # 不注入——与上方概念地基同一范围，09-20 补齐 branch_id：此前支线也会
-        # 注入画像并刷新 lastUsedAt，与注释宣称的口径不一致）。
-        # 契约化段落 + 注入回写：命中的事实记 lastUsedAt，长期未命中的自动休眠。
-        # 同时把「本次实际注入了什么」随响应回传（角标不再按前端缓存重算）。
         if not workflow_context and not branch_id:
-            if _device_id:
-                _profile_ctx = profile.profile_context(_device_id, account=account)
-                profile_usage = {"sections": _profile_ctx["sections"],
-                                 "factCount": len(_profile_ctx["factIds"])}
-                if _profile_ctx["text"]:
-                    context_parts.append(_profile_ctx["text"])
-                    profile.mark_profile_used(_device_id, _profile_ctx["factIds"])
+            _profile_ctx = profile.profile_context(account, device_id=_device_id)
+            profile_usage = {"sections": _profile_ctx["sections"],
+                             "factCount": len(_profile_ctx["factIds"])}
+            if _profile_ctx["text"]:
+                context_parts.append(_profile_ctx["text"])
+                profile.mark_profile_used(account, _profile_ctx["factIds"])
         messages = [{"role": "system", "content": system_content}]
 
         if session_id:

@@ -6,7 +6,7 @@ from server import profile
 
 
 class ReviewProfileStage2Test(RouteTestBase):
-    dev = "stage2-profile-only"
+    dev = "default"  # 路由无 account_id 时落 default，直调读同一账号画像
 
     def post_candidates(self, candidates):
         return self.client.post("/api/profile/candidates", json={

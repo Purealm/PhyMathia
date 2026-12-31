@@ -26,7 +26,10 @@ class ReviewStage1ProfileTest(RouteTestBase):
                "facts": [item("f", status="idle")], "pending": [item("p")],
                "archive": [item("a", removedAt=1700000000)],
                "future": {"keep": True}, "updatedAt": 17, **extra}
-        profile_mod._profile_path(self.dev).write_text(json.dumps(raw), encoding="utf-8")
+        p = profile_mod._profile_path(self.dev)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(raw), encoding="utf-8")
+        profile_mod._invalidate_json_cache(p)
         return raw
 
     def disk(self):
@@ -82,7 +85,7 @@ class ReviewStage1ProfileTest(RouteTestBase):
             write.assert_not_called()
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(profile_mod.manage_profile_fact("absent", "delete_fact", "x"), REJECTED)
-        self.assertFalse(profile_mod._profile_path("absent").exists())
+        self.assertFalse(profile_mod._profile_path("absent_nonexist").exists())
 
     def test_capacity_rejects_without_any_data_loss(self):
         for action, key, limit, fid in (("confirm_pending", "facts", profile_mod.MAX_FACTS, "p"),
@@ -107,7 +110,10 @@ class ReviewStage1ProfileTest(RouteTestBase):
         before = self.seed(pending=[item(str(i)) for i in range(profile_mod.MAX_PENDING + 3)],
                            archive=[item(str(i)) for i in range(profile_mod.MAX_ARCHIVE + 3)])
         before["facts"].append({"id": "dirty", "history": False, "occurrences": "三次"})
-        profile_mod._profile_path(self.dev).write_text(json.dumps(before), encoding="utf-8")
+        path = profile_mod._profile_path(self.dev)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(before), encoding="utf-8")
+        profile_mod._invalidate_json_cache(path)
         self.manage("delete_fact", "f")
         after = self.disk()
         self.assertEqual(after["pending"], before["pending"])

@@ -1,6 +1,6 @@
 // @ts-check
 // ====== 用户画像（记忆）客户端封装 ======
-// 后端 data/profiles/{device_id}.json；开关关闭时后端不注入不写入。
+// 后端按账号存 data/users/<account>/profile.json（fetch 包装自动带 account_id）；device_id 仅作可选元数据。开关关闭时后端不注入不写入。
 // 隐私：所有画像数据仅存本机 + 随请求发给模型服务商（与对话内容一致）。
 
 const MEMORY_PANEL_KEY = 'phymathia_memory_panel_open';
@@ -34,7 +34,7 @@ async function memorySetEnabled(enabled) {
 }
 
 // ---------- 请求注入 ----------
-// 给需要携带设备标识的请求 payload 追加 device_id
+// 给请求 payload 附带可选 device_id 元数据（不作画像文件键，账号由 account_id 决定）
 function memoryWithDevice(payload) {
   return Object.assign({}, payload || {}, { device_id: getDeviceId() });
 }
@@ -87,7 +87,6 @@ function memoryNotifyPromoted(promoted) {
 function reportProfileEvent(type, text) {
   try {
     const devId = (typeof getDeviceId === 'function') ? getDeviceId() : '';
-    if (!devId) return;
     fetch('/api/profile/event', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
