@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import accounts, config, json_io, storage, trash, usage_stats
+from . import accounts, config, json_io, model_config_store, storage, trash, usage_stats
 from .accounts import DEFAULT_ACCOUNT
 from .context import _merge_message_fields, _message_identity, merge_message_lists
 from .knowledge import (
@@ -189,6 +189,19 @@ def _sessions_map(data) -> dict:
 
 
 def _payload_counts(payload: dict) -> dict:
+    if isinstance(payload.get("accounts"), dict) and payload.get("accounts"):
+        total = {"sessions": 0, "messages": 0, "knowledge": 0, "formulas": 0,
+                 "graphs": 0, "profiles": 0, "skills": 0, "trash": 0}
+        for section in payload["accounts"].values():
+            if not isinstance(section, dict):
+                continue
+            counts = _payload_counts(section)
+            for key in total:
+                total[key] += counts.get(key, 0)
+        top = _payload_counts({k: v for k, v in payload.items() if k != "accounts"})
+        total.update({"kv": top.get("kv", 0), "usage": top.get("usage", 0),
+                      "uploads": top.get("uploads", 0), "models": top.get("models", 0)})
+        return total
     sessions = _sessions_map(payload.get("sessions"))
     messages = payload.get("messages") if isinstance(payload.get("messages"), dict) else {}
     knowledge = _normalize_knowledge(payload.get("knowledge") or {})
@@ -377,6 +390,28 @@ def _preview_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     }
     if effective_conflict == "manual":
         result["items"] = items
+    models_in = _sanitize_models_payload(incoming.get("models"))
+    model_entries = []
+    for entry in models_in.get("userModels") or []:
+        if not isinstance(entry, dict):
+            continue
+        mid = str(entry.get("id") or "")
+        if not mid:
+            continue
+        model_entries.append({
+            "id": mid,
+            "provider": str(entry.get("provider") or ""),
+            "model": str(entry.get("model") or ""),
+            "label": str(entry.get("label") or entry.get("model") or mid),
+        })
+    result["scope"] = "machine" if (
+        incoming.get("scope") == "machine" or isinstance(incoming.get("accounts"), dict)
+    ) else "account"
+    result["models"] = {
+        "entries": model_entries,
+        "defaultApply": False,
+        "note": "共享模型默认不覆盖；勾选条目后才按条目合并进本机共享配置",
+    }
     return result
 
 
@@ -444,7 +479,7 @@ def _verify_written_backup(path: Path, expected_created_at: float) -> None:
     try:
         loaded = json_io.read_json_file(path, None, strict=True)
         ok = (isinstance(loaded, dict)
-              and loaded.get("version") == 3
+              and loaded.get("version") in (3, 4)
               and loaded.get("backupCreatedAt") == expected_created_at
               and isinstance(loaded.get("sessions"), dict)
               and isinstance(loaded.get("kv"), dict))
@@ -637,7 +672,9 @@ def _usage_signature(value):
         return "raw:" + str(value)
 
 
-def _collect_usage() -> list:
+def _collect_usage(account: str = None) -> list:
+    """用量账本。account=None 收全量（整机搬家）；给账号时只收带该 accountId 的记录
+    （历史无 accountId 的旧行不归属任何账号，仅在整机包里出现）。"""
     base = _usage_dir()
     entries = []
     total = 0
@@ -658,6 +695,8 @@ def _collect_usage() -> list:
                 continue
             if not isinstance(entry, dict):
                 continue
+            if account is not None and str(entry.get("accountId") or "") != account:
+                continue
             entries.append(entry)
             total += len(line) + 1
             if total >= _USAGE_BACKUP_MAX_BYTES:
@@ -665,12 +704,30 @@ def _collect_usage() -> list:
     return entries
 
 
-def _collect_uploads(include_files: bool = True, strict: bool = False) -> dict:
+def _upload_belongs_to_account(entry: dict, account: str) -> bool:
+    """附件归属判定（D5-6）：owners 含该账号，或 refs 有该账号引用；无 owners/refs 的
+    历史旧条目归默认账号（旧数据无归属登记，不把别人附件装进非默认账号的备份）。"""
+    owners = entry.get("owners")
+    if isinstance(owners, list) and owners:
+        if account in [str(x) for x in owners]:
+            return True
+    refs = entry.get("refs")
+    if isinstance(refs, list) and refs:
+        for ref in refs:
+            if isinstance(ref, dict) and str(ref.get("accountId") or "") == account:
+                return True
+    if not owners and not refs:
+        return account == DEFAULT_ACCOUNT
+    return False
+
+
+def _collect_uploads(include_files: bool = True, strict: bool = False, account: str = None) -> dict:
     """素材篮附件：元数据照抄 + 文件字节（base64）。
 
     只收「元数据在、.bin 也在」的条目（本机就有元数据残留但文件已不在的旧账，
     收进去只会在新机器上变成断卡）。总量超 _UPLOAD_BACKUP_MAX_TOTAL 时按
-    savedAt 新→旧收录，其余记 skipped 供 UI 说明。
+    savedAt 新→旧收录，其余记 skipped 供 UI 说明。account 给定时只收该账号
+    owners/refs 涉及的附件（D5-6 当前学习档案不再装别人的附件）。
     """
     meta = _read_backup_json(_uploads_meta_path(), {}, strict=strict)
     if not isinstance(meta, dict):
@@ -681,7 +738,8 @@ def _collect_uploads(include_files: bool = True, strict: bool = False) -> dict:
     skipped = 0
     ordered = sorted(
         ((fid, entry) for fid, entry in meta.items()
-         if _UPLOAD_FILE_ID_RE.match(str(fid)) and isinstance(entry, dict)),
+         if _UPLOAD_FILE_ID_RE.match(str(fid)) and isinstance(entry, dict)
+         and (account is None or _upload_belongs_to_account(entry, account))),
         key=lambda pair: -_finite_ts(pair[1].get("savedAt")),
     )
     for file_id, entry in ordered:
@@ -693,11 +751,16 @@ def _collect_uploads(include_files: bool = True, strict: bool = False) -> dict:
         if total + size > _UPLOAD_BACKUP_MAX_TOTAL:
             skipped += 1
             continue
-        out_meta[str(file_id)] = {
+        clean_meta = {
             "id": str(file_id),
             "filename": str(entry.get("filename") or ""),
             "savedAt": entry.get("savedAt"),
         }
+        if isinstance(entry.get("owners"), list):
+            clean_meta["owners"] = [str(x) for x in entry["owners"] if str(x)]
+        if isinstance(entry.get("refs"), list):
+            clean_meta["refs"] = [r for r in entry["refs"] if isinstance(r, dict)]
+        out_meta[str(file_id)] = clean_meta
         total += size
         if not include_files:
             continue
@@ -729,12 +792,15 @@ def _sanitize_models_payload(data) -> dict:
                 continue
             models.append({k: v for k, v in item.items()
                            if k not in ("apiKey", "api_key", "key")})
-    return {
+    out = {
         "userModels": models,
         "activeModels": dict(data.get("activeModels")) if isinstance(data.get("activeModels"), dict) else {},
         "disabledProviders": dict(data.get("disabledProviders")) if isinstance(data.get("disabledProviders"), dict) else {},
         "updatedAt": _finite_ts(data.get("updatedAt")),
     }
+    if isinstance(data.get("revision"), (int, float)) and not isinstance(data.get("revision"), bool):
+        out["revision"] = int(data.get("revision") or 0)
+    return out
 
 
 def _sanitize_skills_state(data) -> dict:
@@ -774,13 +840,28 @@ def _collect_trash(account: str = DEFAULT_ACCOUNT) -> dict:
 
 
 def _collect_models(account: str = DEFAULT_ACCOUNT, strict: bool = False) -> dict:
-    path = accounts.resolve_paths(account).root / "models.json"
+    """共享模型配置的非密钥参考快照（模型槽位/供应商开关/条目，永不含量钥）。"""
+    path = model_config_store.shared_models_path()
     return _sanitize_models_payload(_read_backup_json(path, {}, strict=strict))
 
 
-def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
-                          include_files: bool = True, strict: bool = False) -> dict:
-    """构建备份包。strict=True 供自动快照落盘前使用：任何 JSON 文件损坏直接抛错，不产出空壳备份。"""
+def _registered_accounts_for_backup() -> list:
+    """整机备份的账号名单：default ＋ 注册表在册账号（读注册表失败退回仅 default）。"""
+    out = [DEFAULT_ACCOUNT]
+    try:
+        registry = accounts.load_registry()
+        if isinstance(registry, dict):
+            for account in sorted(registry.keys()):
+                if isinstance(account, str) and account and account != DEFAULT_ACCOUNT:
+                    out.append(account)
+    except Exception:  # noqa: BLE001 - 备份不因注册表缓存异常中断
+        pass
+    return out
+
+
+def _collect_account_section(account: str, device_id: str = None, include_files: bool = True,
+                             strict: bool = False) -> dict:
+    """收集单账号学习资产（不含模型/用量/附件这三类跨账号或共享内容）。"""
     paths = accounts.resolve_paths(account)
     sessions = _read_backup_json(paths.sessions_path, {}, strict=strict)
     if not isinstance(sessions, dict):
@@ -815,8 +896,6 @@ def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
         if isinstance(value, dict):
             profiles[path.stem] = value
     return {
-        "version": 3,
-        "exportedAt": time.time(),
         "sessions": sessions,
         "messages": messages,
         "knowledge": _read_backup_json(paths.knowledge_path, {}, strict=strict),
@@ -824,14 +903,53 @@ def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
         # 合并视图：主文件 + data/kv/ 会话文件（graph:<sid> 等会话键已拆分存放）
         "kv": _kv_all_data_backup(account, strict=strict),
         "profiles": profiles,
-        # 586 覆盖补齐：技能与技能开关、模型槽位（密钥住 auth.json，不在这里）、
-        # 回收站、用量账本、素材篮附件。恢复口径见 _apply_restore 尾部。
+        # 586 覆盖补齐：技能与技能开关、回收站（模型槽位/用量/素材见外层）
         "skills": _collect_skills(account),
         "skillsState": _collect_skills_state(account, strict=strict),
-        "models": _collect_models(account, strict=strict),
         "trash": _collect_trash(account),
-        "usage": _collect_usage(),
-        "uploads": _collect_uploads(include_files=include_files, strict=strict),
+    }
+
+
+def _build_backup_payload(account: str = DEFAULT_ACCOUNT, device_id: str = None,
+                          include_files: bool = True, strict: bool = False,
+                          scope: str = "account") -> dict:
+    """构建备份包（D5-6 甲）。
+
+    - scope='account'（默认）：当前学习档案——本账号学习资产、本账号 accountId 的
+      用量记录、本账号 owners/refs 涉及的附件字节，附共享非密钥 models 参考快照；
+    - scope='machine'：本机全部档案——顶层仍是调用账号资产（兼容旧读取），另带
+      `accounts`（全部在册账号各自资产）、全量用量、物理去重附件仓库与共享 models。
+    两类备份都永不包含任何明文密钥、`auth.json` 与 `migration_legacy/`。
+    """
+    scope = str(scope or "account").lower()
+    if scope not in ("account", "machine"):
+        raise ValueError("scope must be account or machine")
+    if scope == "machine":
+        all_accounts = _registered_accounts_for_backup()
+        per_account = {}
+        for acc in all_accounts:
+            per_account[acc] = _collect_account_section(
+                acc, device_id if acc == account else None,
+                include_files=include_files, strict=strict)
+        base = per_account.get(account) or per_account.get(all_accounts[0]) or {}
+        return {
+            "version": 4,
+            "scope": "machine",
+            "exportedAt": time.time(),
+            **base,
+            "accounts": per_account,
+            "models": _collect_models(strict=strict),
+            "usage": _collect_usage(None),
+            "uploads": _collect_uploads(include_files=include_files, strict=strict, account=None),
+        }
+    return {
+        "version": 4,
+        "scope": "account",
+        "exportedAt": time.time(),
+        **_collect_account_section(account, device_id, include_files=include_files, strict=strict),
+        "models": _collect_models(strict=strict),
+        "usage": _collect_usage(account),
+        "uploads": _collect_uploads(include_files=include_files, strict=strict, account=account),
     }
 
 
@@ -1027,7 +1145,12 @@ def _restore_target_paths(account: str = DEFAULT_ACCOUNT, extra_upload_ids=None)
     for base in (p.skills_dir, p.trash_dir):
         if base.exists():
             paths.extend(sorted(path for path in base.rglob("*") if path.is_file()))
-    return paths
+    # 共享模型配置（非密钥）：恢复显式勾选条目时才可能被合并写，纳入回滚快照；
+    # auth.json 永不进恢复目标快照或写清单（D5-6 / A-7）。
+    shared_models = model_config_store.shared_models_path()
+    if shared_models.exists():
+        paths.append(shared_models)
+    return list(dict.fromkeys(paths))
 
 
 _SNAPSHOT_MISSING = object()
@@ -1311,20 +1434,21 @@ def _restore_skills_state(data, replace: bool, account: str = DEFAULT_ACCOUNT) -
     return 1
 
 
-def _restore_models(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
-    """模型槽位/供应商开关：备份较新才盖（合并模式），密钥文件 auth.json 不碰。"""
-    payload = _sanitize_models_payload(data)
-    if not payload.get("userModels") and not payload.get("activeModels") \
-            and not payload.get("disabledProviders"):
+def _restore_models(data, replace: bool, account: str = DEFAULT_ACCOUNT, selected_ids=None) -> int:
+    """共享模型配置恢复（D5-6 甲）：默认不覆盖共享模型设置。
+
+    只有用户在恢复预览里显式勾选条目（selected_ids 非空）时，才把这些条目按 id
+    合并进本机共享配置——走 model_config_store 全机锁，不碰密钥、不改槽位/停用表。
+    """
+    if not selected_ids:
         return 0
-    path = accounts.resolve_paths(account).root / "models.json"
-    if not replace:
-        current = _read_json(path, {})
-        if isinstance(current, dict) and current:
-            if _finite_ts(current.get("updatedAt")) > _finite_ts(payload.get("updatedAt")):
-                return 0
-    _write_json(path, payload)
-    return 1
+    payload = _sanitize_models_payload(data)
+    wanted = {str(x) for x in selected_ids if isinstance(x, str) and str(x)}
+    entries = [m for m in payload.get("userModels") or []
+               if isinstance(m, dict) and str(m.get("id") or "") in wanted]
+    if not entries:
+        return 0
+    return model_config_store.merge_models_entries(entries)
 
 
 def _restore_trash(files, replace: bool, account: str = DEFAULT_ACCOUNT) -> int:
@@ -1468,9 +1592,26 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
                 "filename": str(entry.get("filename") or ""),
                 "savedAt": entry.get("savedAt"),
             }
+            owners = ([str(x) for x in entry.get("owners") if str(x)]
+                      if isinstance(entry.get("owners"), list) else [])
+            if account not in owners:
+                owners.append(account)
+            clean["owners"] = owners
+            if isinstance(entry.get("refs"), list):
+                clean["refs"] = [r for r in entry["refs"] if isinstance(r, dict)]
+            existing = meta.get(file_id) if isinstance(meta.get(file_id), dict) else None
             if file_id not in meta or replace:
                 meta[file_id] = clean
                 changed = True
+            elif existing is not None:
+                cur_owners = ([str(x) for x in existing.get("owners") if str(x)]
+                              if isinstance(existing.get("owners"), list) else [])
+                if account not in cur_owners:
+                    cur_owners.append(account)
+                    updated = dict(existing)
+                    updated["owners"] = cur_owners
+                    meta[file_id] = updated
+                    changed = True
     if changed:
         try:
             _write_json(_uploads_meta_path(), meta)
@@ -1481,7 +1622,7 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
 
 def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                     device_id: str = None, conflict: str = "newer",
-                    decisions: dict = None) -> dict:
+                    decisions: dict = None, restore_model_ids=None) -> dict:
     # 恢复按 sessions→消息→知识→公式→kv→画像 依次落盘，中途异常（文件被占用/
     # 磁盘满/进程被杀/断电）都可能打断。这里先把完整原字节快照落到磁盘事务日志
     # （data/restore_journals/<id>/，fsync）再开始写：Python 异常当场回滚，进程被杀/断电
@@ -1492,7 +1633,15 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
         uploads_in = backup.get("uploads") if isinstance(backup, dict) else None
         upload_files = uploads_in.get("files") if isinstance(uploads_in, dict) else {}
         extra_ids = list(upload_files.keys()) if isinstance(upload_files, dict) else []
+        extra_accounts = []
+        if isinstance(backup, dict) and backup.get("scope") == "machine" \
+                and isinstance(backup.get("accounts"), dict):
+            extra_accounts = [str(a) for a in backup["accounts"].keys()
+                              if isinstance(a, str) and a and a != account]
         scan_list = _restore_target_paths(account, extra_upload_ids=extra_ids)
+        for extra_account in extra_accounts:
+            scan_list.extend(_restore_target_paths(extra_account))
+        scan_list = list(dict.fromkeys(scan_list))
         journal_dir = _journal_root() / (
             time.strftime("%Y%m%d-%H%M%S", time.localtime()) + "-" + uuid.uuid4().hex[:8])
         manifest = None
@@ -1510,7 +1659,8 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
         try:
             with json_io.corrupt_overwrite_allowed():
                 result = _apply_restore(backup, replace, account=account, device_id=device_id,
-                                        conflict=conflict, decisions=decisions)
+                                        conflict=conflict, decisions=decisions,
+                                        restore_model_ids=restore_model_ids)
         except Exception as exc:
             try:
                 manifest["status"] = "rolling_back"
@@ -1519,6 +1669,9 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                 pass
             snapshot, missing_blobs = _snapshot_dict_from_manifest(journal_dir, manifest)
             fresh_scan = _restore_target_paths(account, extra_upload_ids=extra_ids)
+            for extra_account in extra_accounts:
+                fresh_scan.extend(_restore_target_paths(extra_account))
+            fresh_scan = list(dict.fromkeys(fresh_scan))
             rollback_failed = _rollback_restore_targets(snapshot, account, scan_paths=fresh_scan)
             rollback_failed = sorted(set(list(rollback_failed) + missing_blobs))
             if rollback_failed:
@@ -1551,7 +1704,7 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
 
 def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
                    device_id: str = None, conflict: str = "newer",
-                   decisions: dict = None) -> dict:
+                   decisions: dict = None, restore_model_ids=None) -> dict:
     paths = accounts.resolve_paths(account)
     decisions = _normalize_decisions(decisions) if conflict == "manual" else {}
     sessions = backup.get("sessions") or {}
@@ -1691,15 +1844,48 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     # replace 也不清；技能与模型槽位随 replace 整包替换（有导入前自动备份兜底）。
     skills_count = _restore_skills(backup.get("skills"), replace, account)
     skills_state_count = _restore_skills_state(backup.get("skillsState"), replace, account)
-    models_count = _restore_models(backup.get("models"), replace, account)
+    models_count = _restore_models(backup.get("models"), replace, account,
+                                   selected_ids=restore_model_ids)
     trash_count = _restore_trash(backup.get("trash"), replace, account)
     usage_count = _restore_usage(backup.get("usage"))
-    upload_count = _restore_uploads(backup.get("uploads"), replace)
+    upload_count = _restore_uploads(backup.get("uploads"), replace, account)
+
+    # 整机备份（scope='machine'）：accounts 里其余在册账号逐个恢复各自资产；
+    # 未在册账号跳过并记入结果（账号注册表不在备份里，需先在本机建好账号）。
+    restored_accounts = {}
+    skipped_accounts = []
+    accounts_extra = (backup.get("accounts")
+                      if backup.get("scope") == "machine" and isinstance(backup.get("accounts"), dict)
+                      else {})
+    if accounts_extra:
+        try:
+            registry = accounts.load_registry()
+        except Exception:  # noqa: BLE001
+            registry = {}
+        for acc_id, section in accounts_extra.items():
+            if not isinstance(acc_id, str) or not acc_id or acc_id == account:
+                continue
+            if not isinstance(section, dict):
+                continue
+            if acc_id != DEFAULT_ACCOUNT and acc_id not in (registry or {}):
+                skipped_accounts.append(acc_id)
+                continue
+            sub = dict(section)
+            sub["version"] = 4
+            sub["scope"] = "account"
+            sub_res = _apply_restore(sub, replace, account=acc_id, device_id=None,
+                                     conflict=conflict, decisions=decisions,
+                                     restore_model_ids=None)
+            restored_accounts[acc_id] = {
+                key: sub_res.get(key, 0)
+                for key in ("sessions", "messages", "knowledge", "formulas", "kv",
+                            "profiles", "skills", "skillsState", "trash")
+            }
 
     # 551：归档重建放在消息、名单与 kv（画布节点）全部落盘之后，保证读到的标题/节点最新
     _rebuild_restored_archives(touched_message_sids, saved_sessions, replace, account)
 
-    return {
+    result = {
         "ok": True,
         "sessions": session_count,
         "messages": message_count,
@@ -1714,6 +1900,10 @@ def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
         "usage": usage_count,
         "uploads": upload_count,
     }
+    if accounts_extra:
+        result["accounts"] = restored_accounts
+        result["skippedAccounts"] = skipped_accounts
+    return result
 
 
 

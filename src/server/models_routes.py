@@ -13,15 +13,13 @@ import json
 import logging
 import os
 import re
-import threading
 import time
-import uuid
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, json_io, llm_common, llm_transport, model_auth, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, llm_common, llm_transport, model_auth, model_config_store, profile, skill_refs, skill_registry, usage_stats, viz_style
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
     build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
@@ -56,10 +54,6 @@ from .request_ctx import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# 模型配置整包保存的进程内互斥锁（2026-11-20）：读 auth.json → 合并 → 写 auth.json
-# → 写 models.json 整段串行。RLock 可重入，将来锁内再调本模块其他写入不会自锁死。
-_MODELS_CONFIG_LOCK = threading.RLock()
 
 
 @router.post("/v1/chat/completions")
@@ -1334,313 +1328,63 @@ async def api_models_probe(request: Request):
     return {"ok": True, "detail": "可用"}
 
 
-# ====== 模型配置持久化（T284，2026-10-11） ======
-# 此前模型列表/组密钥/槽位只存浏览器 localStorage——换端口或换主机名打开、清
-# 浏览器数据、无痕窗口、多账号切命名空间，任一事件都表现为「配置全丢」（用户
-# 实报）。现服务端按账号落盘 data/users/<id>/models.json 作真相源，前端本地
-# 镜像只当缓存与离线兜底。整包读写：模型列表撑死几百条，不做条目级增量；前端
-# 冲突解决＝updatedAt 新盖旧（服务端打戳，不信客户端时钟）。
-# 密钥分家与服务端代管（2026-10-12 分家，2026-12-27 升级 Config API v2）：
-# 条目 apiKey 与组密钥只落同目录 auth.json（0600，仅本用户可读），models.json
-# 只存无害配置。Config API v2 起 GET/POST 均不再向前端回传明文 apiKey / groupKeys，
-# 改为返回脱敏状态（userModels[].hasKey/keySource/keyHint 与 groupKeyStatus）；
-# 业务发送链（聊天/知识/出题/探活/Φ harness）统一经 server.model_auth.resolve_request_api_key
-# 按 model_config_id / provider 从当前账号 auth.json 补钥并收敛 base_url。
-# 密钥合并（2026-10-24 复盘，2026-11-20 收紧，2026-12-27 去明文）：整包 POST 只**补充**
-# 非空新密钥，缺钥、空串、条目从 payload 消失均保留原钥；删除条目钥或组密钥的唯一
-# 显式信号是 clearKeys 名单。详见 _merge_auth_keys。
+# ====== 模型配置持久化（T284 → 2026-12-31 步骤 06 方案甲本机共享） ======
+# 模型槽位、供应商/BaseURL 与 API 密钥是本机共享层：配置落 `<data-dir>/models.json`、
+# 密钥落 `<data-dir>/auth.json`，切学习档案不换 Key。读/写/合并/删钥/迁移/锁全部
+# 下沉到 `server.model_config_store`（domain 属主模块），这里只做路由收发与账号闸门。
+# 版本模型（D5-3 / #512）：服务端单调递增 `revision`；带 `baseRevision` 的写请求
+# 版本不匹配返回 409 + 最新 canonical 配置，前端重拉后只重放本次改动的字段/条目。
+# 密钥合并语义（2026-10-24 立，2026-11-20 收紧，2026-12-27 去明文）：缺钥＝不知道，
+# 不等于删钥；删钥唯一入口是显式清理名单——新协议拆 `clearModelIds`（条目钥）/
+# `clearProviderKeys`（供应商组钥），旧 `clearKeys` 过渡兼容。
 
-_MODELS_CONFIG_MAX_BYTES = 512 * 1024
-_MODELS_CONFIG_EMPTY = {"userModels": [], "modelGroupKeys": {}, "activeModels": {}, "disabledProviders": {}, "updatedAt": 0}
+_MODELS_CONFIG_MAX_BYTES = model_config_store.MODELS_CONFIG_MAX_BYTES
+_MODELS_CONFIG_EMPTY = {"userModels": [], "modelGroupKeys": {}, "activeModels": {}, "disabledProviders": {}, "updatedAt": 0, "revision": 0, "scope": "machine"}
+_MODELS_CONFIG_LOCK = model_config_store.MODELS_CONFIG_LOCK
 
 
-def _models_config_path(account: str):
-    return accounts.resolve_paths(account).root / "models.json"
+def _read_models_config(account: str = "") -> dict:
+    """读本机共享模型配置（脱敏状态 + revision + scope:'machine'）。"""
+    return model_config_store.build_public_config()
 
 
-def _models_auth_path(account: str):
-    return accounts.resolve_paths(account).root / "auth.json"
-
-
-def _read_models_auth(account: str) -> dict:
-    """读 auth.json（密钥真相源），委托给 model_auth.read_models_auth（保留同模块名供测试 patch）。"""
-    return model_auth.read_models_auth(account)
-
-
-def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None:
-    path = _models_auth_path(account)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    json_io.check_overwrite_allowed(path)
-    raw = json.dumps({"modelKeys": model_keys, "groupKeys": group_keys}, ensure_ascii=False, indent=2).encode("utf-8")
-    # 密钥落盘是用户明确动作且丢失难找回：0600 权限保留，同时开 fsync（backlog 601）
-    json_io.atomic_write_bytes(path, raw, fsync=True, mode=0o600)
-    # Windows 固定盘尽力 icacls 收紧 ACL；可移动盘/不支持 ACL 只告警不阻断
-    model_auth.tighten_authfile_permissions(path)
-
-
-def _split_model_keys(clean_models: list) -> dict:
-    """就地抽出条目里的 apiKey → 按 id 索引的 modelKeys（条目原位抹掉该字段及派生状态字段）。
-    没带 id 的条目现场补一个，保证「密钥只住 auth.json」无例外；含掩码占位直接 400 拒绝。"""
-    model_keys = {}
-    for entry in clean_models:
-        entry.pop("hasKey", None)
-        entry.pop("keySource", None)
-        entry.pop("keyHint", None)
-        key = entry.pop("apiKey", "")
-        if isinstance(key, str) and key:
-            if model_auth.is_masked_key_value(key):
-                raise HTTPException(status_code=400, detail=model_auth.MASK_ERROR_DETAIL)
-            mid = str(entry.get("id") or "")
-            if not mid:
-                mid = "m" + uuid.uuid4().hex[:12]
-                entry["id"] = mid
-            model_keys[mid] = key[:4096]
-    return model_keys
-
-
-def _merge_auth_keys(account: str, clean_models: list, incoming_model_keys: dict,
-                     incoming_group_keys: dict, clear_ids: set) -> tuple:
-    """整包上传的密钥合并（2026-10-24 立，2026-11-20 收紧残留窗口）：缺钥＝不知道，
-    不等于删钥；**删钥只认显式信号**。
-
-    10-24 的合并修掉了「payload 没带 apiKey 就重写整份 auth」的丢钥源，但仍按
-    `mid in present_ids` 过滤旧钥：于是「这个标签页的旧快照里还没有该模型」和
-    「用户真的删了模型」被当成同一件事——含新模型 M 的标签页先保存，另一个
-    创建 M 之前的旧快照后保存，M 刚填的钥被当孤儿清掉，下一次请求鉴权失败。
-
-    现行规则（Config API v2）：
-      · payload 缺钥、空串、条目根本不在 payload 里（旧标签页/导入替换）→ 保留原钥；
-      · clearKeys 点名的 id / provider → 才删（前端在主动清空或删除模型/整组时发）；
-      · 分组密钥 payload 给 '' → 忽略保留（不再作为删钥信号，删除唯一入口是 clearKeys）。
-    `clean_models` 保留作调用点形状兼容：条目/provider 的存在性**不再**参与删钥
-    决策。调用方必须持 _MODELS_CONFIG_LOCK 包住整段读-改-写，单独调用不保证
-    并发安全。返回 (model_keys, group_keys)。"""
-    old = _read_models_auth(account)
-    model_keys = {mid: key for mid, key in old["modelKeys"].items()
-                  if mid not in clear_ids}
-    model_keys.update(incoming_model_keys)
-    group_keys = {p: key for p, key in old["groupKeys"].items()
-                  if p not in clear_ids}
-    for provider, key in incoming_group_keys.items():
-        if key:
-            group_keys[provider] = key
-        # 空串忽略而非删除：删除组密钥的唯一入口是 clearKeys 包含 provider
-    return model_keys, group_keys
-
-
-def _commit_models_config(account: str, clean_models: list, incoming_model_keys: dict,
-                          incoming_group_keys: dict, clear_ids: set, blob: dict) -> tuple:
-    """一把进程锁包住配置保存的整段 read-modify-write（2026-11-20）。
-
-    读 auth.json（_merge_auth_keys）→ 写 auth.json → 写 models.json 全在同一线程、
-    同一把 RLock 内同步完成。拆成两个 `await asyncio.to_thread(...)` 会在让出点
-    交错：两个标签页各读一次旧 auth 再各写一次，后写者丢掉先写者刚填的钥——
-    accounts._write_json 的单文件 os.replace 只保证「一次写」原子，护不住读-改-写。
-    事件循环侧只做消毒与组包，不持锁、不把 await 带进临界区。"""
-    with _MODELS_CONFIG_LOCK:
-        # 戳在锁内打：让 updatedAt 的先后与落盘先后一致（组包在事件循环里做，
-        # 两个并发请求的锁获取顺序可能与组包时间戳顺序相反）
-        blob["updatedAt"] = time.time()
-        merged_model_keys, merged_group_keys = _merge_auth_keys(
-            account, clean_models, incoming_model_keys, incoming_group_keys, clear_ids)
-        auth_raw = json.dumps(
-            {"modelKeys": merged_model_keys, "groupKeys": merged_group_keys},
-            ensure_ascii=False)
-        if len(auth_raw.encode("utf-8")) > 256 * 1024:
-            raise HTTPException(status_code=400, detail="密钥体量异常（>256KB），拒绝写入")
-        # 先密钥后配置：两写之间崩溃最坏留「新钥＋旧配置」，GET 回填与前端本地
-        # 镜像都会推下一次 POST 收敛，不存在密钥丢失窗口
-        with json_io.durable_writes():
-            _write_models_auth(account, merged_model_keys, merged_group_keys)
-            accounts._write_json(_models_config_path(account), blob)
-    return merged_model_keys, merged_group_keys
-
-
-def migrate_split_model_keys(account: str) -> bool:
-    """启动迁移（幂等）：models.json 里内联的条目密钥/组密钥搬进 auth.json
-    （0600），models.json 原地改写为无密钥版。已分家的档零改动，返回是否迁移。"""
-    path = _models_config_path(account)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    raw_models = data.get("userModels")
-    raw_models = raw_models if isinstance(raw_models, list) else []
-    auth = _read_models_auth(account)
-    model_keys = dict(auth["modelKeys"])
-    moved = False
-    clean_models = []
-    for m in raw_models:
-        if not isinstance(m, dict):
-            clean_models.append(m)
-            continue
-        entry = dict(m)
-        key = entry.pop("apiKey", "")
-        if isinstance(key, str) and key:
-            mid = str(entry.get("id") or "")
-            if not mid:
-                mid = "m" + uuid.uuid4().hex[:12]
-                entry["id"] = mid
-            model_keys[mid] = key[:4096]
-            moved = True
-        clean_models.append(entry)
-    raw_groups = data.get("modelGroupKeys")
-    raw_groups = raw_groups if isinstance(raw_groups, dict) else {}
-    if raw_groups:
-        moved = True
-    if not moved:
-        return False
-    group_keys = {str(k)[:128]: str(v)[:4096] for k, v in raw_groups.items()}
-    group_keys.update(auth["groupKeys"])  # auth 已有的（更晚写过）优先
-    _write_models_auth(account, model_keys, group_keys)
-    accounts._write_json(path, {**data, "userModels": clean_models, "modelGroupKeys": {}})
-    return True
-
-
-def _read_models_config(account: str) -> dict:
-    # 缺失→空配置（首启本地有配置时前端正常首传迁移）；损坏→抛 StorageCorruptionError（503），
-    # 绝不返回 updatedAt=0 的空壳——那会被前端当成「服务端还没存档」触发自动 push 盖掉原文件。
-    data = json_io.read_json_file(_models_config_path(account), None, strict=True)
-    if not isinstance(data, dict):
-        data = {}
-    models = data.get("userModels")
-    models = models if isinstance(models, list) else []
-    # 配置接口 v2（去明文）：永不返回条目 apiKey 或 modelGroupKeys 明文，
-    # 改为输出生效口径的 hasKey / keySource / keyHint 与 groupKeyStatus。
-    # 全程只读零副作用——GET 刻意不落盘（T187 口径）。
-    auth = _read_models_auth(account)
-    group_keys = dict(auth["groupKeys"])
-    inline_groups = data.get("modelGroupKeys")
-    if isinstance(inline_groups, dict):
-        for p, k in inline_groups.items():
-            if isinstance(k, str) and k and str(p) not in group_keys:
-                group_keys[str(p)] = k
-    sanitized = []
-    for m in models:
-        if not isinstance(m, dict):
-            continue
-        entry = dict(m)
-        inline_key = entry.pop("apiKey", "")
-        if not isinstance(inline_key, str):
-            inline_key = ""
-        status = model_auth.compute_model_key_status(
-            entry, auth["modelKeys"], group_keys, inline_key=inline_key
-        )
-        entry.update(status)
-        sanitized.append(entry)
-    active = data.get("activeModels")
-    # 供应商级停用表（2026-11-19，模仿 zcode 的供应商 toggle）：{provider: true}，
-    # 只存停用的、键缺失＝启用。旧档没有该键按空表处理，前端按启用渲染，无需迁移。
-    disabled_raw = data.get("disabledProviders")
-    disabled = ({str(k)[:128]: bool(v) for k, v in disabled_raw.items()}
-                if isinstance(disabled_raw, dict) else {})
-    updated = data.get("updatedAt", 0)
-    return {
-        "userModels": sanitized,
-        "modelGroupKeys": {},
-        "groupKeyStatus": model_auth.build_group_key_status(group_keys),
-        "activeModels": active if isinstance(active, dict) else {},
-        "disabledProviders": disabled,
-        "updatedAt": updated if isinstance(updated, (int, float)) else 0,
-    }
+def migrate_split_model_keys(account: str = "") -> bool:
+    """兼容入口（2026-10-12 密钥分家）：由共享迁移器接管，返回本次是否执行了迁移。"""
+    marker_existed = model_config_store.migration_marker_path().exists()
+    marker = model_config_store.migrate_shared_models()
+    return bool(marker) and not marker_existed
 
 
 @router.get("/api/models/config")
 async def api_models_config_get(request: Request):
-    """读当前账号的模型配置。账号闸门走 _account_id（已删账号 404 带墓碑头）；
-    读路径刻意不 ensure——目录没建过就返回空配置，不给未初始化账号凭空造目录。"""
+    """读本机共享的模型配置。账号闸门走 _account_id（已删账号 404 带墓碑头）；
+    读路径刻意不 ensure——共享配置缺失时返回空配置（若账号目录仍有未迁移旧文件，
+    属主模块抛 StorageCorruptionError → 503，绝不拿空壳覆盖）。"""
     account = _account_id(request)
     return await asyncio.to_thread(_read_models_config, account)
 
 
 @router.post("/api/models/config")
 async def api_models_config_save(request: Request):
-    """整包写入当前账号的模型配置。前端「本地镜像即时写＋防抖整包上传」，非密钥
-    字段新盖旧；**密钥只合并不重写**（见 _merge_auth_keys，clearKeys 才是唯一删钥口），
-    整段读-改-写在进程内 RLock 里串行（见 _commit_models_config），旧标签页的整包
-    上传抹不掉先保存者刚填的钥。只读查阅态由 main 的 _readonly_browse_gate 拦
-    （POST 不在白名单），这里不重复设闸；已删账号由 _account_id 咽喉 404。"""
+    """写本机共享模型配置。整段读-改-写在属主模块全机锁内串行；带 `baseRevision`
+    时做乐观并发校验，冲突返 409＋最新 canonical 配置；成功统一回 canonical 配置
+    （含最终 userModels 与脱敏密钥状态）。只读查阅态由 main 的只读闸门拦（POST 不在
+    白名单），这里不重复设闸；已删账号由 _account_id 咽喉 404。"""
     payload = await _parse_json_object(request)
     account = _account_id(request, payload)
-    user_models = payload.get("userModels")
-    group_keys = payload.get("modelGroupKeys")
-    active_models = payload.get("activeModels")
-    disabled_providers = payload.get("disabledProviders")
-    clear_keys = payload.get("clearKeys")
-    if not isinstance(user_models, list) or not all(isinstance(m, dict) for m in user_models):
-        raise HTTPException(status_code=400, detail="userModels 必须是对象数组")
-    if not isinstance(group_keys, dict) or not isinstance(active_models, dict):
-        raise HTTPException(status_code=400, detail="modelGroupKeys/activeModels 必须是对象")
-    # 供应商停用表：旧客户端不传按空表整包覆盖——与 activeModels 同属「新盖旧」
-    # 整包语义（非密钥字段仍是 last-write-wins；密钥不参与，由服务端合并且写侧加锁）。
-    # 值只收真布尔（前端只发 true），键长限幅防垃圾键
-    if not isinstance(disabled_providers, dict):
-        disabled_providers = {}
-    disabled_providers = {str(k)[:128]: v for k, v in disabled_providers.items()
-                          if isinstance(v, bool)}
-    if clear_keys is None:
-        clear_keys = []
-    if not isinstance(clear_keys, list):
-        raise HTTPException(status_code=400, detail="clearKeys 必须是字符串数组")
-    if len(user_models) > 1000 or len(clear_keys) > 1000:
-        raise HTTPException(status_code=400, detail="userModels 条目过多")
-    # 消毒：条目与键值只收标量（模型条目/槽位映射/组密钥都是平面结构），键长限幅
-    clean_models = []
-    for m in user_models:
-        clean = {}
-        for k, v in m.items():
-            if isinstance(v, (str, int, float, bool)) or v is None:
-                clean[str(k)[:64]] = v
-        clean_models.append(clean)
-    group_keys = {str(k)[:128]: str(v)[:4096] for k, v in group_keys.items()
-                  if isinstance(v, (str, int, float, bool))}
-    for _gk_val in group_keys.values():
-        if model_auth.is_masked_key_value(_gk_val):
-            raise HTTPException(status_code=400, detail=model_auth.MASK_ERROR_DETAIL)
-    active_models = {str(k)[:64]: str(v)[:256] for k, v in active_models.items()
-                     if isinstance(v, (str, int, float, bool))}
-    clear_ids = {str(x)[:128] for x in clear_keys if isinstance(x, str) and x}
-    model_keys = _split_model_keys(clean_models)  # 密钥出列：条目钥与组密钥都只进 auth.json
-    blob = {
-        "userModels": clean_models,
-        "modelGroupKeys": {},  # 分家后恒空：组密钥住 auth.json，GET 只回 groupKeyStatus 脱敏状态
-        "activeModels": active_models,
-        "disabledProviders": disabled_providers,
-        "updatedAt": time.time(),
-    }
-    raw = json.dumps(blob, ensure_ascii=False)
-    if len(raw.encode("utf-8")) > _MODELS_CONFIG_MAX_BYTES:
-        raise HTTPException(status_code=400, detail="模型配置体量异常（>512KB），拒绝写入")
     _account_paths(request, payload)  # ensure 目录（幂等；已删账号在此前已被 404 闸拦下）
-    # 整段 read-modify-write 交给同一个线程、同一把锁同步完成。不能在事件循环里
-    # 先 merge 再两次 to_thread：那两个 await 的让出点正是并发丢钥窗口
-    merged_model_keys, merged_group_keys = await asyncio.to_thread(
-        _commit_models_config, account, clean_models, model_keys, group_keys,
-        clear_ids, blob)
-    # 回传脱敏后的密钥状态（永不返回明文 modelKeys / groupKeys）
-    model_key_status = {}
-    for entry in clean_models:
-        mid = str(entry.get("id") or "")
-        if mid:
-            model_key_status[mid] = model_auth.compute_model_key_status(
-                entry, merged_model_keys, merged_group_keys
-            )
-    for mid, mkey in merged_model_keys.items():
-        if mid not in model_key_status and str(mkey or "").strip():
-            model_key_status[mid] = {
-                "hasKey": True,
-                "keySource": "model",
-                "keyHint": model_auth.format_key_hint(mkey),
-            }
-    return {
-        "ok": True,
-        "updatedAt": blob["updatedAt"],
-        "modelKeyStatus": model_key_status,
-        "groupKeyStatus": model_auth.build_group_key_status(merged_group_keys),
-    }
-
+    try:
+        return await asyncio.to_thread(model_config_store.save_config, payload)
+    except model_config_store.ModelsConfigConflict as conflict:
+        return JSONResponse(status_code=409, content={
+            "ok": False,
+            "error": "revision_conflict",
+            "detail": "模型配置已被其他页面更新，请重试",
+            "revision": conflict.current.get("revision", 0),
+            "config": conflict.current,
+        })
+    except model_config_store.ModelsConfigError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 def _strip_fix_formula_reply(content: str) -> str:
     """修复模型的自由文本 → 裸 LaTeX：剥思考块/代码围栏/包裹定界符，截断到安全长度。"""

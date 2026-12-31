@@ -156,8 +156,12 @@ async def api_backup_export(request: Request = None):
     device_id = str(request.query_params.get("device_id") or "") if request is not None else ""
     if device_id:
         profile.note_device_binding(device_id, account=account)
+    # D5-6：scope=account（默认，当前学习档案）/ machine（本机全部档案）
+    scope = str(request.query_params.get("scope") or "account").lower() if request is not None else "account"
+    if scope not in ("account", "machine"):
+        raise HTTPException(status_code=400, detail="scope 必须是 account 或 machine")
     # T201：整包导出要读全部会话消息文件，挪 to_thread 防卡事件循环
-    return await asyncio.to_thread(_build_backup_payload, account, device_id)
+    return await asyncio.to_thread(_build_backup_payload, account, device_id, True, False, scope)
 
 
 @router.post("/api/backup/preview")
@@ -264,6 +268,9 @@ async def api_backup_import(request: Request):
     if conflict not in ("newer", "backup", "manual"):
         raise HTTPException(status_code=400, detail="conflict must be newer, backup or manual")
     decisions = payload.get("decisions")
+    restore_models = payload.get("restoreModels")
+    if restore_models is not None and not isinstance(restore_models, list):
+        raise HTTPException(status_code=400, detail="restoreModels 必须是字符串数组")
     account = _account_id(request, payload)
     device_id = str(payload.get("device_id") or "")
     if device_id:
@@ -291,7 +298,7 @@ async def api_backup_import(request: Request):
         result = await asyncio.to_thread(
             _restore_backup, backup, mode == "replace", account=account,
             device_id=device_id, conflict="backup" if mode == "replace" else conflict,
-            decisions=decisions)
+            decisions=decisions, restore_model_ids=restore_models)
     except (HTTPException, json_io.StorageError):
         raise
     except Exception as exc:

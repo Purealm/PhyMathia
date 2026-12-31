@@ -1,16 +1,17 @@
-"""模型 API 密钥后端代管与统一解析器（2026-12-27）。
+"""模型 API 密钥后端代管与统一解析器（2026-12-27；2026-12-31 步骤 06 改本机共享）。
 
-分层位置：domain 层（仅依赖 accounts / json_io / llm_common 与标准库，不导入任何
-*_routes 或 harness），供 models_routes、knowledge_routes 与 harness 共同调用。
+分层位置：domain 层（仅依赖 accounts / config / json_io / llm_common 与标准库，不导入
+任何 *_routes 或 harness），供 models_routes、knowledge_routes 与 harness 共同调用。
 
 职责：
 1. 密钥脱敏提示（format_key_hint）与掩码哨兵判定（is_masked_key_value）；
-2. 读取当前账号的 auth.json / models.json（strict=True，损坏抛 StorageCorruptionError，
-   绝不静默吞成无密钥）；
+2. 读取本机共享的 `<data-dir>/auth.json` 与 `<data-dir>/models.json`（strict=True，
+   损坏抛 StorageCorruptionError，绝不静默吞成无密钥）；所有账号共用同一本机钥库；
 3. 四级密钥解析（resolve_request_api_key）：
    ① 请求显式携带新 key（含掩码硬拒绝 400）
-   ② 按 model_config_id 查当前账号 auth.json（条目钥 → 组钥）+ 严格 base_url 约束
-   ③ 按 provider 查组钥 + 可信 origin 集合校验
+   ② 按 model_config_id（先经 `modelIdAliases` 别名映射到 canonical 条目）查共享
+      auth.json（条目钥 → 组钥）+ 严格 base_url 约束
+   ③ 按 provider 查共享组钥 + 可信 origin 集合校验
    ④ .env 环境变量兜底（委托 llm_common.resolve_api_key）
 """
 
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 from urllib.parse import urlparse
 
-from . import accounts, json_io, llm_common
+from . import accounts, config, json_io, llm_common
 
 logger = logging.getLogger(__name__)
 
@@ -105,12 +106,14 @@ def compute_model_key_status(
     }
 
 
-def models_config_path(account: str):
-    return accounts.resolve_paths(account).root / "models.json"
+def models_config_path(account: str = ""):
+    """共享模型配置路径（本机共享层，跟电脑走，切学习档案不变）。"""
+    return Path(config.DATA_DIR) / "models.json"
 
 
-def models_auth_path(account: str):
-    return accounts.resolve_paths(account).root / "auth.json"
+def models_auth_path(account: str = ""):
+    """共享密钥文件路径（本机共享层；account 参数保留仅为兼容旧调用签名）。"""
+    return Path(config.DATA_DIR) / "auth.json"
 
 
 _DRIVE_FIXED = 3  # Windows kernel32 GetDriveTypeW: DRIVE_FIXED
@@ -150,9 +153,11 @@ def tighten_authfile_permissions(path: Any) -> Dict[str, Any]:
             return {"platform": "windows", "action": "warn_only", "reason": "missing_user", "ok": False}
         domain = os.environ.get("USERDOMAIN") or ""
         principal = f"{domain}\\{user}" if domain else user
-        cmd = ["icacls", target, "/inheritance:r", "/grant:r", f"{principal}:(R,W)"]
+        # (R,W,D)：保留读写并允许当前用户删除/替换该文件——否则后续原子保存
+        # （临时文件 os.replace 覆盖 auth.json）会被自身收紧的 ACL 拒绝访问。
+        cmd = ["icacls", target, "/inheritance:r", "/grant:r", f"{principal}:(R,W,D)"]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
             logger.warning("icacls 执行失败（可能文件系统不支持 ACL），已忽略：%s (%s)", target, exc)
             return {"platform": "windows", "action": "warn_only", "reason": "icacls_error", "ok": False}
@@ -172,8 +177,8 @@ def tighten_authfile_permissions(path: Any) -> Dict[str, Any]:
         return {"platform": "posix", "action": "warn_only", "reason": "chmod_error", "ok": False}
 
 
-def read_models_auth(account: str) -> Dict[str, Dict[str, str]]:
-    """严格读取当前账号的 auth.json。缺失返回空壳；损坏抛 StorageCorruptionError。"""
+def read_models_auth(account: str = "") -> Dict[str, Dict[str, str]]:
+    """严格读取本机共享 auth.json。缺失返回空壳；损坏抛 StorageCorruptionError。"""
     data = json_io.read_json_file(models_auth_path(account), None, strict=True)
     if not isinstance(data, dict):
         return {"modelKeys": {}, "groupKeys": {}}
@@ -186,15 +191,27 @@ def read_models_auth(account: str) -> Dict[str, Dict[str, str]]:
     }
 
 
-def read_models_entries(account: str) -> List[Dict[str, Any]]:
-    """严格读取当前账号的 models.json 中 userModels 列表。缺失返回 []；损坏抛错。"""
-    data = json_io.read_json_file(models_config_path(account), None, strict=True)
-    if not isinstance(data, dict):
-        return []
+def _read_shared_models_raw() -> Dict[str, Any]:
+    data = json_io.read_json_file(models_config_path(), None, strict=True)
+    return data if isinstance(data, dict) else {}
+
+
+def read_models_entries(account: str = "") -> List[Dict[str, Any]]:
+    """严格读取本机共享 models.json 中 userModels 列表。缺失返回 []；损坏抛错。"""
+    data = _read_shared_models_raw()
     raw = data.get("userModels")
     if not isinstance(raw, list):
         return []
     return [m for m in raw if isinstance(m, dict)]
+
+
+def read_model_id_aliases() -> Dict[str, str]:
+    """读取持久化的 `modelIdAliases`（旧条目 ID → 保留条目 ID）。"""
+    data = _read_shared_models_raw()
+    aliases = data.get("modelIdAliases")
+    if not isinstance(aliases, dict):
+        return {}
+    return {str(k): str(v) for k, v in aliases.items() if str(k) and str(v)}
 
 
 def _url_origin(url: str) -> str:
@@ -274,15 +291,28 @@ def resolve_request_api_key(
             raise ModelAuthError(MASK_ERROR_DETAIL, status_code=400)
         return req_key, req_base, False, False
 
-    # 2 & 3. 从当前账号 auth.json / models.json 补已存密钥（严禁跨账号、严禁吞损坏异常）
+    # 2 & 3. 从本机共享 auth.json / models.json 补已存密钥（所有账号共用同一本机钥库，
+    # 严禁吞损坏异常）。account 首参保留兼容签名，不再用于路径分域。
     if cfg_id or prov:
         auth = read_models_auth(acct)
-        entries = read_models_entries(acct)
+        raw_config = _read_shared_models_raw()
+        entries = [m for m in (raw_config.get("userModels") or []) if isinstance(m, dict)] \
+            if isinstance(raw_config.get("userModels"), list) else []
+        raw_aliases = raw_config.get("modelIdAliases")
+        aliases = {str(k): str(v) for k, v in raw_aliases.items()
+                   if str(k) and str(v)} if isinstance(raw_aliases, dict) else {}
 
-        # 2. 按 model_config_id 命中当前账号条目（及 auth.json 中保留的专属钥）
+        # 2. 按 model_config_id 命中共享条目（及 auth.json 中保留的专属钥）。
+        # 别名先映射到 canonical 保留 ID，再按保留条目的 baseUrl 做锁域检查。
         if cfg_id:
+            original_id = cfg_id
+            mapped_id = aliases.get(cfg_id)
+            if mapped_id:
+                cfg_id = mapped_id
             matched = next((m for m in entries if str(m.get("id") or "") == cfg_id), None)
             own_key = str(auth["modelKeys"].get(cfg_id) or "").strip()
+            if not own_key and original_id != cfg_id:
+                own_key = str(auth["modelKeys"].get(original_id) or "").strip()
             if matched is not None:
                 saved_provider = str(matched.get("provider") or prov).strip()
                 saved_base = str(matched.get("baseUrl") or matched.get("base_url") or "").strip()

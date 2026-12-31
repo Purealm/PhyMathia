@@ -76,6 +76,7 @@ import { run as _knowledge_summary } from '../frontend_smoke/knowledge-summary.m
 import { run as _formula_repair } from '../frontend_smoke/formula-repair.mjs';
 import { run as _models_viz } from '../frontend_smoke/models-viz.mjs';
 import { run as _serial_models_sync } from '../frontend_smoke/serial-models-sync.mjs';
+import { run as _serial_backup_models } from '../frontend_smoke/serial-backup-models.mjs';
 import { run as _model_mode_slider } from '../frontend_smoke/model-mode-slider.mjs';
 import { run as _quiz } from '../frontend_smoke/quiz.mjs';
 import { run as _phi_tiers } from '../frontend_smoke/phi-tiers.mjs';
@@ -151,6 +152,7 @@ _knowledge_summary();
 _formula_repair();
 _models_viz();
 await _serial_models_sync();
+await _serial_backup_models();
 _model_mode_slider(); // 模型面板简略/详细模式＋思考滑块（2026-10-25）：纯同步，接 models 域之后
 _quiz();
 _phi_tiers();

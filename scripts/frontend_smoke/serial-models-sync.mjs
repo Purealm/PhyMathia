@@ -1,399 +1,319 @@
-// 串行边界：模型配置服务端同步（T284，2026-10-11 拆出）
-// model-update 用例体自 models-viz.mjs 挪来：T284 起 fetchModels 真异步（含
-// await syncModelsConfigFromServer()），用例共享 phymathia_user_models 键且会
-// await——按串行边界契约（见 AGENTS.md / 各分域文件头注）放 serial-*.mjs，
-// 段尾 drain() 收口后才放行下一段，杜绝 await 窗口里后续用例插改共享沙箱状态。
-import { check, drain, addFailed, code, sandbox, vm, fs, loose, localStorage, storageData, readContinentSrc, readJs, M2_TOPIC_KEY, M2_SESSION, m2SeedQuizStats, m2WrongQuestion } from './_runner.mjs';
+// 串行边界：模型配置服务端同步（T284 → 2026-12-31 步骤 06 方案甲 / D5-3 重写）
+// 新协议：本机共享配置 + 单调 revision + baseRevision/409 回 canonical + 只重放
+// 本次改动条目/字段；废除时间戳比较、serverTs=0/GET 失败自动 push、乐观戳预写；
+// 旧 localStorage 明文改「经确认后补缺上送」；预览页删客户端推配置旁路。
+import { check, drain, addFailed, code, sandbox, vm, fs, localStorage, readJs } from './_runner.mjs';
+
+const CLEAN_KEYS = [
+  'phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models',
+  'phymathia_models_revision', 'phymathia_model_disabled_providers', 'phymathia_key_migration_v2',
+  'phymathia_models_synced_at',
+];
 
 export async function run() {
-check('model-update：_applyModelListDiff（新增入库 + 移除条目 + 悬空槽位清理 + 幂等）', async () => {
-  sandbox.localStorage.removeItem('phymathia_user_models');
-  sandbox.localStorage.removeItem('phymathia_model_group_keys');
-  sandbox.localStorage.removeItem('phymathia_active_models');
-  sandbox.localStorage.removeItem('phymathia_models_synced_at');
-  sandbox.loadUserModels();
-  const goPreset = sandbox.window.MODEL_PRESETS['opencode-go'];
-  const seeded = sandbox.addModelsForProvider('opencode-go', 'sk-upd', goPreset.baseUrl, [
-    { model: 'm-keep', label: '保留模型' }, { model: 'm-stale', label: '已下线模型' },
-  ]);
-  if (seeded !== 2) throw new Error('播种 2 条应全部入库，实际 ' + seeded);
-  const stale = sandbox.getAllModels().find(m => m.provider === 'opencode-go' && m.name.includes('已下线模型'));
-  if (!stale) throw new Error('播种条目未找到');
-  // 主模型槽位指向将被移除的条目，应用后必须被清空（deleteUserModel 的悬空引用清理）
-  sandbox.localStorage.setItem('phymathia_active_models', JSON.stringify({ agent_model: stale.id, html_model: '', descriptor_model: '', quiz_model: '', graph_model: '', branch_model: '' }));
-  await sandbox.fetchModels(); // T284 起含 await syncModelsConfigFromServer()，必须 await 到位再断言
-  const res = sandbox._applyModelListDiff('opencode-go', goPreset.baseUrl, [{ model: 'm-new', label: '上游新增' }], ['m-stale']);
-  if (res.added !== 1 || res.removed !== 1) throw new Error('应用结果不符: ' + JSON.stringify(res));
-  const names = sandbox.getAllModels().filter(m => m.provider === 'opencode-go').map(m => m.name);
-  if (names.length !== 2) throw new Error('应用后应剩 2 条: ' + names.join(','));
-  if (!names.some(s => s.includes('保留模型')) || !names.some(s => s.includes('上游新增'))) throw new Error('保留/新增条目缺失: ' + names.join(','));
-  if (JSON.parse(sandbox.localStorage.getItem('phymathia_active_models')).agent_model !== '') throw new Error('指向已移除条目的槽位未清空');
-  const again = sandbox._applyModelListDiff('opencode-go', goPreset.baseUrl, [{ model: 'm-new', label: '上游新增' }], ['m-stale']);
-  if (again.added !== 0 || again.removed !== 0) throw new Error('重复应用应零变更: ' + JSON.stringify(again));
-  sandbox.localStorage.removeItem('phymathia_user_models');
-  sandbox.localStorage.removeItem('phymathia_model_group_keys');
-  sandbox.localStorage.removeItem('phymathia_active_models');
-  sandbox.localStorage.removeItem('phymathia_models_synced_at');
-  return true;
-});
-await drain();
-check('models-sync：旧密钥迁移 POST 503 失败不擦除本地旧明文，刷新后成功补传并清理', async () => {
-  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_keys_migrated_v1'];
-  for (const k of keys) sandbox.localStorage.removeItem(k);
-  // 预置旧版 localStorage 明文条目钥 + 组密钥，且本地时间戳落后于服务端（触发 adopt 分支）
-  sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
-    { id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-entry-only-111' },
-  ]));
-  sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ deepseek: 'sk-local-group-only-999' }));
-  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
-  const origFetch = sandbox.fetch;
-  let postFail = true;
-  const postedBodies = [];
-  sandbox.fetch = async (url, opts = {}) => {
-    if (String(url).includes('/api/models/config')) {
-      if ((opts.method || 'GET').toUpperCase() === 'GET') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            userModels: [{ id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', hasKey: false, keySource: null, keyHint: '' }],
-            groupKeyStatus: {},
-            activeModels: {},
-            disabledProviders: {},
-            updatedAt: 200,
-          }),
-        };
-      }
-      postedBodies.push(JSON.parse(opts.body || '{}'));
-      if (postFail) return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          ok: true,
-          updatedAt: 300,
-          modelKeyStatus: { m_leg1: { hasKey: true, keySource: 'model', keyHint: '****-111' } },
-          groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****-999' } },
-        }),
-      };
-    }
-    return origFetch(url, opts);
+  const cleanup = () => {
+    for (const k of CLEAN_KEYS) sandbox.localStorage.removeItem(k);
   };
-  try {
-    // 第一次启动：清空先前用例遗留内存暂存，模拟冷启动 adopt + 迁移 POST 503 失败
-    vm.runInContext('_pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
-    sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    if (sandbox.localStorage.getItem('phymathia_model_group_keys') === null) {
-      throw new Error('迁移 POST 503 失败后不应先删 phymathia_model_group_keys');
-    }
-    if (!(sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) {
-      throw new Error('迁移 POST 503 失败后不应先抹条目旧明文');
-    }
-    // 模拟刷新页面后服务端恢复 200：清空内存态并重新 loadUserModels + syncModelsConfigFromServer
-    postFail = false;
-    postedBodies.length = 0;
-    vm.runInContext('_pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
-    sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    if (!postedBodies.length) throw new Error('刷新后未重试迁移 POST');
-    const retryBody = postedBodies[0];
-    if ((retryBody.modelGroupKeys || {}).deepseek !== 'sk-local-group-only-999') {
-      throw new Error('刷新重试包丢失旧组密钥: ' + JSON.stringify(retryBody.modelGroupKeys));
-    }
-    const legEntry = (retryBody.userModels || []).find(m => m.id === 'm_leg1');
-    if (!legEntry || legEntry.apiKey !== 'sk-local-entry-only-111') {
-      throw new Error('刷新重试包丢失旧条目密钥: ' + JSON.stringify(legEntry));
-    }
-    // 确认 200 成功后本地明文才被彻底清空
-    if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) {
-      throw new Error('迁移成功后应清除 phymathia_model_group_keys');
-    }
-    if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) {
-      throw new Error('迁移成功后 localStorage 不应残留明文条目密钥');
-    }
-  } finally {
-    sandbox.fetch = origFetch;
-    for (const k of keys) sandbox.localStorage.removeItem(k);
-    sandbox.loadUserModels();
-  }
-  return true;
-});
+  const reset = () => vm.runInContext(`if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; }
+_pendingModelUpserts.clear(); _pendingModelDeletes.clear();
+_pendingActiveModels = false; _pendingDisabledProviders = false;
+_pendingModelKeyClears = []; _pendingProviderKeyClears = [];
+_pendingEntryKeys = {}; _pendingGroupKeys = {};
+_legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};
+_modelsBaseUrlDirty = false; _modelsRevision = 0; _modelsPendingEpoch = 0;
+_modelsSyncInflight = false; _modelsSyncPromise = null; _modelsDirtyAfterInflight = false;`, sandbox);
 
-await drain();
-
-check('models-sync 迁移尾巴1：adopt 丢弃的本地孤儿条目旧钥不误判已迁移，push 保留的本地条目旧钥正常随包上传', async () => {
-  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_disabled_providers', 'phymathia_key_migration_v2'];
-  const resetMem = () => vm.runInContext('if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; } _pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
-  for (const k of keys) sandbox.localStorage.removeItem(k);
-  // A. 服务端较新触发 adopt：本地独有 m_orphan 不在服务端列表里，其旧钥不该塞进 _pendingEntryKeys 误判已迁移
-  sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
-    { id: 'm_orphan', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-only-never-synced-777' },
-  ]));
-  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
-  const origFetch = sandbox.fetch;
-  let serverBody = {
-    userModels: [{ id: 'm_srv', provider: 'openai', model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', hasKey: false, keySource: null, keyHint: '' }],
-    groupKeyStatus: {},
-    activeModels: {},
-    disabledProviders: {},
-    updatedAt: 200,
-  };
-  const postedBodies = [];
-  sandbox.fetch = async (url, opts = {}) => {
-    if (String(url).includes('/api/models/config')) {
-      if ((opts.method || 'GET').toUpperCase() === 'GET') {
-        return { ok: true, status: 200, json: async () => serverBody };
-      }
-      postedBodies.push(JSON.parse(opts.body || '{}'));
-      return { ok: true, status: 200, json: async () => ({ ok: true, updatedAt: 300, modelKeyStatus: {}, groupKeyStatus: {} }) };
-    }
-    return origFetch(url, opts);
-  };
-  try {
-    resetMem();
+  check('model-update：_applyModelListDiff（新增入库 + 移除条目 + 悬空槽位清理 + 幂等）', async () => {
+    cleanup(); reset();
     sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    if (postedBodies.some(b => JSON.stringify(b).includes('sk-local-only-never-synced-777') || (b.userModels || []).some(m => m.id === 'm_orphan'))) {
-      throw new Error('adopt 已移除的孤儿条目旧钥不应塞进上传包');
-    }
-    const lsAfterOrphan = JSON.parse(sandbox.localStorage.getItem('phymathia_user_models') || '[]');
-    if (lsAfterOrphan.length !== 1 || lsAfterOrphan[0].id !== 'm_srv' || JSON.stringify(lsAfterOrphan).includes('sk-local-only-never-synced-777')) {
-      throw new Error('孤儿条目不应卡住脱敏 localStorage 覆写: ' + sandbox.localStorage.getItem('phymathia_user_models'));
-    }
-    const pendingAfterAdopt = vm.runInContext('Object.keys(_pendingEntryKeys)', sandbox);
-    if (pendingAfterAdopt.length > 0) throw new Error('adopt 后 _pendingEntryKeys 不应残留孤儿键: ' + pendingAfterAdopt.join(','));
+    const goPreset = sandbox.window.MODEL_PRESETS['opencode-go'];
+    const seeded = sandbox.addModelsForProvider('opencode-go', 'sk-upd', goPreset.baseUrl, [
+      { model: 'm-keep', label: '保留模型' }, { model: 'm-stale', label: '已下线模型' },
+    ]);
+    if (seeded !== 2) throw new Error('播种 2 条应全部入库，实际 ' + seeded);
+    const stale = sandbox.getAllModels().find(m => m.provider === 'opencode-go' && m.name.includes('已下线模型'));
+    if (!stale) throw new Error('播种条目未找到');
+    // 主模型槽位指向将被移除的条目，应用后必须被清空（deleteUserModel 的悬空引用清理）
+    vm.runInContext('activeModels = { agent_model: ' + JSON.stringify(stale.id) + ", html_model: '', descriptor_model: '', quiz_model: '', graph_model: '', branch_model: '' };", sandbox);
+    await sandbox.fetchModels();
+    const res = sandbox._applyModelListDiff('opencode-go', goPreset.baseUrl, [{ model: 'm-new', label: '上游新增' }], ['m-stale']);
+    if (res.added !== 1 || res.removed !== 1) throw new Error('应用结果不符: ' + JSON.stringify(res));
+    const names = sandbox.getAllModels().filter(m => m.provider === 'opencode-go').map(m => m.name);
+    if (names.length !== 2) throw new Error('应用后应剩 2 条: ' + names.join(','));
+    if (!names.some(s => s.includes('保留模型')) || !names.some(s => s.includes('上游新增'))) throw new Error('保留/新增条目缺失: ' + names.join(','));
+    if (vm.runInContext('activeModels.agent_model', sandbox) !== '') throw new Error('指向已移除条目的槽位未清空');
+    const again = sandbox._applyModelListDiff('opencode-go', goPreset.baseUrl, [{ model: 'm-new', label: '上游新增' }], ['m-stale']);
+    if (again.added !== 0 || again.removed !== 0) throw new Error('重复应用应零变更: ' + JSON.stringify(again));
+    cleanup(); reset(); sandbox.loadUserModels();
+    return true;
+  });
+  await drain();
 
-    // B. 反向保护：本地较新触发 push 时，本地独有条目仍在 userModelConfigs 里，其旧钥必须随包上传且成功后才清本地
-    for (const k of keys) sandbox.localStorage.removeItem(k);
+  check('models-sync 步骤 06：GET 失败或 503 不自动整包 push、不 adopt 覆盖本地缓存', async () => {
+    cleanup(); reset();
     sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
-      { id: 'm_local_push', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-push-888' },
+      { id: 'm_cache', provider: 'deepseek', model: 'deepseek-chat', baseUrl: '' },
     ]));
-    sandbox.localStorage.setItem('phymathia_models_synced_at', '500');
-    serverBody = { userModels: [], groupKeyStatus: {}, activeModels: {}, disabledProviders: {}, updatedAt: 200 };
-    postedBodies.length = 0;
-    resetMem();
     sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    const pushBody = postedBodies.find(b => (b.userModels || []).some(m => m.id === 'm_local_push'));
-    const pushedEntry = pushBody && pushBody.userModels.find(m => m.id === 'm_local_push');
-    if (!pushedEntry || pushedEntry.apiKey !== 'sk-local-push-888') {
-      throw new Error('push 分支仍在本地列表里的独有条目旧钥应随包上传: ' + JSON.stringify(postedBodies));
-    }
-    if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-push-888')) {
-      throw new Error('push 迁移成功后 localStorage 应抹除明文');
-    }
-  } finally {
-    resetMem();
-    sandbox.fetch = origFetch;
-    for (const k of keys) sandbox.localStorage.removeItem(k);
-    sandbox.loadUserModels();
-  }
-  return true;
-});
-await drain();
-
-check('models-sync 迁移尾巴2：改一组组密钥不抹其它组未迁旧组钥，清空分支也只剔除本组旧暂存', async () => {
-  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_disabled_providers', 'phymathia_key_migration_v2'];
-  const resetMemTimerOnly = () => vm.runInContext('if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; }', sandbox);
-  const resetMem = () => vm.runInContext('if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; } _pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
-  for (const k of keys) sandbox.localStorage.removeItem(k);
-  sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ deepseek: 'sk-legacy-deepseek-111', openai: 'sk-legacy-openai-222' }));
-  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
-  const origFetch = sandbox.fetch;
-  let postFail = true;
-  const postedBodies = [];
-  sandbox.fetch = async (url, opts = {}) => {
-    if (String(url).includes('/api/models/config')) {
-      if ((opts.method || 'GET').toUpperCase() === 'GET') {
-        return { ok: true, status: 200, json: async () => ({ userModels: [], groupKeyStatus: {}, activeModels: {}, disabledProviders: {}, updatedAt: 200 }) };
+    const origFetch = sandbox.fetch;
+    const calls = [];
+    let mode = '503';
+    sandbox.fetch = async (url, opts = {}) => {
+      calls.push(String(opts.method || 'GET').toUpperCase() + ' ' + String(url));
+      if (String(url).includes('/api/models/config')) {
+        if (mode === '503') return { ok: false, status: 503, json: async () => ({ detail: 'corrupt' }) };
+        throw new Error('network down');
       }
-      postedBodies.push(JSON.parse(opts.body || '{}'));
-      if (postFail) return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, updatedAt: 400, modelKeyStatus: {}, groupKeyStatus: { openai: { hasKey: true, keyHint: '****-222' } } }) };
-    }
-    return origFetch(url, opts);
-  };
-  try {
-    resetMem();
-    sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    if (!(sandbox.localStorage.getItem('phymathia_model_group_keys') || '').includes('sk-legacy-openai-222')) {
-      throw new Error('初始迁移 503 失败后 localStorage 应保留两组旧组钥');
-    }
-    // 非空分支：给 deepseek 填新组钥 → 其它组 openai 旧钥仍在 localStorage，deepseek 旧值被新值取代从 localStorage 剔除
-    sandbox.saveGroupKey('deepseek', 'sk-new-deepseek-333');
-    resetMemTimerOnly();
-    let gk = JSON.parse(sandbox.localStorage.getItem('phymathia_model_group_keys') || 'null');
-    if (!gk || gk.openai !== 'sk-legacy-openai-222') {
-      throw new Error('saveGroupKey 非空分支不得抹掉其它组未迁旧组钥: ' + JSON.stringify(gk));
-    }
-    if ('deepseek' in gk) throw new Error('已被新值取代的 deepseek 旧组钥不应再留在迁移来源里');
-    // 模拟网络未恢复就刷新页面 → openai 旧组钥重新从 localStorage 读入内存
-    resetMem();
-    sandbox.loadUserModels();
-    const legacyAfterReload = vm.runInContext('({ ..._legacyLocalGroupKeys })', sandbox);
-    if (legacyAfterReload.openai !== 'sk-legacy-openai-222' || 'deepseek' in legacyAfterReload) {
-      throw new Error('刷新后重读的旧组钥迁移源不符: ' + JSON.stringify(legacyAfterReload));
-    }
-    // 网络恢复 → openai 旧组钥在后续上传包里补传成功，成功后清 localStorage
-    postFail = false;
-    postedBodies.length = 0;
-    await sandbox.syncModelsConfigFromServer();
-    if (!postedBodies.some(b => (b.modelGroupKeys || {}).openai === 'sk-legacy-openai-222')) {
-      throw new Error('后续上传包丢失 openai 未迁旧组钥: ' + JSON.stringify(postedBodies));
-    }
-    if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) {
-      throw new Error('openai 旧组钥补传成功后应清理 localStorage 组钥明文');
-    }
+      return origFetch(url, opts);
+    };
+    try {
+      await sandbox.syncModelsConfigFromServer();
+      if (calls.some(c => c.startsWith('POST'))) throw new Error('503 后不应自动 push 整包配置');
+      if (sandbox.getAllModels().length !== 1 || sandbox.getAllModels()[0].id !== 'm_cache') throw new Error('503 不应覆盖本地缓存');
+      calls.length = 0; mode = 'throw';
+      await sandbox.syncModelsConfigFromServer();
+      if (calls.some(c => c.startsWith('POST'))) throw new Error('GET 失败不应自动 push 整包配置');
+      if (sandbox.getAllModels().length !== 1) throw new Error('GET 失败不应清本地缓存');
+    } finally { sandbox.fetch = origFetch; cleanup(); reset(); sandbox.loadUserModels(); }
+    return true;
+  });
+  await drain();
 
-    // 空串清空分支：openai/zhipu 均未迁时清空 zhipu → clearKeys 点名 zhipu，openai 旧钥保留且 zhipu 不再入迁移源
-    postFail = true;
-    postedBodies.length = 0;
-    for (const k of keys) sandbox.localStorage.removeItem(k);
-    sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ zhipu: 'sk-legacy-zhipu-444', openai: 'sk-legacy-openai-555' }));
-    resetMem();
-    sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer();
-    sandbox.saveGroupKey('zhipu', '');
-    resetMemTimerOnly();
-    gk = JSON.parse(sandbox.localStorage.getItem('phymathia_model_group_keys') || 'null');
-    if (!gk || gk.openai !== 'sk-legacy-openai-555' || 'zhipu' in gk) {
-      throw new Error('saveGroupKey 空串分支应只剔除本组旧暂存并保留其它组: ' + JSON.stringify(gk));
-    }
-    const clears = vm.runInContext('_pendingModelKeyClears.slice()', sandbox);
-    if (!clears.includes('zhipu')) throw new Error('空串清空应把 zhipu 记入 clearKeys');
-  } finally {
-    resetMem();
-    sandbox.fetch = origFetch;
-    for (const k of keys) sandbox.localStorage.removeItem(k);
-    sandbox.loadUserModels();
-  }
-  return true;
-});
-
-await drain();
-
-check('models-sync #640：改 base_url 后上传失败，主聊天发送前先补传配置（失败不卡发送/成功清脏）', async () => {
-  const keys = ['phymathia_user_models', 'phymathia_model_group_keys', 'phymathia_active_models', 'phymathia_models_synced_at', 'phymathia_model_disabled_providers', 'phymathia_key_migration_v2'];
-  const resetMem = () => vm.runInContext('if (_modelsSyncTimer != null) { clearTimeout(_modelsSyncTimer); _modelsSyncTimer = null; } _modelsBaseUrlDirty = false; _pendingEntryKeys = {}; _pendingGroupKeys = {}; _pendingModelKeyClears = []; _legacyLocalEntryKeys = {}; _legacyLocalGroupKeys = {};', sandbox);
-  for (const k of keys) sandbox.localStorage.removeItem(k);
-  const origFetch = sandbox.fetch;
-  let serverBlob = {
-    userModels: [{ id: 'm640', provider: 'openai', model: 'gpt-4o-mini', baseUrl: 'https://old.example.com/v1', hasKey: true, keySource: 'model', keyHint: '****-1234' }],
-    groupKeyStatus: {},
-    activeModels: { agent_model: 'm640' },
-    disabledProviders: {},
-    updatedAt: 100,
-  };
-  sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify(serverBlob.userModels));
-  sandbox.localStorage.setItem('phymathia_models_synced_at', '100');
-  let postMode = 'fail';
-  const calls = [];
-  const postedBodies = [];
-  sandbox.fetch = async (url, opts = {}) => {
-    const method = String(opts.method || 'GET').toUpperCase();
-    const u = String(url);
-    if (u.includes('/api/models/config')) {
-      calls.push(method + ' /api/models/config');
-      if (method === 'GET') return { ok: true, status: 200, json: async () => serverBlob };
-      const body = JSON.parse(opts.body || '{}');
-      postedBodies.push(body);
-      if (postMode === 'fail') return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
-      serverBlob = { ...serverBlob, userModels: body.userModels, activeModels: body.activeModels, updatedAt: 500 };
-      return { ok: true, status: 200, json: async () => ({ ok: true, updatedAt: 500, modelKeyStatus: {}, groupKeyStatus: {} }) };
-    }
-    if (u.includes('/api/models/chat')) {
-      calls.push(method + ' /api/models/chat');
-      return { ok: true, status: 200, json: async () => ({ choices: [] }) };
-    }
-    return origFetch(url, opts);
-  };
-  try {
-    resetMem();
-    sandbox.loadUserModels();
-    await sandbox.syncModelsConfigFromServer(); // 采纳服务端旧配置，dirty=false
-    if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('初始不应 dirty');
-
-    // 改 base_url → 置脏（此刻同步上传仍会失败）
-    sandbox.updateUserModel('m640', { baseUrl: 'https://new.example.com/v1' });
-    if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('改 base_url 后应置脏');
-    const model = sandbox.getModelById('m640');
-    if (!model || model.baseUrl !== 'https://new.example.com/v1') throw new Error('改后条目应带新 base_url');
-
-    // 第一次发送：补传失败也照常把聊天发出去（不卡死），顺序＝先补传再聊天
-    calls.length = 0;
-    postedBodies.length = 0;
-    postMode = 'fail';
-    await sandbox.proxyChatWithModel(model, { messages: [] });
-    if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
-      throw new Error('应先补传配置再发聊天，实际顺序: ' + calls.join(' | '));
-    }
-    if (!(postedBodies[0].userModels || []).some(m => m.id === 'm640' && m.baseUrl === 'https://new.example.com/v1')) {
-      throw new Error('补传包未带新 base_url: ' + JSON.stringify(postedBodies[0]));
-    }
-    if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传失败后应保持脏标记以便下次重试');
-    if (String(serverBlob.userModels[0].baseUrl) !== 'https://old.example.com/v1') throw new Error('桩服务端失败时不应落新地址');
-
-    // 第二次发送：补传成功（服务端落新地址）后才发聊天
-    calls.length = 0;
-    postedBodies.length = 0;
-    postMode = 'ok';
-    await sandbox.proxyChatWithModel(model, { messages: [] });
-    if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
-      throw new Error('第二次发送应先补传再聊天，实际顺序: ' + calls.join(' | '));
-    }
-    if (String(serverBlob.userModels[0].baseUrl) !== 'https://new.example.com/v1') throw new Error('补传成功后服务端应落新 base_url');
-    if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传成功后脏标记应清除');
-    if (String(sandbox.localStorage.getItem('phymathia_models_synced_at')) !== '500') throw new Error('补传成功后本地同步戳应回写服务端 updatedAt');
-  } finally {
-    sandbox.fetch = origFetch;
-    resetMem();
-    for (const k of keys) sandbox.localStorage.removeItem(k);
-    sandbox.loadUserModels();
-  }
-  return true;
-});
-
-await drain();
-
-check('models-sync #640：出题/评分/解析/Φ 与预览页直发链路均接发送前补传（静态接线）', () => {
-  const expectGuardBeforeFetch = (src, fetchNeedle, label, expectedCount) => {
-    let from = 0;
-    let count = 0;
-    while (true) {
-      const idx = src.indexOf(fetchNeedle, from);
-      if (idx < 0) break;
-      count++;
-      const before = src.slice(Math.max(0, idx - 600), idx);
-      if (!before.includes('await syncModelsConfigBeforeSend()')) {
-        throw new Error(label + ' 第 ' + count + ' 处 ' + fetchNeedle + ' 前缺 await syncModelsConfigBeforeSend()');
+  check('models-sync 步骤 06：409 冲突重拉 canonical 后只重放本次改动条目', async () => {
+    cleanup(); reset();
+    const origFetch = sandbox.fetch;
+    let rev = 5;
+    let serverModels = [
+      { id: 'm_a', provider: 'deepseek', model: 'deepseek-chat', baseUrl: '', label: 'A', hasKey: true, keySource: 'group', keyHint: '****aaaa' },
+      { id: 'm_b', provider: 'deepseek', model: 'deepseek-reasoner', baseUrl: '', label: 'B' },
+    ];
+    const posts = [];
+    let firstPost = true;
+    const mkCfg = () => ({
+      ok: true, revision: rev, scope: 'machine', updatedAt: 100 + rev,
+      userModels: serverModels.map(m => ({ ...m })),
+      modelGroupKeys: {}, groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****aaaa' } },
+      activeModels: { agent_model: 'm_a' }, disabledProviders: {},
+    });
+    sandbox.fetch = async (url, opts = {}) => {
+      const method = String(opts.method || 'GET').toUpperCase();
+      if (String(url).includes('/api/models/config')) {
+        if (method === 'GET') return { ok: true, status: 200, json: async () => mkCfg() };
+        const body = JSON.parse(opts.body || '{}');
+        posts.push(body);
+        if (firstPost) {
+          firstPost = false;
+          // 另一标签页刚改了配置：rev 6，新增 m_c 且改了 m_b
+          rev = 6;
+          serverModels = serverModels.map(m => m.id === 'm_b' ? { ...m, label: 'B-other' } : m)
+            .concat([{ id: 'm_c', provider: 'openai', model: 'gpt-4o-mini', baseUrl: '' }]);
+          return { ok: false, status: 409, json: async () => ({ ok: false, error: 'revision_conflict', detail: 'conflict', revision: rev, config: mkCfg() }) };
+        }
+        if (body.baseRevision !== rev) throw new Error('重放 baseRevision 应等于重拉后的 revision，实际 ' + body.baseRevision);
+        rev += 1;
+        for (const up of body.userModels || []) {
+          const idx = serverModels.findIndex(m => m.id === up.id);
+          if (idx >= 0) serverModels[idx] = { ...serverModels[idx], ...up }; else serverModels.push(up);
+        }
+        return { ok: true, status: 200, json: async () => ({ ...mkCfg(), ok: true }) };
       }
-      from = idx + fetchNeedle.length;
-    }
-    if (count !== expectedCount) throw new Error(label + ' 直发请求应有 ' + expectedCount + ' 处，实际 ' + count);
-  };
-  const modelsSrc = readJs('src/static/js/models.js');
-  if (!modelsSrc.includes('async function syncModelsConfigBeforeSend()')) throw new Error('models.js 缺 syncModelsConfigBeforeSend');
-  const proxyIdx = modelsSrc.indexOf('async function proxyChatWithModel(');
-  if (proxyIdx < 0 || !modelsSrc.slice(proxyIdx, proxyIdx + 300).includes('await syncModelsConfigBeforeSend();')) {
-    throw new Error('proxyChatWithModel 未接 syncModelsConfigBeforeSend');
-  }
-  expectGuardBeforeFetch(readJs('src/static/js/quiz-ai.js'), "fetch('/api/models/chat'", 'quiz-ai.js', 2);
-  expectGuardBeforeFetch(readJs('src/static/js/quiz-ui.js'), "fetch('/api/models/chat'", 'quiz-ui.js', 2);
-  expectGuardBeforeFetch(readJs('src/static/js/harness-run.js'), 'fetch(HARNESS_API', 'harness-run.js', 1);
-  // 预览页独立打包（无 models.js）：自含最小补传，只在本地同步戳领先服务端时 POST 非密钥字段
-  const preview = readJs('src/static/js/viz-preview-phi.js');
-  if (!preview.includes('function previewEnsureModelsSynced()')) throw new Error('预览页缺 previewEnsureModelsSynced');
-  const pIdx = preview.indexOf('window.proxyChatWithModel = async function');
-  if (pIdx < 0 || !preview.slice(pIdx, pIdx + 400).includes('await previewEnsureModelsSynced();')) {
-    throw new Error('预览页 proxyChatWithModel 发送前未补传');
-  }
-  if (!preview.includes('if (serverTs >= localTs) return;')) throw new Error('预览页补传应仅在本地同步戳领先服务端时触发');
-  if (!preview.includes('delete clean.apiKey;')) throw new Error('预览页补传包应剥离 apiKey');
-  if (!preview.includes('modelGroupKeys: {},')) throw new Error('预览页补传包不应带组密钥明文');
-  return true;
-});
+      return origFetch(url, opts);
+    };
+    try {
+      sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (vm.runInContext('_modelsRevision', sandbox) !== 5) throw new Error('初始采纳 revision 应为 5');
+      sandbox.updateUserModel('m_a', { label: 'A-mine' });
+      await sandbox.flushModelsSync();
+      if (posts.length !== 2) throw new Error('应先 409 再重放一次，实际 POST 次数 ' + posts.length);
+      if (posts[0].baseRevision !== 5) throw new Error('首次提交 baseRevision 应为 5');
+      if (posts[1].baseRevision !== 6) throw new Error('重放 baseRevision 应为重拉后的 6');
+      const replayIds = (posts[1].userModels || []).map(m => m.id);
+      if (replayIds.join(',') !== 'm_a') throw new Error('重放应只带本次改动的 m_a，实际 ' + replayIds.join(','));
+      const ids = sandbox.getAllModels().map(m => m.id).sort().join(',');
+      if (ids !== 'm_a,m_b,m_c') throw new Error('最终本地应合并对方新增 m_c，实际 ' + ids);
+      const ma = sandbox.getModelById('m_a'); const mb = sandbox.getModelById('m_b');
+      if (!ma || ma.label !== 'A-mine') throw new Error('本次改动未保留');
+      if (!mb || mb.label !== 'B-other') throw new Error('409 重拉后应保留对方对 m_b 的改动');
+      if (sandbox.localStorage.getItem('phymathia_models_revision') !== '7') throw new Error('成功后 revision 缓存应为 7');
+    } finally { sandbox.fetch = origFetch; cleanup(); reset(); sandbox.loadUserModels(); }
+    return true;
+  });
+  await drain();
 
-await drain(); // 串行边界收口：本段全部用例结算完才放行下一段
+  check('models-sync 步骤 06：旧 localStorage 明文补缺经确认上送，服务端有钥不覆盖，成功才擦', async () => {
+    cleanup(); reset();
+    const origFetch = sandbox.fetch;
+    const origConfirm = sandbox.window.confirm;
+    const posts = [];
+    let serverCfg = {
+      ok: true, revision: 3, scope: 'machine', updatedAt: 100,
+      userModels: [{ id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', hasKey: false, keySource: null, keyHint: '' }],
+      modelGroupKeys: {}, groupKeyStatus: {}, activeModels: {}, disabledProviders: {},
+    };
+    let postFail = true;
+    sandbox.fetch = async (url, opts = {}) => {
+      const method = String(opts.method || 'GET').toUpperCase();
+      if (String(url).includes('/api/models/config')) {
+        if (method === 'GET') return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(serverCfg)) };
+        const body = JSON.parse(opts.body || '{}');
+        posts.push(body);
+        if (postFail) return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
+        serverCfg = {
+          ...serverCfg, revision: serverCfg.revision + 1, updatedAt: 200,
+          userModels: serverCfg.userModels.map(m => m.id === 'm_leg1' ? { ...m, hasKey: true, keySource: 'model', keyHint: '****-111' } : m),
+          groupKeyStatus: { deepseek: { hasKey: true, keyHint: '****-999' } },
+        };
+        return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(serverCfg)) };
+      }
+      return origFetch(url, opts);
+    };
+    try {
+      // 旧版账号命名空间遗留明文（default 与共享缓存同键；loadUserModels 捕获进 _legacyLocal*）
+      sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
+        { id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-entry-only-111' },
+      ]));
+      sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ deepseek: 'sk-local-group-only-999' }));
+      // 用户未确认（取消）→ 不上送、保留明文
+      sandbox.window.confirm = () => false;
+      reset(); sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (posts.length) throw new Error('用户未确认不应补缺上送');
+      if (sandbox.localStorage.getItem('phymathia_model_group_keys') === null) throw new Error('取消后不应擦本地明文');
+      // 确认但 POST 失败 → 保留明文供下次重试
+      sandbox.window.confirm = () => true;
+      reset(); sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (!posts.length) throw new Error('确认后应尝试补缺上送');
+      const first = posts[0];
+      if (first.baseRevision !== 3) throw new Error('补缺上送应带当前 revision，实际 ' + first.baseRevision);
+      if ((first.modelGroupKeys || {}).deepseek !== 'sk-local-group-only-999') throw new Error('补缺包丢失旧组密钥');
+      const leg = (first.userModels || []).find(m => m.id === 'm_leg1');
+      if (!leg || leg.apiKey !== 'sk-local-entry-only-111') throw new Error('补缺包丢失旧条目密钥');
+      if (sandbox.localStorage.getItem('phymathia_model_group_keys') === null) throw new Error('POST 失败不应先擦旧组密钥');
+      if (!(sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) throw new Error('POST 失败不应先擦旧条目明文');
+      // 恢复后重试成功 → 本地明文清除
+      postFail = false; posts.length = 0;
+      reset(); sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (!posts.length) throw new Error('刷新后未重试补缺上送');
+      if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) throw new Error('补缺成功后应清除旧组密钥键');
+      if ((sandbox.localStorage.getItem('phymathia_user_models') || '').includes('sk-local-entry-only-111')) throw new Error('补缺成功后不应残留明文条目密钥');
+      // 服务端已有钥：不覆盖、直接清本地旧明文
+      sandbox.localStorage.setItem('phymathia_model_group_keys', JSON.stringify({ deepseek: 'sk-local-group-old-777' }));
+      sandbox.localStorage.setItem('phymathia_user_models', JSON.stringify([
+        { id: 'm_leg1', provider: 'deepseek', model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com', apiKey: 'sk-local-entry-old-777' },
+      ]));
+      posts.length = 0;
+      reset(); sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (posts.length) throw new Error('服务端已有钥时不应再上送本地旧明文');
+      if (sandbox.localStorage.getItem('phymathia_model_group_keys') !== null) throw new Error('服务端已有组钥应清本地旧明文');
+    } finally { sandbox.window.confirm = origConfirm; sandbox.fetch = origFetch; cleanup(); reset(); sandbox.loadUserModels(); }
+    return true;
+  });
+  await drain();
+
+  check('models-sync #640：改 base_url 后上传失败，主聊天发送前先补传配置（失败不卡发送/成功清脏）', async () => {
+    cleanup(); reset();
+    const origFetch = sandbox.fetch;
+    let rev = 4;
+    let serverModels = [{ id: 'm640', provider: 'openai', model: 'gpt-4o-mini', baseUrl: 'https://old.example.com/v1', hasKey: true, keySource: 'model', keyHint: '****-1234' }];
+    const mkCfg = () => ({
+      ok: true, revision: rev, scope: 'machine', updatedAt: 100 + rev,
+      userModels: serverModels.map(m => ({ ...m })), modelGroupKeys: {}, groupKeyStatus: {},
+      activeModels: { agent_model: 'm640' }, disabledProviders: {},
+    });
+    let postMode = 'fail';
+    const calls = [];
+    const postedBodies = [];
+    sandbox.fetch = async (url, opts = {}) => {
+      const method = String(opts.method || 'GET').toUpperCase();
+      const u = String(url);
+      if (u.includes('/api/models/config')) {
+        calls.push(method + ' /api/models/config');
+        if (method === 'GET') return { ok: true, status: 200, json: async () => mkCfg() };
+        const body = JSON.parse(opts.body || '{}');
+        postedBodies.push(body);
+        if (postMode === 'fail') return { ok: false, status: 503, json: async () => ({ detail: 'unavailable' }) };
+        if (body.baseRevision !== rev) return { ok: false, status: 409, json: async () => ({ ok: false, error: 'revision_conflict', config: mkCfg() }) };
+        rev += 1;
+        const up = (body.userModels || []).find(x => x.id === 'm640');
+        serverModels = serverModels.map(m => m.id === 'm640' ? { ...m, baseUrl: up ? up.baseUrl : m.baseUrl } : m);
+        return { ok: true, status: 200, json: async () => mkCfg() };
+      }
+      if (u.includes('/api/models/chat')) {
+        calls.push(method + ' /api/models/chat');
+        return { ok: true, status: 200, json: async () => ({ choices: [] }) };
+      }
+      return origFetch(url, opts);
+    };
+    try {
+      sandbox.loadUserModels();
+      await sandbox.syncModelsConfigFromServer();
+      if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('初始不应 dirty');
+      sandbox.updateUserModel('m640', { baseUrl: 'https://new.example.com/v1' });
+      if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('改 base_url 后应置脏');
+      const model = sandbox.getModelById('m640');
+      if (!model || model.baseUrl !== 'https://new.example.com/v1') throw new Error('改后条目应带新 base_url');
+      // 第一次发送：补传失败也照常把聊天发出去（不卡死），顺序＝先补传再聊天
+      calls.length = 0; postedBodies.length = 0; postMode = 'fail';
+      await sandbox.proxyChatWithModel(model, { messages: [] });
+      if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
+        throw new Error('应先补传配置再发聊天，实际顺序: ' + calls.join(' | '));
+      }
+      if (!(postedBodies[0].userModels || []).some(m => m.id === 'm640' && m.baseUrl === 'https://new.example.com/v1')) {
+        throw new Error('补传包未带新 base_url: ' + JSON.stringify(postedBodies[0]));
+      }
+      if (!vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传失败后应保持脏标记以便下次重试');
+      if (String(serverModels[0].baseUrl) !== 'https://old.example.com/v1') throw new Error('桩服务端失败时不应落新地址');
+      // 第二次发送：补传成功（服务端落新地址）后才发聊天
+      calls.length = 0; postedBodies.length = 0; postMode = 'ok';
+      await sandbox.proxyChatWithModel(model, { messages: [] });
+      if (calls.join(' | ') !== 'POST /api/models/config | POST /api/models/chat') {
+        throw new Error('第二次发送应先补传再聊天，实际顺序: ' + calls.join(' | '));
+      }
+      if (String(serverModels[0].baseUrl) !== 'https://new.example.com/v1') throw new Error('补传成功后服务端应落新 base_url');
+      if (vm.runInContext('_modelsBaseUrlDirty', sandbox)) throw new Error('补传成功后脏标记应清除');
+      if (sandbox.localStorage.getItem('phymathia_models_revision') !== String(rev)) throw new Error('补传成功后本地 revision 应回写服务端 revision');
+    } finally { sandbox.fetch = origFetch; cleanup(); reset(); sandbox.loadUserModels(); }
+    return true;
+  });
+  await drain();
+
+  check('models-sync 步骤 06：直发链路接线保留，预览页删除客户端推配置旁路（静态）', () => {
+    const expectGuardBeforeFetch = (src, fetchNeedle, label, expectedCount) => {
+      let from = 0;
+      let count = 0;
+      while (true) {
+        const idx = src.indexOf(fetchNeedle, from);
+        if (idx < 0) break;
+        count++;
+        const before = src.slice(Math.max(0, idx - 600), idx);
+        if (!before.includes('await syncModelsConfigBeforeSend()')) {
+          throw new Error(label + ' 第 ' + count + ' 处 ' + fetchNeedle + ' 前缺 await syncModelsConfigBeforeSend()');
+        }
+        from = idx + fetchNeedle.length;
+      }
+      if (count !== expectedCount) throw new Error(label + ' 直发请求应有 ' + expectedCount + ' 处，实际 ' + count);
+    };
+    const modelsSrc = readJs('src/static/js/models.js');
+    if (!modelsSrc.includes('async function syncModelsConfigBeforeSend()')) throw new Error('models.js 缺 syncModelsConfigBeforeSend');
+    const proxyIdx = modelsSrc.indexOf('async function proxyChatWithModel(');
+    if (proxyIdx < 0 || !modelsSrc.slice(proxyIdx, proxyIdx + 300).includes('await syncModelsConfigBeforeSend();')) {
+      throw new Error('proxyChatWithModel 未接 syncModelsConfigBeforeSend');
+    }
+    expectGuardBeforeFetch(readJs('src/static/js/quiz-ai.js'), "fetch('/api/models/chat'", 'quiz-ai.js', 2);
+    expectGuardBeforeFetch(readJs('src/static/js/quiz-ui.js'), "fetch('/api/models/chat'", 'quiz-ui.js', 2);
+    expectGuardBeforeFetch(readJs('src/static/js/harness-run.js'), 'fetch(HARNESS_API', 'harness-run.js', 1);
+    // 预览页：A-7 删除 previewEnsureModelsSynced 客户端时间戳推配置旁路
+    const preview = readJs('src/static/js/viz-preview-phi.js');
+    if (preview.includes('previewEnsureModelsSynced')) throw new Error('预览页仍残留 previewEnsureModelsSynced 旁路');
+    if (preview.includes('phymathia_models_synced_at')) throw new Error('预览页仍残留时间戳同步戳逻辑');
+    const pIdx = preview.indexOf('window.proxyChatWithModel = async function');
+    if (pIdx < 0) throw new Error('预览页缺 proxyChatWithModel');
+    if (preview.slice(pIdx, pIdx + 500).includes('previewEnsureModelsSynced')) throw new Error('预览页发送前仍调补传旁路');
+    return true;
+  });
+  await drain();
 }

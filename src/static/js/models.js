@@ -260,6 +260,19 @@ const MODEL_PRESETS = {
 window.MODEL_PRESETS = MODEL_PRESETS;
 
 const MODELS_STORAGE_KEY = 'phymathia_user_models';
+// 步骤 06 方案甲：模型配置与密钥是本机共享层——本地显示缓存走「全机共享物理键」，
+// 绕过 config.js 的账号前缀垫片（否则非 default 账号各存一份缓存互相推盖）。
+// 旧版按账号命名空间遗留的明文密钥仍经垫片 localStorage 读取，只在补缺迁移时上送。
+const MODELS_REVISION_KEY = 'phymathia_models_revision';
+function _modelsRawLs() {
+  try { return (typeof _RAW_LS !== 'undefined' && _RAW_LS) ? _RAW_LS : localStorage; }
+  catch (e) { return localStorage; }
+}
+function _modelsLsGet(key) { try { return _modelsRawLs().getItem(key); } catch (e) { return null; } }
+function _modelsLsSet(key, value) { try { _modelsRawLs().setItem(key, String(value)); } catch (e) {} }
+function _modelsLsRemove(key) { try { _modelsRawLs().removeItem(key); } catch (e) {} }
+// 供备份导出等模块读取全机共享模型缓存（非 default 账号也能读到同一份）
+window.phyModelsLsGet = _modelsLsGet;
 // 密钥后端代管（2026-12-27）：localStorage 与前端持久状态不再保存明文 apiKey/组密钥；
 // 浏览器端只保留服务端下发的脱敏状态（hasKey/keySource/keyHint/groupKeyStatus），
 // 用户本次新输入的明文仅暂存于内存 _pendingEntryKeys/_pendingGroupKeys，POST 成功后即刻清除。
@@ -342,7 +355,7 @@ function loadGroupKeys() {
 
 function loadDisabledProviders() {
   try {
-    const parsed = JSON.parse(localStorage.getItem(MODEL_DISABLED_PROVIDERS_STORAGE) || '{}');
+    const parsed = JSON.parse(_modelsLsGet(MODEL_DISABLED_PROVIDERS_STORAGE) || '{}');
     modelDisabledProviders = (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
       ? Object.fromEntries(Object.entries(parsed).filter(([, v]) => v === true))
       : {};
@@ -364,12 +377,13 @@ function getGroupKey(provider) {
 //  · 非空新密钥只暂存 _pendingGroupKeys[provider] 等待 POST 上送，绝不落 localStorage
 //  · 空串＝显式清空：记 provider 进 clearKeys，服务端仅删该组密钥，单条目自有钥不受影响
 function saveGroupKey(provider, key) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return; }
   const p = String(provider || '').trim();
   if (!p) return;
   const next = String(key == null ? '' : key).trim();
   if (next) {
     _pendingGroupKeys[p] = next;
-    _pendingModelKeyClears = _pendingModelKeyClears.filter(x => x !== p);
+    _pendingProviderKeyClears = _pendingProviderKeyClears.filter(x => x !== p);
     modelGroupKeyStatus[p] = { hasKey: true, keyHint: '' };
     for (const cfg of userModelConfigs) {
       if (cfg.provider !== p) continue;
@@ -380,7 +394,7 @@ function saveGroupKey(provider, key) {
     }
   } else {
     delete _pendingGroupKeys[p];
-    _markModelKeyCleared(p);
+    _markProviderKeyCleared(p);
     modelGroupKeyStatus[p] = { hasKey: false, keyHint: '' };
     for (const cfg of userModelConfigs) {
       if (cfg.provider !== p) continue;
@@ -401,6 +415,7 @@ function saveGroupKey(provider, key) {
       localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE);
     }
   } catch (e) {}
+  _markModelsPending();
   saveUserModels();
   _refreshGroupKeyBadges(p);
 }
@@ -551,7 +566,7 @@ function _thinkingDisplayValue(current, entries) {
 function loadUserModels() {
   _legacyLocalEntryKeys = {};
   try {
-    const raw = localStorage.getItem(MODELS_STORAGE_KEY);
+    const raw = _modelsLsGet(MODELS_STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     userModelConfigs = Array.isArray(parsed) ? parsed.filter(m => m && typeof m === 'object').map(m => {
       if (typeof m.apiKey === 'string' && m.apiKey.trim() && m.id) {
@@ -560,6 +575,20 @@ function loadUserModels() {
       return _stripModelApiKey(m);
     }) : [];
   } catch { userModelConfigs = []; }
+  // 当前账号命名空间里旧版遗留的明文条目钥（共享缓存里没有，经垫片单独捕获）
+  try {
+    const legacyRaw = localStorage.getItem(MODELS_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw);
+      if (Array.isArray(legacyParsed)) {
+        for (const m of legacyParsed) {
+          if (m && typeof m === 'object' && m.id && typeof m.apiKey === 'string' && m.apiKey.trim()) {
+            if (!_legacyLocalEntryKeys[m.id]) _legacyLocalEntryKeys[m.id] = m.apiKey.trim();
+          }
+        }
+      }
+    }
+  } catch (e) {}
   loadGroupKeys();
   loadDisabledProviders();
 }
@@ -575,107 +604,169 @@ function _persistSanitizedModelsToLocal() {
     // 否则一旦迁移 POST 失败，刷新后旧密钥会永久丢失。
     if (_hasPendingLegacyLocalKeys()) return;
     const clean = userModelConfigs.map(_stripModelApiKey);
-    localStorage.setItem(MODELS_STORAGE_KEY, JSON.stringify(clean));
-    localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE);
+    _modelsLsSet(MODELS_STORAGE_KEY, JSON.stringify(clean));
+    _modelsLsRemove(MODEL_GROUP_KEYS_STORAGE);
+    try { localStorage.removeItem(MODEL_GROUP_KEYS_STORAGE); } catch (e) {}
   } catch (e) {}
 }
 
 function saveUserModels() {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return;
   _persistSanitizedModelsToLocal();
   scheduleModelsSync();
 }
 
-// ====== 模型配置服务端同步（T284，2026-10-11） ======
-// 真相源＝服务端按账号落盘的 models.json（GET/POST /api/models/config，整包读写）；
-// localStorage 镜像只当缓存与离线兜底。此前配置只存浏览器——换端口/换主机名打开、
-// 清浏览器数据、无痕窗口、多账号切命名空间，任一事件都表现为「配置全丢」（用户实报）。
-// 冲突解决＝非密钥字段按服务端 updatedAt 新盖旧（时间戳由服务端打，不信客户端时钟）。
-// 密钥不吃这套：服务端按 id 合并，缺钥、条目从 payload 消失都只当旧快照、原钥保留，
-// 只有 clearKeys 点名才删；读写整段在服务端加锁串行，旧标签页的整包上传抹不掉
-// 新标签页刚填的钥。
-// 剩余已知竞态（刻意接受）：非密钥字段两标签页同时编辑，后上传者整包覆盖——
-// 挂起未上传时 visibilitychange 拉取会跳过，正常「切走再切回」即对齐。
+// ====== 模型配置服务端同步（T284 → 2026-12-31 步骤 06 方案甲 / D5-3） ======
+// 真相源＝本机共享 `<data-dir>/models.json` 与 `<data-dir>/auth.json`（服务端单一裁判，
+// 全机共享，切学习档案不换配置/Key）。版本模型：服务端单调递增 revision；写请求带
+// baseRevision，冲突 409 回最新 canonical 配置，前端重拉后只重放本次改动的字段/条目。
+// 废除旧规则：不再按 updatedAt/Date.now() 比大小、不写乐观时间戳、GET 失败/服务端空
+// 绝不自动整包 push。localStorage 只作全机共享显示缓存（新明文 Key 仍只活内存）。
 const MODELS_CONFIG_SYNC_PATH = '/api/models/config';
-const MODELS_SYNCED_AT_KEY = 'phymathia_models_synced_at';
 let _modelsSyncTimer = null;
 let _modelsSyncInflight = false;
 let _modelsSyncPromise = null;
 let _modelsBaseUrlDirty = false;
 let _modelsDirtyAfterInflight = false;
-let _modelsSyncedAt = 0; // 服务端最后确认的 updatedAt（上传成功或采纳服务端时推进）
-// 显式清空清单（2026-10-24 立，2026-11-20 并发修复后口径不变）：服务端整包上传的
-// 密钥是**合并**语义——缺钥＝不知道，条目从 payload 消失也只当旧快照，原钥一律保留。
-// 所以「人主动把钥清空」必须单独点名，否则清不掉（且会被回包补回来）。
-// 这份清单随下一次整包上传发出，成功才销账（失败＝403 只读查阅/离线，留着下次）。
+let _modelsRevision = 0; // 服务端确认的 revision（唯一版本凭据）
+let _modelsPendingEpoch = 0; // 每次本地改动 +1：回包时判断发送后是否又有新改动
+// 本次改动集合（409 重拉后只重放这些，不拿旧整包快照盖掉别人改的条目）
+const _pendingModelUpserts = new Set();
+const _pendingModelDeletes = new Set();
+let _pendingActiveModels = false;
+let _pendingDisabledProviders = false;
+// 显式清空清单：条目钥与供应商组钥拆开（clearModelIds / clearProviderKeys），
+// 消除「模型 id 与 provider 同名」被双滤误删；成功才销账（失败留着下次重试）。
 let _pendingModelKeyClears = [];
+let _pendingProviderKeyClears = [];
+function _markModelsPending() { _modelsPendingEpoch++; }
 function _markModelKeyCleared(id) {
   const mid = String(id || '');
   if (!mid) return;
   if (!_pendingModelKeyClears.includes(mid)) _pendingModelKeyClears.push(mid);
 }
-
-// 纯函数（冒烟直测）：给定服务端时间戳与本地状态，决定同步动作。
-// serverTs<=0＝服务端还没有存档：本地有数据就整体上传（首启迁移／服务端存档丢失自愈）。
-function _modelsSyncAction(serverTs, localTs, localHas) {
-  if (!(serverTs > 0)) return localHas ? 'push' : 'none';
-  if (!localHas) return 'adopt';
-  return serverTs >= localTs ? 'adopt' : 'push';
+function _markProviderKeyCleared(provider) {
+  const p = String(provider || '');
+  if (!p) return;
+  if (!_pendingProviderKeyClears.includes(p)) _pendingProviderKeyClears.push(p);
+}
+function _hasPendingModelsSync() {
+  return _pendingModelUpserts.size > 0 || _pendingModelDeletes.size > 0
+    || _pendingActiveModels || _pendingDisabledProviders
+    || _pendingModelKeyClears.length > 0 || _pendingProviderKeyClears.length > 0
+    || Object.keys(_pendingEntryKeys).length > 0 || Object.keys(_pendingGroupKeys).length > 0;
+}
+function _toastModelsConflict() {
+  try {
+    if (typeof showToast === 'function') showToast('模型配置已被其他页面更新，请重试', 4000);
+  } catch (e) {}
 }
 
-function _localModelsHasAny() {
-  return userModelConfigs.length > 0
-    || Object.keys(_pendingGroupKeys).some(k => _pendingGroupKeys[k])
-    || Object.keys(_legacyLocalGroupKeys).some(k => _legacyLocalGroupKeys[k])
-    || Object.keys(activeModels).some(k => activeModels[k])
-    || Object.keys(modelDisabledProviders).length > 0;
-}
-
+// 本次改动增量包：只发改动的条目/字段（baseRevision 存在即增量模式）。
 function _modelsSyncBlob() {
-  const modelsForPost = userModelConfigs.map(cfg => {
+  const modelsForPost = [];
+  for (const cfg of userModelConfigs) {
+    if (!cfg || !cfg.id || !_pendingModelUpserts.has(cfg.id)) continue;
     const clean = _stripModelApiKey(cfg);
-    if (cfg && cfg.id && _pendingEntryKeys[cfg.id]) {
-      return { ...clean, apiKey: _pendingEntryKeys[cfg.id] };
-    }
-    return clean;
-  });
+    if (_pendingEntryKeys[cfg.id]) clean.apiKey = _pendingEntryKeys[cfg.id];
+    modelsForPost.push(clean);
+  }
   const groupKeysForPost = {};
   for (const [p, k] of Object.entries(_pendingGroupKeys)) {
     if (typeof k === 'string' && k.trim()) groupKeysForPost[p] = k.trim();
   }
-  return {
+  const payload = {
+    baseRevision: _modelsRevision,
     userModels: modelsForPost,
     modelGroupKeys: groupKeysForPost,
-    activeModels: activeModels,
-    disabledProviders: modelDisabledProviders,
-    clearKeys: _pendingModelKeyClears.slice(),
+    clearModelIds: _pendingModelKeyClears.slice(),
+    clearProviderKeys: _pendingProviderKeyClears.slice(),
   };
+  if (_pendingModelDeletes.size > 0) payload.deleteModelIds = Array.from(_pendingModelDeletes);
+  if (_pendingActiveModels) payload.activeModels = activeModels;
+  if (_pendingDisabledProviders) payload.disabledProviders = modelDisabledProviders;
+  return payload;
 }
 
-// 服务端回包状态对齐（Config API v2）：不再回传明文，仅同步脱敏后的 hasKey/keySource/keyHint/groupKeyStatus。
-function _applyServerKeyMerge(data) {
-  if (!data || typeof data !== 'object') return false;
-  const mStatus = data.modelKeyStatus;
-  const gStatus = data.groupKeyStatus;
-  let changed = false;
-  if (gStatus && typeof gStatus === 'object') {
-    modelGroupKeyStatus = { ...gStatus };
-    changed = true;
+// 服务端 canonical 配置 → 内存＋共享显示缓存（无本地挂起改动时整体采纳）。
+function _adoptCanonical(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  if (Array.isArray(cfg.userModels)) {
+    userModelConfigs = cfg.userModels.filter(m => m && typeof m === 'object').map(_stripModelApiKey);
   }
-  if (mStatus && typeof mStatus === 'object') {
-    for (const cfg of userModelConfigs) {
-      if (!cfg || !cfg.id) continue;
-      const st = mStatus[cfg.id];
-      if (!st || typeof st !== 'object') continue;
-      if (cfg.hasKey !== !!st.hasKey || cfg.keySource !== (st.keySource || null) || cfg.keyHint !== (st.keyHint || '')) {
-        cfg.hasKey = !!st.hasKey;
-        cfg.keySource = st.keySource || null;
-        cfg.keyHint = st.keyHint || '';
-        changed = true;
-      }
-    }
+  if (cfg.groupKeyStatus && typeof cfg.groupKeyStatus === 'object') {
+    modelGroupKeyStatus = { ...cfg.groupKeyStatus };
+  } else {
+    modelGroupKeyStatus = {};
   }
-  if (!changed) return false;
-  _persistSanitizedModelsToLocal();
+  if (cfg.activeModels && typeof cfg.activeModels === 'object') activeModels = { ...cfg.activeModels };
+  if (cfg.disabledProviders && typeof cfg.disabledProviders === 'object' && !Array.isArray(cfg.disabledProviders)) {
+    modelDisabledProviders = { ...cfg.disabledProviders };
+  }
+  _modelsRevision = Number(cfg.revision) || 0;
+  try {
+    _persistSanitizedModelsToLocal();
+    _modelsLsSet('phymathia_active_models', JSON.stringify(activeModels));
+    _modelsLsSet(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders));
+    _modelsLsSet(MODELS_REVISION_KEY, String(_modelsRevision));
+  } catch (e) {}
+  return true;
+}
+
+// 兼容旧冒烟/调用名：采纳服务端 blob 并镜像本地
+function _adoptModelsConfig(blob) {
+  return _adoptCanonical(blob);
+}
+
+// 409 重拉或发送后又有新改动：以最新 canonical 为底，把当前挂起改动叠上去，
+// 只重放本次实际改动的条目/字段（不拿旧整包快照重盖别人改的条目）。
+function _adoptCanonicalWithPending(cfg) {
+  if (!cfg || typeof cfg !== 'object') return false;
+  const serverModels = Array.isArray(cfg.userModels)
+    ? cfg.userModels.filter(m => m && typeof m === 'object').map(_stripModelApiKey)
+    : [];
+  const serverById = new Map();
+  for (const m of serverModels) { if (m && m.id) serverById.set(m.id, m); }
+  for (const id of _pendingModelDeletes) serverById.delete(id);
+  const localById = new Map();
+  for (const m of userModelConfigs) { if (m && m.id) localById.set(m.id, m); }
+  for (const id of _pendingModelUpserts) {
+    const local = localById.get(id);
+    if (local) serverById.set(id, { ...(serverById.get(id) || {}), ..._stripModelApiKey(local) });
+  }
+  const merged = [];
+  const seen = new Set();
+  for (const m of serverModels) {
+    const id = m && m.id;
+    if (!id || seen.has(id) || !serverById.has(id)) continue;
+    merged.push(serverById.get(id));
+    seen.add(id);
+  }
+  for (const [id, m] of serverById) {
+    if (!seen.has(id)) { merged.push(m); seen.add(id); }
+  }
+  userModelConfigs = merged;
+  _modelsRevision = Number(cfg.revision) || 0;
+  if (cfg.groupKeyStatus && typeof cfg.groupKeyStatus === 'object') {
+    modelGroupKeyStatus = { ...cfg.groupKeyStatus };
+  }
+  if (!_pendingActiveModels && cfg.activeModels && typeof cfg.activeModels === 'object') {
+    activeModels = { ...cfg.activeModels };
+  }
+  if (!_pendingDisabledProviders && cfg.disabledProviders && typeof cfg.disabledProviders === 'object'
+      && !Array.isArray(cfg.disabledProviders)) {
+    modelDisabledProviders = { ...cfg.disabledProviders };
+  }
+  try {
+    _persistSanitizedModelsToLocal();
+    _modelsLsSet('phymathia_active_models', JSON.stringify(activeModels));
+    _modelsLsSet(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders));
+    _modelsLsSet(MODELS_REVISION_KEY, String(_modelsRevision));
+  } catch (e) {}
+  return true;
+}
+
+function _refreshModelsUiAfterAdopt() {
   try {
     const active = document.activeElement;
     if (!active || !active.classList || !active.classList.contains('model-group-key')) {
@@ -684,84 +775,97 @@ function _applyServerKeyMerge(data) {
     }
     for (const provider of Object.keys(modelGroupKeyStatus)) _refreshGroupKeyBadges(provider);
   } catch (e) {}
-  return true;
-}
-
-// 服务端 blob → 内存＋本地脱敏镜像。返回是否采纳。
-function _adoptModelsConfig(blob) {
-  if (!blob || typeof blob !== 'object') return false;
-  _pendingModelKeyClears = [];
-  if (Array.isArray(blob.userModels)) {
-    userModelConfigs = blob.userModels.filter(m => m && typeof m === 'object').map(_stripModelApiKey);
-  }
-  if (blob.groupKeyStatus && typeof blob.groupKeyStatus === 'object') {
-    modelGroupKeyStatus = { ...blob.groupKeyStatus };
-  } else {
-    modelGroupKeyStatus = {};
-  }
-  if (blob.activeModels && typeof blob.activeModels === 'object') activeModels = { ...blob.activeModels };
-  if (blob.disabledProviders && typeof blob.disabledProviders === 'object' && !Array.isArray(blob.disabledProviders)) {
-    modelDisabledProviders = { ...blob.disabledProviders };
-  }
-  try {
-    _persistSanitizedModelsToLocal();
-    localStorage.setItem('phymathia_active_models', JSON.stringify(activeModels));
-    localStorage.setItem(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders));
-  } catch (e) {}
-  return true;
-}
-
-function _stampSynced(ts) {
-  _modelsSyncedAt = Number(ts) || 0;
-  try { localStorage.setItem(MODELS_SYNCED_AT_KEY, String(_modelsSyncedAt)); } catch (e) {}
 }
 
 function scheduleModelsSync(delay = 400) {
-  // 乐观打点：改动一发生就推进本地同步戳。本应用服务端就在本机（同一时钟），
-  // 浏览器时间戳与服务端时间戳可直接比较——删/改模型后立刻关页，下次启动按
-  // 「本地较新→补传」走，不会被「服务端较新→采纳」回滚；上传成功后本戳被
-  // 服务端回戳覆盖为真相值。
-  _stampSynced(Date.now() / 1000);
   clearTimeout(_modelsSyncTimer);
   _modelsSyncTimer = setTimeout(() => { _modelsSyncTimer = null; flushModelsSync(); }, delay);
 }
 
+function _confirmSentPending(sent, sentBodyEntryIds) {
+  for (const [id, k] of Object.entries(sent.entryKeys)) {
+    if (sentBodyEntryIds.has(id) && _pendingEntryKeys[id] === k) delete _pendingEntryKeys[id];
+  }
+  for (const [p, k] of Object.entries(sent.groupKeys)) {
+    if (_pendingGroupKeys[p] === k) delete _pendingGroupKeys[p];
+  }
+  if (_modelsPendingEpoch === sent.epoch) {
+    for (const id of sent.upserts) _pendingModelUpserts.delete(id);
+    for (const id of sent.deletes) _pendingModelDeletes.delete(id);
+    _pendingModelKeyClears = _pendingModelKeyClears.filter(x => !sent.modelClears.includes(x));
+    _pendingProviderKeyClears = _pendingProviderKeyClears.filter(x => !sent.providerClears.includes(x));
+    if (sent.active) _pendingActiveModels = false;
+    if (sent.disabled) _pendingDisabledProviders = false;
+  }
+}
+
 async function flushModelsSync() {
   if (_modelsSyncInflight) { _modelsDirtyAfterInflight = true; return false; }
+  if (!_hasPendingModelsSync()) return true;
   _modelsSyncInflight = true;
-  const sentClears = _pendingModelKeyClears.slice();
-  const sentEntryKeys = { ..._pendingEntryKeys };
-  const sentGroupKeys = { ..._pendingGroupKeys };
-  const payload = _modelsSyncBlob();
-  const sentBodyEntryIds = new Set(payload.userModels.filter(m => m && m.id && m.apiKey).map(m => m.id));
+  const sent = {
+    epoch: _modelsPendingEpoch,
+    upserts: new Set(_pendingModelUpserts),
+    deletes: new Set(_pendingModelDeletes),
+    entryKeys: { ..._pendingEntryKeys },
+    groupKeys: { ..._pendingGroupKeys },
+    modelClears: _pendingModelKeyClears.slice(),
+    providerClears: _pendingProviderKeyClears.slice(),
+    active: _pendingActiveModels,
+    disabled: _pendingDisabledProviders,
+  };
+  let payload = _modelsSyncBlob();
   const run = (async () => {
     let ok = false;
+    let attempts = 0;
     try {
-      const resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (resp.ok) {
-        ok = true;
-        _modelsBaseUrlDirty = false;
-        // 只销「本次确实随包发出」的键，未装进包里的暂存键保留以便重试
-        for (const [id, k] of Object.entries(sentEntryKeys)) {
-          if (sentBodyEntryIds.has(id) && _pendingEntryKeys[id] === k) delete _pendingEntryKeys[id];
+      while (attempts < 3) {
+        attempts += 1;
+        const sentBodyEntryIds = new Set(payload.userModels.filter(m => m && m.id && m.apiKey).map(m => m.id));
+        let resp = null;
+        try {
+          resp = await fetch(MODELS_CONFIG_SYNC_PATH, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+        } catch (e) { break; }
+        if (resp.ok) {
+          ok = true;
+          _modelsBaseUrlDirty = false;
+          const data = await resp.json().catch(() => null);
+          _confirmSentPending(sent, sentBodyEntryIds);
+          if (_modelsPendingEpoch !== sent.epoch) _modelsDirtyAfterInflight = true;
+          const cfg = (data && data.config) ? data.config : data;
+          if (cfg && typeof cfg === 'object') {
+            if (_modelsPendingEpoch === sent.epoch) _adoptCanonical(cfg);
+            else _adoptCanonicalWithPending(cfg);
+            _refreshModelsUiAfterAdopt();
+          }
+          break;
         }
-        for (const [p, k] of Object.entries(sentGroupKeys)) {
-          if (Object.prototype.hasOwnProperty.call(payload.modelGroupKeys, p) && _pendingGroupKeys[p] === k) delete _pendingGroupKeys[p];
+        if (resp.status === 409) {
+          const data = await resp.json().catch(() => null);
+          const cfg = data && (data.config || data);
+          if (!cfg || typeof cfg !== 'object') break;
+          // 重拉最新 canonical，把本次挂起改动叠上去再提交（只重放本次改动）
+          _adoptCanonicalWithPending(cfg);
+          _refreshModelsUiAfterAdopt();
+          if (attempts >= 3) { _toastModelsConflict(); break; }
+          payload = _modelsSyncBlob();
+          continue;
         }
-        const data = await resp.json().catch(() => null);
-        if (data && typeof data.updatedAt === 'number') _stampSynced(data.updatedAt);
-        _applyServerKeyMerge(data);
-        _pendingModelKeyClears = _pendingModelKeyClears.filter(id => !sentClears.includes(id));
+        break;
       }
-    } catch (e) {
     } finally {
       _modelsSyncInflight = false;
       _modelsSyncPromise = null;
-      if (_modelsDirtyAfterInflight) { _modelsDirtyAfterInflight = false; scheduleModelsSync(0); }
+      // 只在「发送期间又有新改动」时立刻续传；失败保留 pending 等下次用户改动或
+      // 发送前补传（ensureModelsSynced）再试，绝不在离线时 0ms 无限重试。
+      if (_modelsDirtyAfterInflight) {
+        _modelsDirtyAfterInflight = false;
+        scheduleModelsSync(0);
+      }
     }
     return ok;
   })();
@@ -792,53 +896,79 @@ async function syncModelsConfigBeforeSend() {
   try { await ensureModelsSynced(); } catch (e) {}
 }
 
-// 一次性安全迁移：仅当服务端对应位置缺钥时才上送旧版 localStorage 明文，
-// 且只在 POST 成功后才清除本地明文并打迁移标记（避免覆盖服务端新钥或迁移中途丢钥）。
-async function _migrateLegacyLocalKeysIfNeeded(serverBlob) {
+function _legacyKeyPromptHint(key) {
+  const text = String(key || '').trim();
+  if (!text) return '';
+  return text.length < 8 ? '已配置' : '****' + text.slice(-4);
+}
+
+// A-7：旧 localStorage 明文密钥迁移改为「补缺上送」——不再由 serverTs=0 或同步戳触发。
+// 仅当共享配置已初始化、对应条目/供应商服务端缺钥、且当前账号命名空间确有遗留明文时，
+// 经一次性明确提示（显示条目/供应商＋掩码尾号）后补缺上送；服务端已有钥不覆盖，
+// POST 成功才擦本地明文，失败保留重试。
+async function _maybeMigrateLegacyLocalKeys(serverBlob) {
   const hasLegacyEntries = Object.keys(_legacyLocalEntryKeys).length > 0;
   const hasLegacyGroups = Object.keys(_legacyLocalGroupKeys).length > 0;
-  if (!hasLegacyEntries && !hasLegacyGroups) return;
+  if (!hasLegacyEntries && !hasLegacyGroups) return false;
   const serverModels = (serverBlob && Array.isArray(serverBlob.userModels)) ? serverBlob.userModels : [];
+  const serverInitialized = Number(serverBlob && serverBlob.revision) > 0 || serverModels.length > 0;
+  if (!serverInitialized) return false; // 共享配置尚未初始化：不自动上送
   const serverById = new Map(serverModels.filter(m => m && m.id).map(m => [m.id, m]));
   const serverGroupStatus = (serverBlob && serverBlob.groupKeyStatus && typeof serverBlob.groupKeyStatus === 'object')
     ? serverBlob.groupKeyStatus : {};
-  let needUpload = false;
-  // 只迁移当前 userModelConfigs 里还存在的条目：adopt 服务端列表后本地独有条目已被移除，
-  // 其旧钥不会随包发出（_modelsSyncBlob 只遍历 userModelConfigs），绝不能塞进 _pendingEntryKeys 后当已迁移清掉。
   const localIds = new Set(userModelConfigs.filter(m => m && m.id).map(m => m.id));
+  const planEntries = [];
   for (const [id, k] of Object.entries(_legacyLocalEntryKeys)) {
     if (!localIds.has(id)) continue;
     const sm = serverById.get(id);
-    if (!sm || sm.keySource !== 'model') {
-      if (!_pendingEntryKeys[id]) _pendingEntryKeys[id] = k;
-      needUpload = true;
-    }
+    if (sm && sm.keySource === 'model') continue; // 服务端已有条目钥：不覆盖
+    const cfg = userModelConfigs.find(m => m && m.id === id);
+    planEntries.push({ id, key: k, label: (cfg && (cfg.label || cfg.model)) || id, hint: _legacyKeyPromptHint(k) });
   }
+  const planGroups = [];
   for (const [p, k] of Object.entries(_legacyLocalGroupKeys)) {
-    if (!(serverGroupStatus[p] && serverGroupStatus[p].hasKey)) {
-      if (!_pendingGroupKeys[p]) _pendingGroupKeys[p] = k;
-      needUpload = true;
-    }
+    if (serverGroupStatus[p] && serverGroupStatus[p].hasKey) continue; // 服务端已有组钥：不覆盖
+    planGroups.push({ provider: p, key: k, hint: _legacyKeyPromptHint(k) });
   }
-  let didFlush = false;
-  if (needUpload) {
-    const flushed = await flushModelsSync();
-    if (!flushed) return false; // 失败时保留旧 localStorage 以便下次重试
-    didFlush = true;
+  if (!planEntries.length && !planGroups.length) {
+    _legacyLocalEntryKeys = {};
+    _legacyLocalGroupKeys = {};
+    _persistSanitizedModelsToLocal();
+    try { localStorage.setItem(MODEL_KEY_MIGRATION_DONE_KEY, '1'); } catch (e) {}
+    return false;
   }
+  const lines = [];
+  for (const item of planEntries) lines.push('· 模型「' + item.label + '」的密钥 ' + item.hint);
+  for (const item of planGroups) lines.push('· 供应商「' + item.provider + '」的组密钥 ' + item.hint);
+  const message = '发现旧版本机保存的 API 密钥尚未进入本机共享密钥库：\n' + lines.join('\n')
+    + '\n\n是否补传到本机共享密钥库？（服务端已有密钥不会被覆盖）';
+  let confirmed = false;
+  try {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') confirmed = !!window.confirm(message);
+    else if (typeof confirm === 'function') confirmed = !!confirm(message);
+  } catch (e) { confirmed = false; }
+  if (!confirmed) return false; // 用户未确认：保留本地明文，不上送
+  for (const item of planEntries) {
+    if (!_pendingEntryKeys[item.id]) _pendingEntryKeys[item.id] = item.key;
+    _pendingModelUpserts.add(item.id);
+    _markModelsPending();
+  }
+  for (const item of planGroups) {
+    if (!_pendingGroupKeys[item.provider]) _pendingGroupKeys[item.provider] = item.key;
+    _markModelsPending();
+  }
+  const flushed = await flushModelsSync();
+  if (!flushed) return false; // 失败保留旧 localStorage 以便下次重试
   _legacyLocalEntryKeys = {};
   _legacyLocalGroupKeys = {};
   _persistSanitizedModelsToLocal();
   try { localStorage.setItem(MODEL_KEY_MIGRATION_DONE_KEY, '1'); } catch (e) {}
-  return didFlush;
+  return true;
 }
 
-// 启动对齐：服务端空＋本地有 → 首启迁移上传；服务端较新或本地空 → 采纳服务端；
-// 本地较新（上次上传没成）→ 补传。GET 失败静默＝保持本地镜像，行为与旧版一致。
+// 启动对齐（A-7）：只 GET 采纳服务端 canonical 配置；503 损坏或 GET 失败绝不 push。
 async function syncModelsConfigFromServer() {
-  try {
-    _modelsSyncedAt = Number(localStorage.getItem(MODELS_SYNCED_AT_KEY) || 0) || 0;
-  } catch (e) {}
+  _modelsRevision = Number(_modelsLsGet(MODELS_REVISION_KEY) || 0) || 0;
   let blob = null;
   let storageCorrupt = false;
   try {
@@ -847,33 +977,25 @@ async function syncModelsConfigFromServer() {
     else if (resp.status === 503) storageCorrupt = true;
   } catch (e) {}
   if (storageCorrupt) return;
-  const serverTs = blob && typeof blob === 'object' ? (Number(blob.updatedAt) || 0) : 0;
-  const action = _modelsSyncAction(serverTs, _modelsSyncedAt, _localModelsHasAny());
-  if (action === 'adopt') {
-    if (_adoptModelsConfig(blob)) _stampSynced(serverTs);
-  }
-  let migratedAndFlushed = false;
-  if (blob && typeof blob === 'object') {
-    migratedAndFlushed = !!(await _migrateLegacyLocalKeysIfNeeded(blob));
-  }
-  if (action === 'push' && !migratedAndFlushed) {
-    scheduleModelsSync(0);
-  }
+  if (!blob || typeof blob !== 'object') return;
+  _pendingModelKeyClears = [];
+  _pendingProviderKeyClears = [];
+  _adoptCanonical(blob);
+  try { await _maybeMigrateLegacyLocalKeys(blob); } catch (e) {}
 }
 
-// 切回标签页时对齐其他标签页的改动（本地有挂起上传就不拉，防把未上传改动盖掉）
+// 切回标签页时对齐其他标签页的改动（本地有挂起改动就不拉，防把未上传改动盖掉）
 async function refreshModelsIfServerNewer() {
-  if (_modelsSyncInflight || _modelsSyncTimer != null) return;
+  if (_modelsSyncInflight || _modelsSyncTimer != null || _hasPendingModelsSync()) return;
   let blob = null;
   try {
     const resp = await fetch(MODELS_CONFIG_SYNC_PATH, { cache: 'no-cache' });
     if (resp.ok) blob = await resp.json();
   } catch (e) {}
-  const serverTs = blob && typeof blob === 'object' ? (Number(blob.updatedAt) || 0) : 0;
-  if (serverTs > _modelsSyncedAt && _adoptModelsConfig(blob)) {
-    _stampSynced(serverTs);
-    renderModelSelects();
-    renderModelList();
+  if (!blob || typeof blob !== 'object') return;
+  const rev = Number(blob.revision) || 0;
+  if (rev !== _modelsRevision && _adoptCanonical(blob)) {
+    _refreshModelsUiAfterAdopt();
   }
 }
 
@@ -883,25 +1005,27 @@ if (typeof document !== 'undefined' && document.addEventListener) {
   });
 }
 
-// 导入备份等「绕过 save* 直写 localStorage」的通道：先用它把内存拉回最新，再 scheduleModelsSync(0)
+// 导入备份等通道：把内存拉回最新（共享缓存 + revision）
 function reloadModelsFromStorage() {
-  loadUserModels(); // 内含 loadDisabledProviders：供应商停用表一并拉回内存
+  loadUserModels();
   try {
-    const raw = localStorage.getItem('phymathia_active_models');
+    const raw = _modelsLsGet('phymathia_active_models');
     if (raw) activeModels = JSON.parse(raw) || activeModels;
   } catch (e) {}
-  try {
-    _modelsSyncedAt = Number(localStorage.getItem(MODELS_SYNCED_AT_KEY) || 0) || 0;
-  } catch (e) {}
+  _modelsRevision = Number(_modelsLsGet(MODELS_REVISION_KEY) || 0) || 0;
 }
 
-// activeModels 的统一写出口：本地镜像＋调度服务端同步（槽位/思考档变更走这里）
+// activeModels 的统一写出口：本地镜像＋标记 active 字段改动并调度同步（槽位/思考档变更走这里）
 function persistActiveModels() {
-  try { localStorage.setItem('phymathia_active_models', JSON.stringify(activeModels)); } catch (e) {}
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return;
+  try { _modelsLsSet('phymathia_active_models', JSON.stringify(activeModels)); } catch (e) {}
+  _pendingActiveModels = true;
+  _markModelsPending();
   scheduleModelsSync();
 }
 
 function addUserModel(config) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return ''; }
   const id = 'model_' + crypto.randomUUID().replace(/-/g, '').substring(0, 12);
   const rawKey = (config && typeof config.apiKey === 'string') ? config.apiKey.trim() : '';
   const clean = _stripModelApiKey({ ...config, id, createdAt: Date.now() });
@@ -917,11 +1041,14 @@ function addUserModel(config) {
     clean.keyHint = grpHas ? getGroupKeyHint(clean.provider) : '';
   }
   userModelConfigs.push(clean);
+  _pendingModelUpserts.add(id);
+  _markModelsPending();
   saveUserModels();
   return id;
 }
 
 function updateUserModel(id, updates) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return false; }
   const idx = userModelConfigs.findIndex(m => m.id === id);
   if (idx === -1) return false;
   const rawKey = (updates && typeof updates.apiKey === 'string') ? updates.apiKey.trim() : '';
@@ -939,6 +1066,8 @@ function updateUserModel(id, updates) {
     merged.keyHint = '';
   }
   userModelConfigs[idx] = merged;
+  _pendingModelUpserts.add(id);
+  _markModelsPending();
   saveUserModels();
   return true;
 }
@@ -952,14 +1081,22 @@ function _clearActiveModelRefs(ids) {
       changed = true;
     }
   }
-  if (changed) persistActiveModels();
+  if (changed) {
+    _pendingActiveModels = true;
+    _markModelsPending();
+    persistActiveModels();
+  }
 }
 
 function deleteUserModel(id) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return; }
   userModelConfigs = userModelConfigs.filter(m => m.id !== id);
   delete _pendingEntryKeys[id];
   delete _legacyLocalEntryKeys[id];
+  _pendingModelUpserts.delete(id);
+  _pendingModelDeletes.add(id);
   _markModelKeyCleared(id);
+  _markModelsPending();
   _clearActiveModelRefs([id]);
   saveUserModels();
 }
@@ -970,6 +1107,7 @@ function deleteUserModel(id) {
 // 发送链仍会按 activeModels 拿到它，开关就成了摆设。写出口复用 updateUserModel
 // （本地镜像＋服务端整包同步），不另造第二份状态；后端整包消毒收标量，bool 原样落盘。
 function setModelEnabled(id, enabled) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return false; }
   const cfg = userModelConfigs.find(m => m.id === id);
   if (!cfg) return false;
   const on = !!enabled;
@@ -985,6 +1123,7 @@ function setModelEnabled(id, enabled) {
 // 是独立状态，不在这里批量改写，重开后原样回来。写出口统一走 saveDisabledProviders
 // （本地镜像＋服务端整包同步），不另造第二份状态。
 function setProviderEnabled(provider, enabled) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return false; }
   const p = String(provider || '');
   if (!p) return false;
   const on = !!enabled;
@@ -997,12 +1136,16 @@ function setProviderEnabled(provider, enabled) {
 }
 
 function saveDisabledProviders() {
-  try { localStorage.setItem(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders)); } catch (e) {}
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return;
+  try { _modelsLsSet(MODEL_DISABLED_PROVIDERS_STORAGE, JSON.stringify(modelDisabledProviders)); } catch (e) {}
+  _pendingDisabledProviders = true;
+  _markModelsPending();
   scheduleModelsSync();
 }
 
 // 整组删除：清理旧版自动预置的大分组（如 37 个 OpenCode Go 条目）的出口
 function deleteModelGroup(provider) {
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) { if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('修改模型配置'); return 0; }
   const ids = userModelConfigs.filter(m => m.provider === provider).map(m => m.id);
   if (!ids.length) return 0;
   userModelConfigs = userModelConfigs.filter(m => m.provider !== provider);
@@ -1010,12 +1153,15 @@ function deleteModelGroup(provider) {
   delete _pendingGroupKeys[provider];
   delete _legacyLocalGroupKeys[provider];
   delete modelGroupKeyStatus[provider];
-  _markModelKeyCleared(provider);
+  _markProviderKeyCleared(provider);
   for (const id of ids) {
     delete _pendingEntryKeys[id];
     delete _legacyLocalEntryKeys[id];
+    _pendingModelUpserts.delete(id);
+    _pendingModelDeletes.add(id);
     _markModelKeyCleared(id);
   }
+  _markModelsPending();
   // 组都没了，供应商停用标记一并清掉（否则重建同名自定义供应商会被旧标记直接藏掉）
   if (modelDisabledProviders[provider]) {
     delete modelDisabledProviders[provider];
@@ -1100,7 +1246,7 @@ function _slotThinkingModelName(role) {
 
 async function fetchModels() {
   loadUserModels();
-  try { const raw = localStorage.getItem('phymathia_active_models'); if (raw) activeModels = JSON.parse(raw); } catch {}
+  try { const raw = _modelsLsGet('phymathia_active_models'); if (raw) activeModels = JSON.parse(raw); } catch {}
   // T284：先与服务端真相源对齐（首启迁移上传／服务端较新采纳／本地较新补传），
   // 再跑下面的思考档迁移与悬空清理——迁移的是对齐后的最终状态
   await syncModelsConfigFromServer();
@@ -1120,18 +1266,25 @@ async function fetchModels() {
   for (const m of userModelConfigs) {
     if (m.thinking !== undefined) { delete m.thinking; thinkingMigrated = true; }
   }
-  if (thinkingMigrated) saveUserModels();
+  if (thinkingMigrated) {
+    for (const m of userModelConfigs) { if (m && m.id) _pendingModelUpserts.add(m.id); }
+    _pendingActiveModels = true;
+    _markModelsPending();
+    try { _modelsLsSet('phymathia_active_models', JSON.stringify(activeModels)); } catch (e) {}
+    saveUserModels();
+  }
   // 悬空引用清理：槽位指向已删除的条目时回空（不强行回退到任何预设——
   // 列表里只该有用户主动加过的模型，回空由界面提示补配）。
   // 指向「供应商已停用」条目的引用同样回空：停用动作本身会当场清引用，这里兜的是
   // 在别的标签页/设备上停了供应商、本页从服务端采纳旧槽位状态的场景。
+  let activeRefsChanged = false;
   for (const key of ['agent_model', 'html_model', 'descriptor_model', 'quiz_model', 'graph_model', 'branch_model']) {
     if (activeModels[key]) {
       const ref = getModelById(activeModels[key]);
-      if (!ref || !isProviderEnabled(ref.provider)) activeModels[key] = '';
+      if (!ref || !isProviderEnabled(ref.provider)) { activeModels[key] = ''; activeRefsChanged = true; }
     }
   }
-  persistActiveModels();
+  if (activeRefsChanged) persistActiveModels();
   renderModelSelects();
 }
 

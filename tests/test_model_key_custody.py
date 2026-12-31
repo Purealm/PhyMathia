@@ -8,7 +8,7 @@
 5. 掩码哨兵（****）在 POST 配置与 chat 代理均返回 400 且不污染 auth.json；
 6. 服务端补钥覆盖 chat / probe / list / fix-formula / extract_knowledge（含 descriptor_model_config_id）；
 7. 恶意 base_url（http://evil.invalid）不外送已存密钥（业务强制收敛、探活换域 400、组钥陌生域不补钥、显式新 key 对照）；
-8. 跨账号隔离（账号 A 传账号 B 的 model_config_id 不得读到账号 B 密钥）；
+8. 本机共享（方案甲）：所有账号共用同一本机钥库（切账号不换 Key），陌生域名仍不外发已存钥；
 9. harness 主模型与 fallback_models 按 model_config_id + account 各自补钥；
 10. 损坏 auth.json 不被吞成无钥（chat 入口冒泡 503）。
 """
@@ -28,7 +28,8 @@ from server import model_auth
 
 
 def _user_dir(base) -> pathlib.Path:
-    return pathlib.Path(base) / "users" / "default"
+    """共享根目录（models.json / auth.json 本机共享层，不再按账号分目录）。"""
+    return pathlib.Path(base)
 
 
 def _register(account: str) -> None:
@@ -487,8 +488,8 @@ class ModelKeyCustodyTest(RouteTestBase):
             self.assertEqual(fake.calls[-1]["url"], "https://custom.example.com/v1/chat/completions")
             self.assertEqual(fake.calls[-1]["headers"].get("Authorization"), "Bearer sk-user-explicit-new-key")
 
-    # 8. 跨账号隔离
-    def test_08_cross_account_isolation(self):
+    # 8. 本机共享（方案甲）：所有账号共用同一本机钥库，切学习档案不换 Key
+    def test_08_shared_key_store_across_accounts(self):
         _register("alice")
         _register("bob")
         self.client.post(
@@ -507,7 +508,7 @@ class ModelKeyCustodyTest(RouteTestBase):
                 "activeModels": {},
             },
         )
-        # alice 传 bob 的 model_config_id，不得读到 bob 的 key
+        # alice 传 bob 写入的 model_config_id：共享层命中同一份已存钥（切档案不换 Key）
         key, _url, _env, used_saved = model_auth.resolve_request_api_key(
             "alice",
             provider="deepseek",
@@ -515,11 +516,10 @@ class ModelKeyCustodyTest(RouteTestBase):
             base_url="https://api.deepseek.com",
             model_config_id="m_bob",
         )
-        self.assertFalse(used_saved)
-        self.assertNotEqual(key, "sk-bob-private-key")
-        self.assertNotEqual(key, "sk-bob-group-key")
+        self.assertTrue(used_saved)
+        self.assertEqual(key, "sk-bob-private-key")
 
-        # bob 自己能正常命中
+        # bob 自己同样命中
         bkey, _burl, _benv, bused = model_auth.resolve_request_api_key(
             "bob",
             provider="deepseek",
@@ -529,6 +529,18 @@ class ModelKeyCustodyTest(RouteTestBase):
         )
         self.assertTrue(bused)
         self.assertEqual(bkey, "sk-bob-private-key")
+
+        # 安全底线不破：陌生域名仍不外发已存钥（换域探活 400）
+        with self.assertRaises(model_auth.ModelAuthError) as ctx:
+            model_auth.resolve_request_api_key(
+                "alice",
+                provider="deepseek",
+                req_api_key="",
+                base_url="https://evil.example.com/v1",
+                model_config_id="m_bob",
+                allow_same_origin_override=True,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
 
     # 9. harness 主模型与 fallback_models 按 model_config_id + account 补钥
     def test_09_harness_primary_and_fallback_key_resolution(self):

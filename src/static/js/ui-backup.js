@@ -486,13 +486,16 @@ function _collectLocalBackup() {
       graphs[key.slice('phymathia_graph_'.length)] = _safeParseJSON(localStorage.getItem(key), {});
     }
   });
-  const rawModels = _safeParseJSON(localStorage.getItem('phymathia_user_models'), []);
+  // 步骤 06：模型缓存是本机共享物理键（非 default 账号也读同一份）
+  const sharedGet = key => (typeof window.phyModelsLsGet === 'function'
+    ? window.phyModelsLsGet(key) : localStorage.getItem(key));
+  const rawModels = _safeParseJSON(sharedGet('phymathia_user_models'), []);
   const userModels = Array.isArray(rawModels) ? rawModels.map(m => {
     const copy = { ...m };
     delete copy.apiKey;
     return copy;
   }) : [];
-  const activeModels = _safeParseJSON(localStorage.getItem('phymathia_active_models'), {});
+  const activeModels = _safeParseJSON(sharedGet('phymathia_active_models'), {});
   // 密钥后端代管（2026-12-27）：备份快照不再导出任何明文密钥（含组密钥）；
   // 同机恢复由服务端 auth.json 自动保留，换机导入后在模型设置补填一次即可。
   const modelGroupKeys = {};
@@ -555,13 +558,18 @@ async function exportData(options = {}) {
   // 知识」，整包导出是把对方全部内容一次带走，超出浏览语义（服务端同步 403）。
   // PNG 海报与单画布 .pmu 是纯前端产物，不受影响。
   if (phyIsReadonly()) { phyReadonlyBlock('导出数据'); return; }
+  // D5-6：范围选项——当前学习档案（默认 account）／本机全部档案（machine 整机搬家）
+  const scopeEl = (typeof document !== 'undefined') ? document.getElementById('exportScopeSelect') : null;
+  const scope = (options.scope === 'machine' || (!options.scope && scopeEl && scopeEl.value === 'machine'))
+    ? 'machine' : 'account';
   const local = _collectLocalBackup();
-  let data = { ...local, version: 3, exportTime: new Date().toISOString() };
+  let data = { ...local, version: 4, scope: scope, exportTime: new Date().toISOString() };
   let degraded = false;
   try {
     // device_id 恒传：服务端按账号圈定备份里的画像（只带走本账号归属的设备），
     // 顺手把当前设备登记进账号绑定——画像按账号隔离的圈定键
-    const resp = await fetch('/api/backup/export?device_id=' + encodeURIComponent(getDeviceId()), { cache: 'no-cache' });
+    const resp = await fetch('/api/backup/export?device_id=' + encodeURIComponent(getDeviceId()) +
+      '&scope=' + encodeURIComponent(scope), { cache: 'no-cache' });
     if (!resp.ok) {
       if (options.requireServer) throw new Error('备份请求失败：' + resp.status);
       degraded = true;
@@ -570,43 +578,60 @@ async function exportData(options = {}) {
       if (options.requireServer && (!server || !server.profiles || typeof server.profiles !== 'object' || Array.isArray(server.profiles))) {
         throw new Error('服务端备份缺少画像数据');
       }
-      const serverGraphs = {};
-      const kv = server.kv || {};
-      for (const [key, value] of Object.entries(kv)) {
-        if (key.startsWith('graph:')) serverGraphs[key.slice(6)] = value;
+      if (scope === 'machine' && server && typeof server === 'object') {
+        // 整机搬家：服务端整机包直接落盘（accounts 全账号资产、全量用量、去重附件仓库、
+        // 共享非密钥模型快照）；只附加调用机的本机设置（非账号数据）。
+        data = {
+          ...server,
+          version: 4,
+          scope: 'machine',
+          exportTime: new Date().toISOString(),
+          currentSession: local.currentSession,
+          level: local.level,
+          theme: local.theme,
+          onboarding: local.onboarding,
+          settings: local.settings,
+        };
+      } else {
+        const serverGraphs = {};
+        const kv = server.kv || {};
+        for (const [key, value] of Object.entries(kv)) {
+          if (key.startsWith('graph:')) serverGraphs[key.slice(6)] = value;
+        }
+        // 584：导出同样按时间取新。此前 messages/knowledge/graphs 都是本地整包覆盖
+        // 服务端，旧设备导出会把自己缓存里的旧版本写进备份，再导入就回滚新数据。
+        data = {
+          version: 4,
+          scope: 'account',
+          exportTime: new Date().toISOString(),
+          sessions: _mergeNewerMap(server.sessions, local.sessions),
+          messages: _mergeMessageMaps(server.messages, local.messages),
+          knowledge: _mergeNewerMap(server.knowledge, local.knowledge),
+          formulas: _mergeNewerMap(server.formulas, local.formulas),
+          profiles: server.profiles || {},
+          kv,
+          graphs: _mergeNewerMap(serverGraphs, local.graphs),
+          quizStats: _mergeNewerMap(kv['phymathia_quiz_stats'] || {}, local.quizStats),
+          quizBank: _pickNewerQuizBank(kv['phymathia_quiz_bank'] || null, local.quizBank),
+          userModels: (server.models && Array.isArray(server.models.userModels) && server.models.userModels.length)
+            ? server.models.userModels : local.userModels,
+          activeModels: (server.models && server.models.activeModels && typeof server.models.activeModels === 'object' &&
+            Object.keys(server.models.activeModels).length) ? server.models.activeModels : local.activeModels,
+          currentSession: local.currentSession,
+          level: local.level,
+          theme: local.theme,
+          onboarding: local.onboarding,
+          settings: local.settings,
+          // 586：服务端覆盖补齐的五类（技能/模型槽位/回收站/用量/素材）。本机
+          // 缓存没有这些副本，直接取服务端；降级到本机快照时自然缺省。
+          skills: server.skills || {},
+          skillsState: server.skillsState || {},
+          models: server.models || {},
+          trash: server.trash || {},
+          usage: Array.isArray(server.usage) ? server.usage : [],
+          uploads: server.uploads || {}
+        };
       }
-      // 584：导出同样按时间取新。此前 messages/knowledge/graphs 都是本地整包覆盖
-      // 服务端，旧设备导出会把自己缓存里的旧版本写进备份，再导入就回滚新数据。
-      data = {
-        version: 3,
-        exportTime: new Date().toISOString(),
-        sessions: _mergeNewerMap(server.sessions, local.sessions),
-        messages: _mergeMessageMaps(server.messages, local.messages),
-        knowledge: _mergeNewerMap(server.knowledge, local.knowledge),
-        formulas: _mergeNewerMap(server.formulas, local.formulas),
-        profiles: server.profiles || {},
-        kv,
-        graphs: _mergeNewerMap(serverGraphs, local.graphs),
-        quizStats: _mergeNewerMap(kv['phymathia_quiz_stats'] || {}, local.quizStats),
-        quizBank: _pickNewerQuizBank(kv['phymathia_quiz_bank'] || null, local.quizBank),
-        userModels: (server.models && Array.isArray(server.models.userModels) && server.models.userModels.length)
-          ? server.models.userModels : local.userModels,
-        activeModels: (server.models && server.models.activeModels && typeof server.models.activeModels === 'object' &&
-          Object.keys(server.models.activeModels).length) ? server.models.activeModels : local.activeModels,
-        currentSession: local.currentSession,
-        level: local.level,
-        theme: local.theme,
-        onboarding: local.onboarding,
-        settings: local.settings,
-        // 586：服务端覆盖补齐的五类（技能/模型槽位/回收站/用量/素材）。本机
-        // 缓存没有这些副本，直接取服务端；降级到本机快照时自然缺省。
-        skills: server.skills || {},
-        skillsState: server.skillsState || {},
-        models: server.models || {},
-        trash: server.trash || {},
-        usage: Array.isArray(server.usage) ? server.usage : [],
-        uploads: server.uploads || {}
-      };
     }
   } catch (e) {
     if (options.requireServer) throw e;
@@ -616,6 +641,7 @@ async function exportData(options = {}) {
   const downloaded = _downloadBackup(data);
   const counts = _backupCounts(data);
   const summary = downloaded.filename + ' · ' + _formatBackupBytes(downloaded.bytes) +
+    ' · ' + (scope === 'machine' ? '本机全部档案' : '当前学习档案') +
     ' · ' + counts.sessions + ' 张画布 / ' + counts.messages + ' 条消息' +
     (counts.uploads ? ' / ' + counts.uploads + ' 个素材' : '');
   // 585：成功要回执；服务端失败降级为本机快照时必须明说「可能不全」
@@ -734,28 +760,16 @@ function _applyLocalSettings(data) {
   if (data.level) _importCacheSet('phymathia_level', data.level);
   if (data.currentSession) _importCacheSet('phymathia_current_session', data.currentSession);
   if (data.onboarding) _importCacheSet('phymathia_onboarding_done', data.onboarding);
-  if (Array.isArray(data.userModels)) {
-    // 密钥后端代管：导入列表不回填本地明文，服务端 _merge_auth_keys 会自动保留本机已有密钥；
-    // 若旧版备份中仍带明文组密钥，经 importModelGroupKeys 仅在服务端缺钥时一次性上送。
-    const sanitized = data.userModels
-      .filter(m => m && typeof m === 'object')
-      .map(m => { const copy = { ...m }; delete copy.apiKey; return copy; });
-    _importCacheSet('phymathia_user_models', JSON.stringify(sanitized));
-    if (typeof reloadModelsFromStorage === 'function') reloadModelsFromStorage();
-    if (typeof importModelGroupKeys === 'function') importModelGroupKeys(data.modelGroupKeys);
-  }
-  if (data.activeModels && typeof data.activeModels === 'object') _importCacheSet('phymathia_active_models', JSON.stringify(data.activeModels));
+  // 步骤 06 / D5-6：共享模型配置默认不随备份覆盖（勾选条目由服务端按条目合并），
+  // 导入恢复不写共享模型缓存、也不自动整包推回；模型由服务端 canonical 回包刷新
+  // （见 confirmImport 的 syncModelsConfigFromServer）。旧版备份的明文组密钥在
+  // 刷新后经 importModelGroupKeys 仅补服务端缺钥（不覆盖已有钥）。
   const quizStats = data.quizStats && typeof data.quizStats === 'object'
     ? data.quizStats
     : (data.kv && data.kv['phymathia_quiz_stats']) || {};
   if (quizStats && typeof quizStats === 'object') _importCacheSet('phymathia_quiz_stats', JSON.stringify(quizStats));
   const quizBank = data.quizBank || (data.kv && data.kv['phymathia_quiz_bank']) || null;
   if (quizBank && typeof quizBank === 'object') _importCacheSet('phymathia_quiz_bank', JSON.stringify(quizBank));
-  // T284：导入绕过 save* 直写 localStorage——内存拉回最新后整包推服务端；
-  // importData 在刷新前还会 await flushModelsSync 兜底（乐观同步戳已随
-  // scheduleModelsSync 落地，即使这里没推成，刷新后也按「本地较新→补传」收敛）
-  if (typeof reloadModelsFromStorage === 'function') reloadModelsFromStorage();
-  if (typeof scheduleModelsSync === 'function') scheduleModelsSync(0);
 }
 
 function _clearLocalDataForReplace() {
@@ -1164,7 +1178,7 @@ function _backupHasPayload(data) {
     has(data && data.formulas) || has(data && data.kv) || has(data && data.graphs) ||
     has(data && data.quizStats) || !!(data && data.quizBank) || has(data && data.profiles) ||
     has(data && data.settings) || has(data && data.skills) || has(data && data.trash) ||
-    has(data && data.uploads) || has(data && data.models) ||
+    has(data && data.uploads) || has(data && data.models) || has(data && data.accounts) ||
     (Array.isArray(data && data.usage) && data.usage.length > 0);
 }
 
@@ -1251,9 +1265,12 @@ function _renderImportPreview() {
     if (incoming.uploads) extras.push('素材 ' + incoming.uploads + ' 个');
     if (incoming.usage) extras.push('用量记录 ' + incoming.usage + ' 条');
     if (incoming.trash) extras.push('回收站 ' + incoming.trash + ' 项');
-    if (incoming.models) extras.push('模型槽位');
+    if (incoming.models) extras.push('共享模型参考快照');
     if (extras.length) lines.push('附带：' + extras.join(' · '));
-    if (incoming.models) lines.push('模型槽位随备份恢复；密钥不在备份内，换机器后需重新填写。');
+    if (incoming.models) lines.push('共享模型默认不覆盖；如需合并，请在下方勾选条目（密钥不在备份内，换机器后需重新填写）。');
+    if ((preview.scope || _pendingImport.data.scope) === 'machine') {
+      lines.push('整机备份：包含本机全部档案（服务端按账号恢复各自资产）；共享模型默认不覆盖。');
+    }
     if (current) {
       lines.push('当前账号：' + current.sessions + ' 张画布 · ' + current.messages + ' 条消息 · ' +
         current.knowledge + ' 条知识点 · ' + current.formulas + ' 条公式 · ' + current.graphs + ' 个探索网');
@@ -1305,6 +1322,8 @@ function _renderImportPreview() {
     note.textContent = '确认后才会写入。导入前会自动把当前账号数据备份到项目文件夹，可在下方「自动备份」里恢复。';
   }
 
+  _renderImportModelPicker(preview);
+
   const result = document.getElementById('importPreviewResult');
   if (result) { result.textContent = ''; result.style.color = ''; }
 
@@ -1320,6 +1339,54 @@ function _renderImportPreview() {
 // ===== 逐项选择：冲突条目清单（2026-11-24）=====
 // 只列内容确有差异的冲突（服务端已过滤相同条目）。默认按「保留较新」高亮，
 // 用户改一项才记一条决定；全部/筛选都在本地完成，不重新请求预览。
+function _selectedRestoreModelIds() {
+  const box = document.getElementById('importModelPicker');
+  if (!box) return [];
+  const ids = [];
+  box.querySelectorAll('input.import-model-check:checked').forEach(cb => {
+    if (cb.value && !ids.includes(cb.value)) ids.push(cb.value);
+  });
+  return ids;
+}
+
+function _renderImportModelPicker(preview) {
+  const stats = document.getElementById('importPreviewStats');
+  if (!stats) return;
+  let box = document.getElementById('importModelPicker');
+  const entries = (preview && preview.models && Array.isArray(preview.models.entries))
+    ? preview.models.entries : [];
+  if (!entries.length) {
+    if (box) { box.hidden = true; box.textContent = ''; }
+    return;
+  }
+  // 保留用户在重渲染前的勾选（切模式/切冲突会重新预览）
+  const checked = new Set(_selectedRestoreModelIds());
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'importModelPicker';
+    box.style.cssText = 'margin-top:8px;font-size:12px;line-height:1.7;';
+    stats.insertAdjacentElement('afterend', box);
+  }
+  box.hidden = false;
+  box.textContent = '';
+  const head = document.createElement('div');
+  head.textContent = '共享模型（默认不覆盖；勾选后按条目合并进本机共享配置）：';
+  box.appendChild(head);
+  for (const item of entries) {
+    const row = document.createElement('label');
+    row.style.cssText = 'display:block;padding:2px 0;cursor:pointer;';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'import-model-check';
+    cb.value = String(item.id || '');
+    if (checked.has(String(item.id || ''))) cb.checked = true;
+    row.appendChild(cb);
+    row.appendChild(document.createTextNode(' ' + String(item.provider || '') + ' · ' +
+      String(item.label || item.model || item.id || '')));
+    box.appendChild(row);
+  }
+}
+
 function _syncImportConflictRow(row, item, kind) {
   const side = _importConflictSide(kind, item);
   Array.prototype.slice.call(row.querySelectorAll('button[data-side]')).forEach(btn => {
@@ -1546,7 +1613,7 @@ async function importData(event) {
       alert('导入失败：文件格式不正确，缺少有效数据');
       return;
     }
-    if (raw.version != null && Number(raw.version) > 3) {
+    if (raw.version != null && Number(raw.version) > 4) {
       alert('这份备份来自更新的版本（v' + raw.version + '），可能包含当前版本不认识的数据；仍可尝试导入。');
     }
     const data = _normalizeBackup(raw);
@@ -1593,7 +1660,7 @@ async function confirmImport() {
       headers: { 'Content-Type': 'application/json' },
       // device_id 同导出：服务端据此圈定 replace 清除范围与本账号画像归属；
       // auto_backup 让服务端在写入前把当前账号存到 data/backups/
-      body: JSON.stringify({ mode, conflict, decisions, auto_backup: true, device_id: getDeviceId(), backup: data }),
+      body: JSON.stringify({ mode, conflict, decisions, auto_backup: true, device_id: getDeviceId(), backup: data, restoreModels: _selectedRestoreModelIds() }),
       signal: AbortSignal.timeout(120000)
     });
   } catch (serverErr) {
@@ -1633,9 +1700,12 @@ async function confirmImport() {
     if (typeof invalidateKnowledgeCache === 'function') invalidateKnowledgeCache();
     if (typeof setFormulaCache === 'function') setFormulaCache(_safeParseJSON(localStorage.getItem('phymathia_formulas'), {}));
     updateDataStats();
-    // T284：把导入后的模型配置先推到服务端再刷新（推送失败也无碍——乐观同步戳
-    // 在 scheduleModelsSync 时已落地，刷新后按「本地较新→补传」收敛）
-    if (typeof flushModelsSync === 'function') { try { await flushModelsSync(); } catch (e) {} }
+    // 步骤 06 / D5-6：导入恢复不自动推模型配置——以服务端共享 canonical 回包刷新；
+    // 旧版备份明文组密钥在刷新后仅补服务端缺钥（不覆盖已有钥）。
+    if (typeof syncModelsConfigFromServer === 'function') { try { await syncModelsConfigFromServer(); } catch (e) {} }
+    if (data.modelGroupKeys && typeof data.modelGroupKeys === 'object' && typeof importModelGroupKeys === 'function') {
+      try { importModelGroupKeys(data.modelGroupKeys); } catch (e) {}
+    }
   } catch (err) {
     console.error('[Import] Apply error:', err);
     applyError = err;

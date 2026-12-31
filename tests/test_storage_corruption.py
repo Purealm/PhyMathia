@@ -206,7 +206,8 @@ class CorruptRoutesAndSpecialFilesTest(StorageCorruptionBase):
         blob1 = {"userModels": [{"id": "m1", "provider": "p", "model": "a", "apiKey": "sk-first"}],
                  "modelGroupKeys": {}, "activeModels": {}, "disabledProviders": {}}
         self.assertEqual(self.client.post("/api/models/config", json=blob1).status_code, 200)
-        auth_path = self._root() / "auth.json"
+        # 步骤 06 起模型配置与密钥住本机共享根（data/models.json、data/auth.json）
+        auth_path = Path(self._td.name) / "auth.json"
         # 模拟 auth.json 写坏（坏字节里还含 m1 的旧密钥原文）
         broken_auth = b'{"modelKeys": {"m1": "sk-first"},'
         auth_path.write_bytes(broken_auth)

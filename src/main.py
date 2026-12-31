@@ -223,17 +223,17 @@ def _migrate_kv_split_all_accounts() -> None:
             logger.warning(f"kv split migration failed for account {account}: {e}")
 
 
-def _migrate_model_keys_all_accounts() -> None:
-    """启动迁移（幂等，2026-10-12 密钥分家）：models.json 里内联的条目密钥/
-    组密钥搬进同目录 auth.json（0600），models.json 改写为无密钥版。models_routes
-    在本文件尾部才 import，这里函数内局部取模块（lifespan 运行时早已加载完）。
-    逐账号跑，单个失败只记警告不中断——下次启动幂等重跑。"""
-    from server import models_routes as _models_routes
-    for account in _registered_accounts_safe():
-        try:
-            _models_routes.migrate_split_model_keys(account=account)
-        except Exception as e:
-            logger.warning(f"model key split migration failed for account {account}: {e}")
+def _migrate_shared_models() -> None:
+    """启动迁移（幂等，2026-12-31 步骤 06 方案甲）：把各账号 models.json/auth.json
+    合并迁移到本机共享 `<data-dir>/models.json` 与 `<data-dir>/auth.json`，源文件原子
+    move 到各账号 migration_legacy/。严格读取——任一源文件损坏即中止整个迁移、源文件
+    一字不动（GET 随后返回 503 走损坏横幅）；失败只记错误不中断启动，下次启动幂等重跑。
+    """
+    from server import model_config_store as _store
+    try:
+        _store.migrate_shared_models()
+    except Exception as e:  # noqa: BLE001 - 迁移失败不阻断启动，由 503 防线与诊断入口提示
+        logger.error(f"shared models migration failed (legacy files kept intact): {e}")
 
 
 async def _daily_backup_loop():
@@ -275,8 +275,8 @@ async def lifespan(_app: FastAPI):
             logger.warning(f"startup rolled back {stats['rolledBack']} interrupted restore(s)")
     except Exception as e:
         logger.error(f"startup interrupted-restore recovery failed: {e}")
+    _migrate_shared_models()
     _migrate_kv_split_all_accounts()
-    _migrate_model_keys_all_accounts()
     try:
         swept = await asyncio.to_thread(_sweep_stale_busy_all_accounts)
         if swept:

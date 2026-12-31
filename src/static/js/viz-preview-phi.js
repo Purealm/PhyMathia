@@ -286,7 +286,9 @@
 
   function readJson(key, fallback) {
     try {
-      const raw = localStorage.getItem(key);
+      // 步骤 06：模型缓存是本机共享物理键（绕过账号前缀垫片，与主应用 models.js 同源）
+      const ls = (typeof _RAW_LS !== 'undefined' && _RAW_LS) ? _RAW_LS : localStorage;
+      const raw = ls.getItem(key);
       if (!raw) return fallback;
       const data = JSON.parse(raw);
       return data == null ? fallback : data;
@@ -333,63 +335,9 @@
     return active.agent_thinking || '';
   };
 
-  // #640：改 base_url 后的发送前补传（预览页是独立打包、不含 models.js，这里自含最小一份）。
-  // 主应用改完地址而上传失败时，本地同步戳（phymathia_models_synced_at）会领先服务端
-  // updatedAt；发送前发现这个状态就先把本地非密钥配置补传一次，避免本条按服务端旧地址发出。
-  // 只补传非密钥字段（apiKey 一律剥掉、不碰 clearKeys），后端按 id 合并密钥；任何失败静默，
-  // 后端 _resolve_model 仍会收敛到已保存地址并锁可信 origin。
-  let previewModelsSyncInflight = null;
-  function previewEnsureModelsSynced() {
-    if (previewModelsSyncInflight) return previewModelsSyncInflight;
-    previewModelsSyncInflight = (async () => {
-      try {
-        if (typeof phyIsReadonly === 'function' && phyIsReadonly()) return;
-        const localTs = Number(localStorage.getItem('phymathia_models_synced_at') || 0) || 0;
-        if (!(localTs > 0)) return;
-        const resp = await fetch('/api/models/config', { cache: 'no-cache' });
-        if (!resp.ok) return;
-        const server = await resp.json().catch(() => null);
-        const serverTs = server && typeof server === 'object' ? (Number(server.updatedAt) || 0) : 0;
-        if (serverTs >= localTs) return;
-        const cfg = loadModels();
-        const list = Array.isArray(cfg.list) ? cfg.list : [];
-        const userModels = list.filter(item => item && typeof item === 'object').map(item => {
-          const clean = Object.assign({}, item);
-          delete clean.apiKey;
-          return clean;
-        });
-        const active = (cfg.active && typeof cfg.active === 'object' && !Array.isArray(cfg.active)) ? cfg.active : {};
-        let disabled = {};
-        try {
-          const rawD = JSON.parse(localStorage.getItem('phymathia_model_disabled_providers') || '{}');
-          if (rawD && typeof rawD === 'object' && !Array.isArray(rawD)) disabled = rawD;
-        } catch (e) {}
-        const post = await fetch('/api/models/config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            userModels,
-            modelGroupKeys: {},
-            activeModels: active,
-            disabledProviders: disabled,
-            clearKeys: [],
-          }),
-        });
-        if (!post.ok) return;
-        const data = await post.json().catch(() => null);
-        if (data && typeof data.updatedAt === 'number') {
-          try { localStorage.setItem('phymathia_models_synced_at', String(data.updatedAt)); } catch (e) {}
-        }
-      } catch (e) {
-      } finally {
-        previewModelsSyncInflight = null;
-      }
-    })();
-    return previewModelsSyncInflight;
-  }
-
   window.proxyChatWithModel = async function (model, body, signal) {
-    await previewEnsureModelsSynced();
+    // 步骤 06 / A-7：已删除客户端时间戳推配置旁路——模型配置与密钥以服务端
+    // 共享 canonical 为准，发送只传 model_config_id 由后端补钥。
     const resp = await fetch('/api/models/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
