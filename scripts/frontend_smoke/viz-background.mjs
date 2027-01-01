@@ -35,7 +35,7 @@ export async function run() {
       throw new Error('viz-bg 任务行没带 nodeId，484 刷新后无法认领');
     }
     // 约束①：快照冻结 prompt/context/session/槽位
-    for (const frag of ['_buildWorkflowContextForNode(node)', '_workflowPromptForNode(node',
+    for (const frag of ['_buildWorkflowContextForNode(node)', 'contract_version: 2',
       'getActiveModelForRole(_bg.snapshot.slotRole)', 'snapshot.sid']) {
       if (!gen.includes(frag)) throw new Error('生成链没读 viz 快照：' + frag);
     }

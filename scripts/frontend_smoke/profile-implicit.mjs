@@ -96,16 +96,18 @@ const POOL_IMPL = {
     } finally { sandbox.memoryFetchModel = prev; }
   });
 
-  await qcheck('quiz-ai：出题链路吃隐式画像（素材薄弱前置＋难度配比行；门控关/失败与无画像逐字节一致）', async () => {
+  await qcheck('quiz-ai：D5-4 模式三默认零画像（不传 topic_focus、不读画像），勾选结合薄弱点才传 topic_focus', async () => {
     const MODEL_OUT = JSON.stringify({ questions: [
       { title: '主题甲', prompt: '关于主题甲的检测题', options: ['甲对', '甲错一', '甲错二', '甲错三'], correctIndex: 0, explanation: '解析甲', difficulty: 'easy' },
       { title: '主题丙', prompt: '关于主题丙的检测题', options: ['丙对', '丙错一', '丙错二', '丙错三'], correctIndex: 1, explanation: '解析丙', difficulty: 'medium' },
     ] });
-    const captureFetch = (captures) => async (url, opts) => {
+    const captures = [];
+    const captureFetch = async (url, opts) => {
       const u = String(url);
-      if (u.includes('quiz-prompt')) return { ok: true, status: 200, text: async () => '## 出题\n出题要求\n\n## 审题\n审题要求' };
+      if (u.includes('quiz-prompt')) return { ok: true, status: 200, text: async () => '## 出题\n出题要求 {{LEVEL_PROMPT}} {{QUESTION_COUNT}}\n\n## 审题\n审题要求' };
       if (u.includes('/api/profile')) return { ok: true, status: 200, json: async () => ({ enabled: false }) };
-      captures.body = opts && opts.body;
+      if (!u.includes('/api/models/chat')) return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
+      if (opts && opts.body) captures.push(opts.body);
       const chunk = 'data: ' + JSON.stringify({ choices: [{ delta: { content: MODEL_OUT } }] }) + '\n\n';
       let sent = false;
       return { ok: true, status: 200, body: { getReader: () => ({ read: async () => {
@@ -116,55 +118,57 @@ const POOL_IMPL = {
     };
     const prevFetch = sandbox.fetch;
     const prevModel = sandbox.getActiveModelForRole;
+    const prevProfile = sandbox.memoryGetProfile;
     const prevImplicit = sandbox.memoryFetchModel;
+    const prevGetById = sandbox.document && sandbox.document.getElementById;
+    let prevSyncCfg = null;
+    const weakState = { checked: false };
+    let profileCalls = 0;
     try {
+      sandbox.fetch = captureFetch;
       sandbox.getActiveModelForRole = () => ({ provider: 'mock', apiKey: 'k', model: 'm', baseUrl: 'http://mock', thinking: '' });
-      // 有画像：薄弱（有作答且 m̂≤0.7）最前 → 没答过（保出场）→ 已掌握 → 画像外（探索保底）
-      const capOn = {};
-      sandbox.fetch = captureFetch(capOn);
-      sandbox.memoryFetchModel = async () => ({
-        enabled: true, maturity: 0.5, events: 40, seeded: true,
-        topics: [
-          { topic: '主题甲', w: 4, share: 0.4, m: 0.3, ans: 4, ok: 1 },
-          { topic: '主题乙', w: 4, share: 0.4, m: 0.95, ans: 6, ok: 6 },
-          { topic: '主题丙', w: 2, share: 0.2, m: 0.2, ans: 0, ok: 0 },
-        ]
-      });
+      prevSyncCfg = sandbox.syncModelsConfigBeforeSend;
+      sandbox.syncModelsConfigBeforeSend = async () => true;
+      if (sandbox.document) {
+        sandbox.document.getElementById = (id) => id === 'quizWeakFocusCheck'
+          ? weakState : (prevGetById ? prevGetById.call(sandbox.document, id) : null);
+      }
+      sandbox.memoryGetProfile = async () => {
+        profileCalls++;
+        return { enabled: true, explicit: { weakAreas: '楞次定律、电磁感应' }, facts: [] };
+      };
+      sandbox.memoryFetchModel = async () => ({ enabled: true, topics: [{ topic: '主题甲', m: 0.3 }] });
+
+      // 1. 默认不勾选：不读显式画像，请求里无 topic_focus 键，发 contract_version:2 任务单且无 messages
+      weakState.checked = false;
       const qs = await sandbox._aiGenerateQuizQuestions(POOL_IMPL, undefined, false);
-      if (!Array.isArray(qs) || qs.length !== 2) throw new Error('AI 题应解析出 2 道');
-      const msgOn = JSON.parse(capOn.body).messages.find(m => m.role === 'user').content;
-      const i甲 = msgOn.indexOf('知识点：主题甲'), i丙 = msgOn.indexOf('知识点：主题丙'),
-            i乙 = msgOn.indexOf('知识点：主题乙'), i外 = msgOn.indexOf('知识点：画像外主题');
-      if (i甲 < 0 || i丙 < 0 || i乙 < 0 || i外 < 0) throw new Error('素材行缺失');
-      if (!(i甲 < i丙 && i丙 < i乙 && i乙 < i外)) {
-        throw new Error('排序应为 薄弱→没答过→已掌握→画像外，实际 ' + [i甲, i丙, i乙, i外].join(','));
+      if (!Array.isArray(qs) || qs.length !== 2) throw new Error('AI 题应解析出 2 道；lastError=' + (sandbox.quizAiLastError || 'null') + '；captured=' + captures.length);
+      const body1 = JSON.parse(captures[0]);
+      if (body1.contract_version !== 2 || body1.task_kind !== 'quiz_generate') throw new Error('出题未走 quiz_generate 任务单');
+      if ('messages' in body1) throw new Error('出题仍用 messages 直传');
+      if ('topic_focus' in body1) throw new Error('未勾选时请求里出现了 topic_focus 键');
+      if (profileCalls !== 0) throw new Error('未勾选时调用了 memoryGetProfile（次数=' + profileCalls + '）');
+      if (!body1.content.includes('知识点：主题甲')) throw new Error('出题素材 context 缺失');
+
+      // 2. 勾选「结合薄弱点」：显式把本次主题词放进 topic_focus
+      weakState.checked = true;
+      await sandbox._aiGenerateQuizQuestions(POOL_IMPL, undefined, false);
+      const body2 = JSON.parse(captures[1]);
+      if (!Array.isArray(body2.topic_focus) || !body2.topic_focus.includes('楞次定律')) {
+        throw new Error('勾选后 topic_focus 未包含薄弱主题词：' + JSON.stringify(body2.topic_focus));
       }
-      // 相关已答主题平均 m̂=(0.3+0.95)/2=0.625 → 2:4:4、d*=3.5 档（§3.4 连续值）
-      if (!msgOn.includes('难度配比建议') || !msgOn.includes('2:4:4') || !msgOn.includes('目标难度约 3.5/5 档')) {
-        throw new Error('难度配比行缺失或档位不符');
-      }
-      if (msgOn.includes('用户薄弱点')) throw new Error('不应混入显式薄弱点（显式画像 enabled=false）');
-      // 门控三关逐字节等价：enabled=false / 请求抛错 / 返回 null —— 全部与无画像一致
-      const baselines = [];
-      for (const stub of [async () => ({ enabled: false }), async () => { throw new Error('down'); }, async () => null]) {
-        const cap = {};
-        sandbox.fetch = captureFetch(cap);
-        sandbox.memoryFetchModel = stub;
-        await sandbox._aiGenerateQuizQuestions(POOL_IMPL, undefined, false);
-        baselines.push(JSON.parse(cap.body).messages.find(m => m.role === 'user').content);
-      }
-      if (baselines[0] !== baselines[1] || baselines[1] !== baselines[2]) throw new Error('门控各情形应逐字节一致');
-      if (baselines[0].includes('难度配比建议')) throw new Error('无画像不应出现难度配比行');
-      const b乙 = baselines[0].indexOf('知识点：主题乙'), b甲 = baselines[0].indexOf('知识点：主题甲');
-      if (!(b乙 >= 0 && b乙 < b甲)) throw new Error('无画像应保持 pool 原序（乙在甲前）');
-      if (baselines[0] === msgOn) throw new Error('有画像时应与无画像不同');
+      if (profileCalls !== 1) throw new Error('勾选后应恰好读一次显式画像以提取主题词，实际 ' + profileCalls);
       return true;
     } finally {
       sandbox.fetch = prevFetch;
       sandbox.getActiveModelForRole = prevModel;
+      sandbox.memoryGetProfile = prevProfile;
       sandbox.memoryFetchModel = prevImplicit;
+      sandbox.syncModelsConfigBeforeSend = prevSyncCfg;
+      if (sandbox.document && prevGetById) sandbox.document.getElementById = prevGetById;
     }
   });
+
 }
 
 // 知识检测隐式画像：纯同步纯函数用例（不碰共享键），追加安全

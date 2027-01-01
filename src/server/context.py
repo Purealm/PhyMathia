@@ -7,7 +7,8 @@ import time
 from copy import deepcopy
 
 from . import accounts
-from . import storage
+from . import package_policy, storage
+from .package_policy import normalize_module_key
 from .accounts import DEFAULT_ACCOUNT
 from .storage import _mutate_json, _read_json, _read_json_cached, _resolve_messages_path
 from .llm_common import estimate_tokens  # 唯一实现在 server/llm_common.py，此处转出口（import * 与测试直引都走这里）
@@ -43,27 +44,24 @@ VIZ_PLACEHOLDER = "[交互可视化内容已省略]"
 _VIZ_WANT_RE = re.compile(r"可视化|交互|动画|没看懂|看不懂|HTML|html|演示|3D|这个图|那张图|图里|图上的|画面", re.I)
 
 # ====== 上下文 token 预算 ======
-MODEL_CONTEXT_WINDOWS = {
-    "deepseek-chat": 65536,
-    "deepseek-reasoner": 65536,
-    "gpt-4o": 128000,
-    "gpt-4o-mini": 128000,
-}
-DEFAULT_CONTEXT_WINDOW = 128000
-CONTEXT_OUTPUT_RESERVE_TOKENS = 8192
-MAX_CONTEXT_BUDGET_TOKENS = 16000
-MIN_CONTEXT_BUDGET_TOKENS = 2048
+MODEL_CONTEXT_WINDOWS = package_policy.MODEL_CONTEXT_WINDOWS
+DEFAULT_CONTEXT_WINDOW = package_policy.DEFAULT_UNKNOWN_CONTEXT_WINDOW
+CONTEXT_OUTPUT_RESERVE_TOKENS = package_policy.CONTEXT_OUTPUT_RESERVE_TOKENS
+MAX_CONTEXT_BUDGET_TOKENS = package_policy.MAX_CONTEXT_BUDGET_TOKENS
+MIN_CONTEXT_BUDGET_TOKENS = package_policy.MIN_CONTEXT_BUDGET_TOKENS
 
 
-def resolve_context_budget(model_name: str = "") -> int:
-    """按模型上下文窗口计算本次请求的输入 token 预算。
+def resolve_context_budget(model_name: str = "", context_window=None, thinking: bool = False) -> int:
+    """按模型上下文窗口计算输入 token 预算（L6-03：未知模型保守 32k，小窗不倒挂）。
 
-    预算 = min(全局上限, 窗口 - 输出预留)，至少 MIN_CONTEXT_BUDGET_TOKENS；
-    未知模型按 DEFAULT_CONTEXT_WINDOW 处理。
+    预算由 package_policy.compute_input_budget 单点计算；W 未知取槽位配置或 32k 保守默认。
     """
-    key = str(model_name or "").strip().lower()
-    window = MODEL_CONTEXT_WINDOWS.get(key, DEFAULT_CONTEXT_WINDOW)
-    return max(MIN_CONTEXT_BUDGET_TOKENS, min(MAX_CONTEXT_BUDGET_TOKENS, window - CONTEXT_OUTPUT_RESERVE_TOKENS))
+    window, _ = package_policy.resolve_model_window(model_name, context_window)
+    return package_policy.compute_input_budget(
+        window,
+        CONTEXT_OUTPUT_RESERVE_TOKENS,
+        package_policy.DEFAULT_THINKING_RESERVE_TOKENS if thinking else 0,
+    )
 
 
 def _content_timestamp_map(messages: list) -> dict:
@@ -367,8 +365,16 @@ def _extract_section(content: str, tag: str) -> str:
 
 def _branch_source_content(content: str, source_module: str) -> str:
     """从父回答中只取出当前分支聚焦的模块内容。"""
-    if source_module in ("physics", "math", "graph", "extend"):
+    source_module = normalize_module_key(source_module, source_module)
+    if source_module in ("physics", "math", "graph"):
         return _extract_section(content, source_module)
+    if source_module == "learn":
+        ext = _extract_section(content, "extend")
+        if ext:
+            m = re.search(r"###\s*进阶学习方向\s*([\s\S]*?)(?=###|\Z)", ext)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+        return content or ""
     if source_module in ("viz", "visualization"):
         viz = _extract_section(content, "viz")
         if viz:
@@ -462,6 +468,11 @@ def _load_graph_state(session_id: str, account: str = DEFAULT_ACCOUNT):
     except Exception:
         pass
     return None
+
+
+def load_graph_state(session_id: str, account: str):
+    """公开只读入口：读取账号画布图 KV（打包台共用，账号必填无默认值）。"""
+    return _load_graph_state(session_id, account)
 
 
 def project_graph_state_to_messages(graph_state, legacy_messages=None) -> list:
@@ -1206,7 +1217,7 @@ def _graph_message_summary(message: dict, module_key: str = "") -> str:
             return head[:idx + len(sep)].strip() + "…"
     return head + "…"
 
-def _graph_path_instruction(graph_path: list, source_module: str = "") -> str:
+def _graph_path_instruction(graph_path: list, source_module: str = "", branch_type: str = "") -> str:
     if not graph_path:
         return ""
     labels = {
@@ -1226,20 +1237,21 @@ def _graph_path_instruction(graph_path: list, source_module: str = "") -> str:
     for index, item in enumerate(graph_path):
         kind = item.get("kind") or ""
         module_key = item.get("module") or ""
-        branch_type = item.get("branchType") or item.get("branch_type") or ""
+        item_branch_type = item.get("branchType") or item.get("branch_type") or ""
         if kind == "module":
             label = module_labels.get(module_key, module_key or "模块")
         elif kind == "answer":
             label = labels.get("answer", "AI 回答簇")
         elif kind == "user":
-            label = "延伸追问" if branch_type else labels.get("user", "问题")
+            label = "延伸追问" if item_branch_type else labels.get("user", "问题")
         else:
             label = kind or "节点"
         lines.append(f"{index + 1}. {label}（消息 ID：{item.get('timestamp') or ''}）")
     if source_module:
         lines.append(f"- 当前聚焦气泡：{module_labels.get(source_module, source_module)}")
     lines.append("- 上下文只围绕当前探索路径展开；路径各节点在历史区均为摘要，当前聚焦节点的完整正文见下方「当前节点正文（参考资料）」段。")
-    if source_module in ("socratic", "learn"):
+    source_module = normalize_module_key(source_module, source_module)
+    if branch_type != "socratic" and source_module in ("socratic", "learn"):
         lines.append("- 当前节点为 socratic/learn 局部节点，必须只输出三行列表，不要展开为完整讲解。")
     lines.append("- 不要重新展开无关分支，也不要重复其他模块的完整内容。")
     return "\n".join(lines)
@@ -1403,6 +1415,9 @@ def _workflow_context_parts(workflow_context) -> tuple:
     shared = "\n".join(shared_lines) if len(shared_lines) > 1 else ""
     target_text = "\n".join(target_lines) if len(target_lines) > 1 else ""
     return (shared, target_text)
+
+
+workflow_context_parts = _workflow_context_parts
 
 
 def _workflow_context_instruction(workflow_context) -> str:

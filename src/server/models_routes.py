@@ -20,7 +20,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, llm_common, llm_transport, model_auth, model_config_store, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, llm_common, llm_transport, model_auth, model_config_store, package_builder, package_policy, profile, skill_refs, skill_registry, usage_stats, viz_style
+from .package_policy import normalize_module_key
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
     build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
@@ -362,7 +363,8 @@ def _normalize_chat_routing_fields(payload: dict) -> dict:
         "session_bucket": session_bucket,
         "branch_id": payload.get("branch_id") or payload.get("branchId") or "",
         "branch_type": payload.get("branch_type") or payload.get("branchType") or "",
-        "source_module": payload.get("source_module") or payload.get("sourceModule") or "",
+        "source_module": (lambda _raw: normalize_module_key(_raw, _raw) if isinstance(_raw, str) else "")(
+            payload.get("source_module") or payload.get("sourceModule") or ""),
         "parent_id": payload.get("parent_id") or payload.get("parentId") or "",
         "graph_path": graph_path,
         "workflow_context": workflow_context,
@@ -666,7 +668,53 @@ async def api_models_chat(request: Request):
     # 只在新格式分支里赋值会让旧格式路径 UnboundLocalError（2026-11-17 实测 27 红）
     _skill_src = ""
     _skill_refs_for = ""
-    if prompt:
+    is_task_order = payload.get("contract_version") == 2 or isinstance(payload.get("task_order"), dict)
+    package_manifest = None
+    pending_profile_mark = None
+    if is_task_order:
+        # Q5-P / A-2：结构化任务单走统一打包台 build_package（与预览同一函数、同一 messages）
+        raw_to = payload.get("task_order") if isinstance(payload.get("task_order"), dict) else payload
+        task_order = dict(raw_to)
+        for key in (
+            "contract_version", "task_kind", "taskKind", "intent", "revision_text", "revisionText",
+            "level", "style", "custom_style", "customStyle", "skill_ids", "skillIds",
+            "use_prior_knowledge", "use_profile", "context_window", "images", "sourceImages",
+            "source_images", "viz_spec", "session_id", "canvas_id", "node_id",
+        ):
+            if key not in task_order and key in payload:
+                task_order[key] = payload[key]
+        task_order["model"] = model_name
+        if payload.get("context_window") is not None and "context_window" not in task_order:
+            task_order["context_window"] = payload.get("context_window")
+        try:
+            package_policy.validate_task_order_gate(task_order, purpose="send")
+            pkg = package_builder.build_package(task_order, account, purpose="send")
+        except package_policy.PackagePolicyError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message)
+        messages = pkg["messages"]
+        package_manifest = pkg["manifest"]
+        _skill_src = str(package_manifest.get("skill_source") or "")
+        if not session_id:
+            session_id = str(task_order.get("session_id") or task_order.get("canvas_id") or "")
+        source_module = str(package_manifest.get("module") or source_module or "")
+        workflow_context = {
+            "target": {
+                "kind": str(package_manifest.get("target_kind") or "module"),
+                "module": source_module,
+            },
+        }
+        payload["task_kind"] = str(package_manifest.get("task_kind") or "")
+        if task_order.get("model_config_id") and not payload.get("model_config_id"):
+            model_config_id = str(task_order.get("model_config_id") or "")
+        if package_manifest.get("profile_fact_ids"):
+            pending_profile_mark = list(package_manifest["profile_fact_ids"])
+            profile_usage = {"sections": [], "factCount": len(pending_profile_mark)}
+        ctx_text = "".join(_message_text_for_log(m) for m in messages)
+        logger.info(
+            f"AI proxy (task_order): kind={payload['task_kind']} mode={package_manifest.get('mode')} "
+            f"{provider}/{model_name} msgs={len(messages)} ctx_chars={len(ctx_text)} est={estimate_tokens(ctx_text)}"
+        )
+    elif prompt:
         # 新格式：后端构建消息
         is_socratic_prompt = _is_socratic_prompt_text(prompt)
         if is_socratic_prompt:
@@ -685,7 +733,7 @@ async def api_models_chat(request: Request):
                 if not branch_type:
                     branch_type = "socratic"
                 if not source_module:
-                    source_module = "extend"
+                    source_module = "socratic"
         socratic_state = _read_socratic_state(socratic_ref, account) if socratic_ref else None
         if socratic_state and not is_socratic_prompt:
             # 非苏格拉底的新提问开始时，结束当前苏格拉底支线
@@ -732,7 +780,7 @@ async def api_models_chat(request: Request):
         if branch_id:
             context_parts.append(_branch_context_instruction(branch_type, source_module, payload.get("branch_label") or payload.get("branchLabel") or "", parent_id))
         if graph_path:
-            context_parts.append(_graph_path_instruction(graph_path, source_module))
+            context_parts.append(_graph_path_instruction(graph_path, source_module, branch_type=branch_type))
             # 前缀缓存拍板（2026-09-25 三代窗）：父与祖父的 ~800 字详摘要进尾
             # 部块，与当前节点全文一起构成「当前全文 + 上两代详情」——下钻时尾
             # 部本就在缓存断点之后，细节零缓存代价；兄弟分叉时该段逐字节相同。
@@ -934,6 +982,12 @@ async def api_models_chat(request: Request):
 
     if session_id and prompt:
         _maybe_schedule_rolling_summary(session_id, provider, api_key, model_name, base_url, account=account)
+    if is_task_order and pending_profile_mark:
+        # A-3：画像 lastUsedAt 记账放在真实发送通过全部校验即将发出时；preview 永不触发
+        try:
+            profile.mark_profile_used(account, pending_profile_mark)
+        except Exception as exc:
+            logger.warning(f"AI proxy (profile usage): mark_profile_used failed err={exc}")
 
     logger.info(f"AI proxy: {provider}/{model_name} -> POST {url}")
 
@@ -942,7 +996,8 @@ async def api_models_chat(request: Request):
     # 能以真实状态码与结构化错误信封返回（A-10.4），不再一律压成裸 502。
     client = http_client.get_http_client()
     call_t0 = time.monotonic()
-    usage_kind = "chat" if prompt else "legacy"
+    usage_kind = ("quiz_generate" if (is_task_order and package_manifest and package_manifest.get("task_kind") == "quiz_generate")
+                  else ("chat" if (prompt or is_task_order) else "legacy"))
     # L5-33：网关分桶键（session_id or session_bucket）只用于 x-opencode-session 头；
     # 用量 sessionId 只写真实会话 id（缺省空串），不塞 session_bucket 哨兵桶
     usage_session_id = str(session_id or "")
@@ -1078,6 +1133,8 @@ async def api_models_chat(request: Request):
             "retry_count": int(res.get("retry_count") or 0),
             "degrade_steps": list(res.get("degrade_steps") or []),
         }
+        if package_manifest is not None:
+            data["phy_meta"]["package_manifest"] = package_manifest
         if profile_usage is not None:
             data["profile_usage"] = profile_usage
         try:

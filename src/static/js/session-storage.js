@@ -1093,6 +1093,7 @@
 
     }
 
+    const _graphLastReceiptBySid = new Map();
     async function _postGraphState(sid, state, accountId) {
       // 只读查阅态：画布保存本就不允许，直接跳过，避免后端 403 触发「保存失败」弹窗＋重试循环
       if (phyIsReadonly()) return false;
@@ -1154,6 +1155,7 @@
           _scheduleGraphStateRetry(sid, state, frozenAccount);
           return false;
         }
+        try { _graphLastReceiptBySid.set(sid, (ack && ack.graph_receipt && typeof ack.graph_receipt === 'object') ? ack.graph_receipt : ack); } catch (e) {}
         if (ack.tombstoned || (ack.graph_receipt && ack.graph_receipt.tombstoned)) {
           _tombstonedSids.add(sid);
           _setGraphSyncStatus('saved', '画布已删除');
@@ -1281,6 +1283,27 @@
       }, 400);
     }
 
+    // L5-02 生成前先落图屏障：立即把当前画布图经 protocol:2 合并通道推到本机后端并等确认；
+    // 503/超时/未确认一律 ok=false（调用方必须中止生成，不发模型请求）。
+    async function flushGraphStateForGeneration(sessionId) {
+      const sid = sessionId || currentSessionId || '';
+      if (phyIsReadonly()) return { ok: false, reason: 'readonly' };
+      if (!sid || _isBadGraphSid(sid) || _tombstonedSids.has(sid)) return { ok: false, reason: 'invalid_sid' };
+      clearTimeout(_graphStateSyncTimer);
+      _graphStateSyncTimer = null;
+      const pending = _graphStatePendingSave;
+      _graphStatePendingSave = null;
+      if (pending && pending.sid && pending.sid !== sid) {
+        await _postGraphState(pending.sid, pending.state, pending.accountId);
+      }
+      _graphLastReceiptBySid.delete(sid);
+      const state = getGraphState(sid);
+      const ok = await _postGraphState(sid, state, _graphCurrentAccountId());
+      const receipt = _graphLastReceiptBySid.get(sid) || null;
+      if (receipt && receipt.tombstoned) return { ok: false, reason: 'tombstoned', receipt };
+      return { ok: !!ok, receipt };
+    }
+
     async function _flushGraphStateServerSave() {
       clearTimeout(_graphStateSyncTimer);
       _graphStateSyncTimer = null;
@@ -1370,6 +1393,7 @@
     window.getGraphState = getGraphState;
     window.saveGraphState = saveGraphState;
     /** @type {any} */ (window).flushGraphStateServerSave = _flushGraphStateServerSave;
+    /** @type {any} */ (window).flushGraphStateForGeneration = flushGraphStateForGeneration;
     /** @type {any} */ (window).flushGraphStateLocalSave = _flushGraphStateLocalSave;
     // T360：把一份（不经 saveGraphState 队列的）图状态立刻按合并口径推给服务端。
     // 现存唯一调用方是 graph.js 的启动清扫（它要逐会话回写、不能共用单条待存队列），

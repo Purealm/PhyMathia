@@ -112,6 +112,8 @@ STYLE_PROMPTS = {
         "不为了严谨引入超纲工具，也不为了完整堆砌无关细节。）"
     ),
 }
+LEVEL_LABELS = {"middle": "中学", "university": "大学", "research": "科研"}
+STYLE_LABELS = {"default": "默认", "intuitive": "直观", "concise": "简洁", "rigorous": "严谨"}
 DEFAULT_LEVEL = "university"
 DEFAULT_STYLE = "default"
 
@@ -168,6 +170,37 @@ def build_pedagogy_suffix(level="", style="", custom_style="") -> str:
     if custom:
         parts.append(CUSTOM_STYLE_WRAPPER.format(text=custom))
     return "\n" + "\n".join(parts)
+
+
+
+def strip_pedagogy_suffix(text: str) -> str:
+    """剥离末条 user 尾部的「门槛＋风格（＋自定义壳）」后缀（幂等，不误剥正文）。"""
+    s = str(text or "")
+    for _ in range(4):
+        matched = None
+        for lv_key in LEVEL_PROMPTS:
+            for st_key in STYLE_PROMPTS:
+                base = "\n" + LEVEL_PROMPTS[lv_key] + "\n" + STYLE_PROMPTS[st_key]
+                if s.endswith(base):
+                    matched = base
+                    break
+                # 带自定义壳的形态：在 base 后紧跟自定义包装到末尾
+                marker = base + "\n（用户自定义偏好："
+                idx = s.rfind(marker)
+                if idx >= 0 and s[idx:].endswith("【自定义结束】\n）"):
+                    matched = s[idx:]
+                    break
+            if matched is not None:
+                break
+        if matched is None:
+            return s
+        s = s[:len(s) - len(matched)]
+    return s
+
+
+def append_pedagogy_once(text: str, level: str = "", style: str = "", custom_style: str = "") -> str:
+    """先剥旧后缀再拼新后缀：重试/工具轮重拼绝不重复叠加门槛风格段。"""
+    return strip_pedagogy_suffix(text) + build_pedagogy_suffix(level, style, custom_style)
 
 
 # socratic/learn 模块生成的输出上限（models_routes 的 is_strict_module 闸）。

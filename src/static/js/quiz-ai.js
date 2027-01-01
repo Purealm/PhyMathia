@@ -390,32 +390,35 @@ function _sanitizeAIQuestions(raw, pool) {
 async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY_ENABLED, statusLabel = '', progressStart = 5) {
   const model = _pickQuizModel();
   if (!model) return null;
-  // 画像注入两路并行：显式（记忆薄弱点）＋隐式（行为画像 dashboard），各自静默降级
-  const implicitPromise = _quizImplicitProfile();
-  let weakProfileText = '';
-  try {
-    const profile = await memoryGetProfile();
-    if (profile && profile.enabled) {
-      const weakParts = [];
-      if (String(profile.explicit && profile.explicit.weakAreas || '').trim()) weakParts.push('薄弱章节：' + profile.explicit.weakAreas.trim());
-      const weakFacts = (profile.facts || [])
-        .filter(f => f.category === 'weakness' && String(f.fact || '').trim())
-        .map(f => f.fact);
-      if (weakFacts.length) weakParts.push('薄弱点：' + weakFacts.slice(0, 3).join('；'));
-      if (weakParts.length) weakProfileText = weakParts.join('；');
-    }
-  } catch (e) { /* 画像不可用时静默降级 */ }
-  const implicit = await implicitPromise;
-  const difficultyHint = _quizDifficultyRatioHint(implicit, pool);
+  // D5-4（模式三边界）：默认严格不读画像、不拼薄弱点文本、不带隐式薄弱重排；
+  // 只有用户当次显式勾选「结合薄弱点」才传本次 topic_focus（未勾选请求里无该键）。
+  const _weakFocusBox = /** @type {HTMLInputElement|null} */ (document.getElementById('quizWeakFocusCheck'));
+  const _weakFocusOn = !!(_weakFocusBox && _weakFocusBox.checked);
+  let topicFocus = [];
+  if (_weakFocusOn) {
+    try {
+      const profile = await memoryGetProfile();
+      if (profile && profile.enabled) {
+        const rawAreas = String(profile.explicit && profile.explicit.weakAreas || '');
+        const words = rawAreas.split(/[、，,；;\n]+/).map(s => s.trim()).filter(Boolean);
+        const weakFacts = (profile.facts || [])
+          .filter(f => f.category === 'weakness' && String(f.fact || '').trim())
+          .map(f => String(f.fact).trim());
+        for (const w of words.concat(weakFacts)) {
+          const t = w.slice(0, 40);
+          if (t && topicFocus.indexOf(t) < 0) topicFocus.push(t);
+          if (topicFocus.length >= 5) break;
+        }
+      }
+    } catch (e) { topicFocus = []; }
+  }
   const prompts = await _loadQuizPromptFile();
-  const systemPrompt = (prompts.generate || DEFAULT_QUIZ_GENERATION_PROMPT)
-    .replace(/\{\{LEVEL_PROMPT\}\}/g, getLevelOnlyPrompt())
-    .replace(/\{\{QUESTION_COUNT\}\}/g, quizTargetCount);
+  const rawPromptTemplate = prompts.generate || DEFAULT_QUIZ_GENERATION_PROMPT;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   // 空闲超时守卫：流式有数据就续期，只有持续无响应才中止（推理模型友好）
   const guard = (typeof _quizAbortGuard === 'function') ? _quizAbortGuard(controller) : null;
   if (controller) quizAiController = controller;
-  const context = _buildQuizGenerationContext(pool, implicit);
+  const context = _buildQuizGenerationContext(pool, null);
   quizAiStatusText = statusLabel || 'AI 正在生成检测题…';
   quizAiLastError = '';
   if (quizState) {
@@ -431,10 +434,13 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
       headers: { 'Content-Type': 'application/json' },
       ...(controller ? { signal: controller.signal } : {}),
       body: JSON.stringify({
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `出题素材：\n${context}\n\n${weakProfileText ? '用户薄弱点（请优先出相关题目）：' + weakProfileText + '\n\n' : ''}${difficultyHint ? difficultyHint + '\n\n' : ''}请只基于素材中的具体知识点和公式生成检测题，不要讨论“出题素材”或“知识上下文”本身。\n\n公式格式要求：题干、选项、解析中的公式一律用 <formula>纯LaTeX</formula> 或 $...$ 包裹（如 $\\nabla \\cdot \\vec{F}$），禁止输出不带定界符的裸 LaTeX。` }
-        ],
+        contract_version: 2,
+        task_kind: 'quiz_generate',
+        content: context,
+        prompt_template: rawPromptTemplate,
+        question_count: quizTargetCount,
+        level: typeof getCurrentLevelValue === 'function' ? getCurrentLevelValue() : 'university',
+        ...(_weakFocusOn && topicFocus.length ? { topic_focus: topicFocus } : {}),
         provider: model.provider,
         model_config_id: model.id || '',
         api_key: '',

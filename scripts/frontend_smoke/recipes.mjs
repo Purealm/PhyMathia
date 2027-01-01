@@ -2176,11 +2176,13 @@ check('直接回答（2026-10-24）：问题第三出口＋direct 卡端口/渲�
     if (guardAt < 0 || cycleAt < 0 || guardAt > cycleAt) throw new Error('direct 空输入守卫必须在版本账之前（否则拦截会清掉旧内容）');
     // ⑦ 修订路径（2026-11-03 默认自适应）：direct 带字重生成允许删掉小标题/推导，
     // 别让「保留 Markdown 结构」把旧长答案锁回去
-    const regenAt = interactSrc.indexOf('async function _regenWorkflowNodeContent');
-    const regenEnd = interactSrc.indexOf('async function _applyWorkflowNodeRegenerate', regenAt);
-    const regenBody = regenAt >= 0 && regenEnd > regenAt ? interactSrc.slice(regenAt, regenEnd) : '';
-    if (!regenBody.includes("node.kind === 'direct'") || !regenBody.includes('允许删掉小标题')) {
-      throw new Error('direct 带字重生成缺「允许删掉小标题/推导」的自适应提示');
+    const regenSrc = fs.readFileSync('src/static/js/graph-interact-regen.js', 'utf8');
+    const regenAt = regenSrc.indexOf('async function _regenWorkflowNodeContent');
+    const regenEnd = regenSrc.indexOf('async function _applyWorkflowNodeRegenerate', regenAt);
+    const regenBody = regenAt >= 0 && regenEnd > regenAt ? regenSrc.slice(regenAt, regenEnd) : '';
+    // A 类退役守卫：修订内核禁止再手拼裸 user 正文或前端 getPedagogySuffix 直发（已收口打包台任务单）
+    if (regenSrc.includes('用户的反馈或要求：\n') || regenSrc.includes('用户给出了具体要求时')) {
+      throw new Error('修订内核残留前端手拼 prompt 模板——带字重生成必须交后端统一打包台');
     }
   } finally {
     sandbox.escapeHtml = realEsc;

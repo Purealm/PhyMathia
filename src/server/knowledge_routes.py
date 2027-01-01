@@ -1006,10 +1006,16 @@ async def api_extract_knowledge(request: Request):
     items = []
     profile_facts = []
     profile_ops = []
-    # 搭车画像采集（T184 按账号归户）：把本账号既有画像摘要带给提取模型；
-    # device_id 仅作可选客户端元数据，不再决定是否读写画像
+    # L6-18 / D5-4：knowledge_extract 是模式三纯任务，默认严格不读画像（画像摘要恒空）；
+    # 只有显式 task_kind='profile_candidates' 或 include_profile_candidates is True 才读画像摘要。
+    if payload.get("topic_focus") is not None and payload.get("topic_focus") != "" and payload.get("topic_focus") != []:
+        raise HTTPException(status_code=400, detail="topic_focus 仅允许 quiz_generate 接收")
+    want_profile_candidates = (
+        payload.get("task_kind") == "profile_candidates"
+        or payload.get("include_profile_candidates") is True
+    )
     device_id = str(payload.get("device_id") or payload.get("deviceId") or "")
-    profile_digest = profile.profile_ops_digest(account)
+    profile_digest = profile.profile_ops_digest(account) if want_profile_candidates else ""
     # D-L5-7：主链 knowledge_extract 默认走 descriptor 槽，空槽时回退 agent 槽并明示实际模型与回退原因
     key_optional_providers = ("opencode", "opencode-go", "ollama", "lmstudio", "llama")
     use_desc_slot = bool((desc_api_key or desc_provider in key_optional_providers) and desc_model)
@@ -1069,7 +1075,10 @@ async def api_extract_knowledge(request: Request):
     # 旧格式 profile_facts 兼容：按 new 语义并入 ops（合并式采集内部按规范化文本去重）。
     # 模型同时输出新旧两种格式时，同一句陈述会在这里被数两次（第二条撞重直接固化，
     # 绕过两击门槛），故并入前按规范化文本与 ops 的 new/update 去重
-    all_ops = list(profile_ops or [])
+    # 未显式开启 profile_candidates 时即使模型自报 profile_ops 也不落画像（模式三隔离）
+    all_ops = list(profile_ops or []) if want_profile_candidates else []
+    if not want_profile_candidates:
+        profile_facts = []
     op_norms = {profile._norm_fact(str(o.get("fact") or ""))
                 for o in all_ops
                 if isinstance(o, dict) and str(o.get("op") or "").lower() in ("new", "update")}

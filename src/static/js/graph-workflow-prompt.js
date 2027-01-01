@@ -835,6 +835,17 @@ function _nodeInputHash(node) {
     // 同节点换口接线要触发重生成；哈希串前缀本就含 fromPort=
     .map(edge => (edge.fromPort || 'out-0') + '=' + _nodeOutputContent(_findGraphNode(edge.from), undefined, edge.fromPort) + (usePorts ? '@' + (edge.toPort || 'in-0') : ''))
     .sort();
+  // B1：已勾选「生成时参考」的虚线纳入输入签名（勾选切换、关系备注或对端正文改动都触发重生成）；
+  // 未勾选虚线依旧完全不参与哈希（不改变父子关系、不沿虚线递归祖先）。
+  _workflowEdgeTable().forEach(edge => {
+    if (!edge || !edge.link || !edge.includeInContext || edge.draft) return;
+    const isTo = String(edge.to) === String(node.id);
+    const isFrom = String(edge.from) === String(node.id);
+    if (!isTo && !isFrom) return;
+    const peer = _findGraphNode(isTo ? edge.from : edge.to);
+    const peerContent = peer ? String(_nodeOutputContent(peer, undefined, undefined) || '') : '';
+    parts.push('link:' + (edge.relation || edge.label || '') + ':' + _simpleHash(peerContent));
+  });
   return _simpleHash((node.moduleKey || '') + '|' + (node.recipeId || '') + '|' + (node.requirements || '') + '|' + parts.join('|'));
 }
 
@@ -1035,7 +1046,7 @@ function _strictModuleOutputInstruction(moduleKey) {
       + '3. 上下文没有列出已有页面时，也不要假设这是本网第一张图：与「最标志性图示」重复的选题尽量换角度。\n'
       + '风格约束：直观用大白话图说与生活类比、控件不超过 2 个；简洁只保留一个主图和必要控件，'
       + '图说四段可压缩但不可删；严谨必须标坐标、单位、假设与边界条件；'
-      + '科研可增加参数扇描或多视图，但不得牺牲可运行性与缩放/平移要求。\n'
+      + '科研可增加参数扫描或多视图，但不得牺牲可运行性与缩放/平移要求。\n'
       + '不要输出 XML 标签，不要输出其他模块内容。';
   }
   return '';

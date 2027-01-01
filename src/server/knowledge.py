@@ -23,7 +23,7 @@ from .config import (
 from . import accounts, storage, trash
 from .accounts import DEFAULT_ACCOUNT
 from .context import _is_socratic_followup
-from .prompts import DESCRIBE_PROMPT, EXTRACT_PROMPT
+from .prompts import DESCRIBE_PROMPT, KNOWLEDGE_EXTRACT_PROMPT, PROFILE_CANDIDATES_SUFFIX
 from .storage import _mutate_json
 
 logger = logging.getLogger(__name__)
@@ -982,6 +982,12 @@ def _reply_has_json_object(text: str) -> bool:
     return isinstance(data, dict)
 
 
+def read_knowledge_map(account: str) -> dict:
+    """公开纯只读知识 map（id -> item），供打包台 L1 旧知筛选使用；账号必填无默认。"""
+    raw = storage._read_json_cached(accounts.resolve_paths(account).knowledge_path, {})
+    return dict(_normalize_knowledge(raw))
+
+
 async def _ai_extract_knowledge(messages: list, provider: str, api_key: str, model: str, base_url: str,
                                 level: str = "university", profile_digest: str = "",
                                 env_key_used: bool = False, account: str = "") -> tuple:
@@ -1007,7 +1013,11 @@ async def _ai_extract_knowledge(messages: list, provider: str, api_key: str, mod
     # 描述，与回答的展开风格无关——注入 style/custom 只会让摘要跟着变长变短，
     # 污染知识库。难度串前仍保留「难度要求：」标签，与历史口径逐字节一致。
     level_suffix = LEVEL_PROMPTS[resolve_level(level)]
-    system_prompt = EXTRACT_PROMPT.replace("{profile_digest}", profile_digest.strip() or "（暂无，首次记录可全部用 new）")
+    # L6-18：默认 knowledge_extract 为纯模式三（零画像占位）；仅显式传入非空 profile_digest
+    # （profile_candidates 显式任务/用户显式勾选）才追加画像候选指令段。
+    system_prompt = KNOWLEDGE_EXTRACT_PROMPT
+    if profile_digest and profile_digest.strip():
+        system_prompt += "\n\n" + PROFILE_CANDIDATES_SUFFIX.replace("{profile_digest}", profile_digest.strip())
     msgs = [{"role": "system", "content": system_prompt + "\n\n难度要求：" + level_suffix}]
     last_user_idx = -1
     for i, m in enumerate(messages):

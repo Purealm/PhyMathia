@@ -6,7 +6,7 @@ async function _processWorkflowChainItem(current, force, nodeSignal) {
   if (_workflowNodeAborted(nodeSignal)) return false;
 
   if (current.kind === 'hub') {
-    const hasInput = _workflowEdgeTable().some(edge => String(edge.to) === current.id && !edge.draft);
+    const hasInput = _workflowEdgeTable().some(edge => String(edge.to) === current.id && !edge.draft && !edge.link);
     current.status = hasInput ? 'done' : 'waiting';
     return true;
   }
@@ -111,7 +111,7 @@ function _workflowForceableKind(node) {
 function _workflowDependencyEdges() {
   const seen = new Set();
   return _workflowEdgeTable().filter(edge => {
-    if (edge.draft || !edge.from || !edge.to || edge.from === edge.to) return false;
+    if (edge.draft || edge.link || !edge.from || !edge.to || edge.from === edge.to) return false;
     const key = String(edge.from) + '|' + String(edge.to);
     if (seen.has(key)) return false;
     seen.add(key);

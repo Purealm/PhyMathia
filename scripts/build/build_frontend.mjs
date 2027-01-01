@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssEntrySync } from '../lib/css_entry.mjs';
+import { generateFrontendConstantsSync } from './generate_frontend_constants.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const jsDir = resolve(root, 'src', 'static', 'js');
@@ -14,14 +15,17 @@ await mkdir(distDir, { recursive: true });
 const outFile = resolve(distDir, 'app.js');
 
 // 顺序必须与 index.html 原脚本加载顺序一致。
+generateFrontendConstantsSync(root);
 const entries = [
   'mermaid-loader.js',
+  'generated-pedagogy.js',
   'config.js',
   // 界面多语言（2026-12-17，i18n）：只定义工具与启动器；紧跟 config.js 拿存储键，
   // 运行期观察 DOM 自动翻译新增节点，必须先于各业务模块的初始渲染。
   'i18n.js',
   'memory.js',
   'utils.js',
+  'context-preview-ui.js',
   // 快捷键注册表（2026-11-15，backlog #468）：纯工具层，定义全站唯一事实源与 ? 速查。
   // 加载期只挂一个 document keydown 捕获监听 + 一次冲突自检，不碰任何既有状态；
   // 排在其余业务文件之前，保证任何监听触发时工具函数都已就位。viewer 子集不载。
@@ -261,7 +265,7 @@ await writeFile(resolve(distDir, 'app.js.map'), JSON.stringify(mapObj), 'utf8');
 // Markdown/KaTeX 渲染。三件都不依赖 app 主包的 DOM（加载期零副作用）。
 // 第 3 步起加入主题/词表/内容单三件：预览页也要能“改内容单 → 本地重渲染”，
 // 与主应用同一套 vizSpecRenderHtml，不另写一份模板。
-const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js', 'viz-selection-bridge.js', 'viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js', 'viz-preview-phi.js'];
+const previewEntries = ['generated-pedagogy.js', 'config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js', 'viz-selection-bridge.js', 'viz-phi-core.js', 'viz-phi-edit.js', 'viz-phi-ui.js', 'viz-phi-capture.js', 'viz-phi-longshot.js', 'viz-phi.js', 'viz-preview-phi.js'];
 const previewJoined = [];
 for (const file of previewEntries) {
   previewJoined.push(banner(file) + await readFile(resolve(jsDir, file), 'utf8'));

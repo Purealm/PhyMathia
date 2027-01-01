@@ -162,9 +162,13 @@ async function main() {
       try {
         const body = JSON.parse(req.postData() || '{}');
         const wf = body && body.workflow_context;
-        if (wf && wf.target && wf.target.kind === 'blank') blankChatRequests.push(body);
+        // 同时记录 legacy blank 与全部 card_generate 任务单；后续按目标 node_id 精确筛选空白卡请求
+        if ((wf && wf.target && wf.target.kind === 'blank')
+            || (body && body.contract_version === 2 && body.task_kind === 'card_generate')) blankChatRequests.push(body);
       } catch (e) { /* 非 JSON 请求体（理论上没有）：跳过 */ }
     });
+    const blankReqsFor = (nodeId) => blankChatRequests.filter(b =>
+      String(b.node_id || '') === String(nodeId) || (b.workflow_context && b.workflow_context.target && b.workflow_context.target.kind === 'blank' && !b.contract_version));
     // 配好模型 + 跳过引导，否则发不出去（这正是硬规则 6 强调的那一点）
     // 参数传**对象**不传数组：playwright 的 addInitScript 会把数组实参再包一层，
     // 于是 `([model, slots]) => {}` 解出来 slots 是 undefined，模型静默配不上
@@ -738,12 +742,20 @@ async function main() {
         if (!settled || settled.status !== 'done') throw new Error('空白节点收尾没写 status=done（当前 ' + (settled && settled.status) + '）');
         if (!settled.hash) throw new Error('空白节点收尾没写 inputHash——「全部开始」会每次重跑（T400 回退）');
         if (settled.req.indexOf('写一个反例') < 0) throw new Error('卡上要求没同步进节点');
-        const reqBody = blankChatRequests[blankChatRequests.length - 1];
-        if (!reqBody) throw new Error('空白节点的请求没带 workflow_context.target.kind=blank（提示词可能又走问题节点兜底）');
-        if (!String(reqBody.prompt || '').includes('写一个反例')) throw new Error('卡上要求没进提示词（T401 回退）');
-        if (String(reqBody.prompt || '').includes('请生成问题节点内容')) throw new Error('空白提示词又退化成问题节点兜底（T401 回退）');
-        if (String(reqBody.branch_type) !== 'blank') throw new Error('空白请求 branch_type 不是 blank：' + reqBody.branch_type);
-        const beforeRuns = blankChatRequests.length;
+        const reqsForBlank1 = blankReqsFor(blankInfo.id);
+        const reqBody = reqsForBlank1[reqsForBlank1.length - 1];
+        if (!reqBody) throw new Error('空白节点的请求没发出 card_generate（既无 legacy blank 也无任务单）');
+        if (reqBody.contract_version === 2) {
+          // 新任务单：node_id 必须直指空白卡自身（后端按 node_id 从已确认图读 requirements 与目标类型），
+          // 且不再内嵌前端手拼 prompt / workflow_context 双份快照。
+          if (String(reqBody.node_id || '') !== String(blankInfo.id)) throw new Error('空白任务单 node_id 偏离空白卡：' + reqBody.node_id + ' vs ' + blankInfo.id);
+          if (reqBody.prompt || reqBody.workflow_context) throw new Error('空白任务单仍夹带 prompt 或 workflow_context 快照');
+        } else {
+          if (!String(reqBody.prompt || '').includes('写一个反例')) throw new Error('卡上要求没进提示词（T401 回退）');
+          if (String(reqBody.prompt || '').includes('请生成问题节点内容')) throw new Error('空白提示词又退化成问题节点兜底（T401 回退）');
+          if (String(reqBody.branch_type) !== 'blank') throw new Error('空白请求 branch_type 不是 blank：' + reqBody.branch_type);
+        }
+        const beforeRuns = blankReqsFor(blankInfo.id).length;
         // 连点两次「全部开始」：不能为这张已经完成的卡再发请求
         for (let round = 0; round < 2; round++) {
           await page.evaluate(() => {
@@ -753,7 +765,7 @@ async function main() {
           await page.waitForFunction(() => !(typeof _isSendBusy === 'function' && _isSendBusy())
             && !(typeof workflowRunActive !== 'undefined' && workflowRunActive), null, { timeout: 60000 }).catch(() => {});
           await wait(400);
-          if (blankChatRequests.length !== beforeRuns) {
+          if (blankReqsFor(blankInfo.id).length !== beforeRuns) {
             throw new Error('「全部开始」第 ' + (round + 1) + ' 次又为已完成的空白卡发了请求（T400 回退）');
           }
         }
@@ -774,7 +786,7 @@ async function main() {
           return { id: n.id };
         });
         if (blank2.err) throw new Error(blank2.err);
-        const beforeAll = blankChatRequests.length;
+        const beforeAll = blankReqsFor(blank2.id).length;
         await page.evaluate(() => {
           const btn = document.getElementById('runAllBtn');
           if (btn) btn.click();
@@ -783,22 +795,27 @@ async function main() {
           const node = graphView.nodeById[n];
           return node && !node.busy && node.status === 'done' && String(node.content || '').length > 0;
         }, blank2.id, { timeout: 90000 });
-        if (blankChatRequests.length !== beforeAll + 1) {
+        const reqsForBlank2 = blankReqsFor(blank2.id);
+        if (reqsForBlank2.length !== beforeAll + 1) {
           throw new Error('「全部开始」没有为待生成的空白卡发请求（白名单/进度判定漏了）');
         }
-        if (!String((blankChatRequests[blankChatRequests.length - 1] || {}).workflow_context.target.label || '').includes('空白')) {
-          throw new Error('「全部开始」跑的空白卡目标标签不对');
+        const lastBlank2 = reqsForBlank2[reqsForBlank2.length - 1] || {};
+        const labelOk = lastBlank2.contract_version === 2
+          ? (lastBlank2.task_kind === 'card_generate' && String(lastBlank2.node_id) === String(blank2.id))
+          : String((lastBlank2.workflow_context.target || {}).label || '').includes('空白');
+        if (!labelOk) {
+          throw new Error('「全部开始」跑的空白卡目标不对');
         }
         // 这一轮可能还带着别的待生成节点：等整轮收工再点第二次
         await page.waitForFunction(() => !(typeof _isSendBusy === 'function' && _isSendBusy())
           && !(typeof workflowRunActive !== 'undefined' && workflowRunActive), null, { timeout: 90000 }).catch(() => {});
-        const beforeAgain = blankChatRequests.length;
+        const beforeAgain = blankReqsFor(blank2.id).length;
         await page.evaluate(() => {
           const btn = document.getElementById('runAllBtn');
           if (btn) btn.click();
         });
         await wait(1600);
-        if (blankChatRequests.length !== beforeAgain) {
+        if (blankReqsFor(blank2.id).length !== beforeAgain) {
           throw new Error('第二张空白卡完成后「全部开始」又重跑了（inputHash/status 没记上）');
         }
         ok('⑪ 空白节点生成：已发通（统一工作流路，' + st.len + ' 字；收尾写 status/inputHash；'

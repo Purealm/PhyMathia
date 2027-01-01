@@ -258,6 +258,7 @@ function _renderQuizIntro() {
       </select>
       <span>${quizScope === 'select' ? '每画布题量' : '题量'}</span>
       <select id="quizCountSelect" onchange="changeQuizQuestionCount()" title="改变题量会重新生成一组题（AI 模式下会调用一次模型；循环出题时每张选中画布各按此题量出一组）">${countOptions}</select>
+      <label title="本次出题参考薄弱点"><input type="checkbox" id="quizWeakFocusCheck"> 结合薄弱点</label>
     </div>
     ${_quizLoopPanelHtml()}
     ${startHtml}`;

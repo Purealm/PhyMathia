@@ -807,32 +807,7 @@ def _profile_section_texts(profile: dict) -> tuple:
     return sections, [fid for _, _, ids in sections for fid in ids if fid]
 
 
-def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
-                    device_id: str = "") -> dict:
-    """按账号生成契约化注入段；返回 {"text", "factIds", "sections"}。
-
-    本函数只读组装正文（必要时做一次性 implicit 冷启动回填），不刷新 lastUsedAt——
-    由调用方在确认注入后显式调 mark_profile_used(account, ctx["factIds"])。
-    device_id 只作可选客户端元数据（传入则登记账号↔设备绑定快照）。
-    """
-    acc = accounts.validate_account_id(account)
-    if device_id:
-        note_device_binding(device_id, account=acc)
-    path = _account_profile_path(acc)
-    profile = get_profile(acc)
-    if not profile.get("enabled", True):
-        return {"text": "", "factIds": [], "sections": []}
-    # 一次性回填（幂等）：seeded 标记缺失时补 W/M 冷启动，回填后重读一遍再编译
-    try:
-        if _implicit.ensure_seeded(path, account=acc):
-            profile = get_profile(acc)
-    except Exception as e:  # pragma: no cover - 回填失败不影响显式注入
-        logger.warning(f"Implicit profile seed failed: {e}")
-    sections, _ = _profile_section_texts(profile)
-    # 隐式画像段挂最尾：预算不足时逐条回退循环先丢它（显式事实优先）；无事实 id 占位
-    implicit_items = _implicit.compile_user_model(profile.get("implicit"), profile, account=acc)
-    if implicit_items:
-        sections.append(("【画像】", implicit_items, [None] * len(implicit_items)))
+def _render_profile_context_sections(sections: list, max_chars: int) -> dict:
     if not sections:
         return {"text": "", "factIds": [], "sections": []}
     rules = [
@@ -845,11 +820,9 @@ def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
     ]
 
     def render(sel):
-        parts = []
-        ids = []
-        usage = []
+        parts, ids, usage = [], [], []
         for label, items, sec_ids in sel:
-            joined = "；".join(items)
+            joined = "；".join(str(i) for i in items)
             parts.append(label + joined)
             usage.append({"label": label.strip("【】"), "text": joined})
             ids.extend(fid for fid in sec_ids if fid)
@@ -862,7 +835,6 @@ def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
         )
         return text, ids, usage
 
-    # 规则和闭合标签必须完整；预算不足时只移除完整条目。
     while sections:
         text, fact_ids, usage = render(sections)
         if len(text) <= max_chars:
@@ -873,6 +845,49 @@ def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
         if not items:
             sections.pop()
     return {"text": "", "factIds": [], "sections": []}
+
+
+def profile_context(account: str, max_chars: int = INJECTION_MAX_CHARS,
+                    device_id: str = "") -> dict:
+    """按账号生成契约化注入段；返回 {"text", "factIds", "sections"}。
+
+    只组装正文（必要时做一次性 implicit 冷启动回填），不刷新 lastUsedAt——
+    由调用方在确认注入后显式调 mark_profile_used(account, ctx["factIds"])。
+    device_id 只作可选客户端元数据（传入则登记账号↔设备绑定快照）。
+    """
+    acc = accounts.validate_account_id(account)
+    if device_id:
+        note_device_binding(device_id, account=acc)
+    path = _account_profile_path(acc)
+    prof = get_profile(acc)
+    if not prof.get("enabled", True):
+        return {"text": "", "factIds": [], "sections": []}
+    try:
+        if _implicit.ensure_seeded(path, account=acc):
+            prof = get_profile(acc)
+    except Exception as e:  # pragma: no cover - 回填失败不影响显式注入
+        logger.warning(f"Implicit profile seed failed: {e}")
+    sections, _ = _profile_section_texts(prof)
+    implicit_items = _implicit.compile_user_model(prof.get("implicit"), prof, account=acc)
+    if implicit_items:
+        sections.append(("【画像】", implicit_items, [None] * len(implicit_items)))
+    return _render_profile_context_sections(sections, max_chars)
+
+
+def profile_context_readonly(account: str, max_chars: int = INJECTION_MAX_CHARS) -> dict:
+    """纯只读画像注入段（Q5-P 打包台预览/实发共用）：零写盘、不刷 lastUsedAt、不触发 implicit 回填。"""
+    acc = accounts.validate_account_id(account)
+    prof = get_profile(acc)
+    if not prof.get("enabled", True):
+        return {"text": "", "factIds": [], "sections": []}
+    sections, _ = _profile_section_texts(prof)
+    try:
+        implicit_items = _implicit.compile_user_model(prof.get("implicit"), prof, account=acc)
+    except Exception:
+        implicit_items = []
+    if implicit_items:
+        sections.append(("【画像】", [str(i) for i in implicit_items], [None] * len(implicit_items)))
+    return _render_profile_context_sections(sections, max_chars)
 
 
 def profile_review_digest(account: str, max_chars: int = 220, device_id: str = "") -> str:

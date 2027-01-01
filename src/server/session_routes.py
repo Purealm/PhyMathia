@@ -1235,6 +1235,9 @@ async def api_set_kv(key: str, request: Request):
                 "tombstoned": tombstoned,
                 "merged": merged,
                 "updatedAt": state.get("updatedAt") if isinstance(state, dict) else None,
+                # revision 仅作前端生成落图屏障的确认凭据回执，不参与合并胜负裁决（守红线）
+                "revision": state.get("updatedAt") if isinstance(state, dict) else None,
+                "nodeSigs": node_sigs,
                 "nodeCount": len(nodes),
                 "nodeSigCount": len(node_sigs),
             }

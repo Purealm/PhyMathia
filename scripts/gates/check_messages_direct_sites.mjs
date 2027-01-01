@@ -22,7 +22,7 @@ import ts from 'typescript';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const JS_DIR = path.join(ROOT, 'src', 'static', 'js');
-const BASELINE = 17;
+const BASELINE = 15;
 const SKIP_FILES = new Set(['models.js', 'viz-preview-phi.js']);
 
 function hasMessagesProperty(obj) {
@@ -83,6 +83,11 @@ function findDeclarationInScope(identNode, sf) {
     cur = cur.parent;
   }
   return null;
+}
+
+function exprProducesMessages(expr, sf) {
+  // 返回布尔：供 functionReturnsMessages 判断箭头表达式体是否产出带 messages 的对象
+  return !!resolvePayload(expr, sf, new Set());
 }
 
 function functionReturnsMessages(fnNode) {

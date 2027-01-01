@@ -8,7 +8,7 @@
    `harness/` 不得导入它们（含 `from server import xxx_routes` 与相对导入）；
 4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 11 个模块
    （步骤 08 增补 `server.request_ctx.resolve_request_account`，步骤 09 摘除
-   `server.config.DATA_DIR` 转储后回到 10 个），`server.llm_transport` 仅放行
+   `server.config.DATA_DIR` 转储后含步骤10 package_builder 为 11 个），`server.llm_transport` 仅放行
    6 个公开函数（不提前放行 `server.package_builder`）；
    `harness/skill_forge.py` 的 2 处 `reg.get(...)` 登记为存量例外（计划步骤 10 消除），
    不得借此把 `get` 加进 `server.skill_registry` 白名单；

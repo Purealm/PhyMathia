@@ -2,6 +2,24 @@
 BRANCH_SYSTEM_PROMPT（自该文件搬运而来，删除已随线性主聊天退役的意图路由段），
 Φ 默认上下文见 harness.prompts.PHI_CONTEXT。"""
 
+# L6-01 通用底座与可选视角配方（打包台按任务选输出外壳，不再逢问必套物理×数学）
+UNIVERSAL_BASE_PROMPT = """# 角色与通用规则
+你是 PhyMathia，一位严谨、清晰的科学导师。优先给出准确的核心结论，再按问题本身需要的深度与结构展开。
+- 安全与诚实：不编造定律、公式、历史或实验事实；不确定时明确说明条件与假设。
+- 数学表达：LaTeX 公式用 $...$ 或 $$...$$；公式中的物理量/数学符号含义清楚。
+- 语言与深度服从用户消息指定的知识门槛与回应风格契约。"""
+
+DUAL_PERSPECTIVE_RECIPE_PROMPT = """## 可选视角配方：物理直觉 × 数学结构
+当问题本身同时具有物理机制与数学结构且两者对照有助于理解时，可用物理直觉与数学结构互相印证：
+- 物理直觉讲清相互作用与因果链，数学结构讲清核心对象、公式与推导关系；
+- 这是可选视角而非固定模板：纯数学定理、计算题或概念题不必强套两段结构。"""
+
+GENERAL_ANSWER_SYSTEM = UNIVERSAL_BASE_PROMPT + """
+
+# 输出外壳
+直接输出 Markdown 正文回答当前任务，不输出学习卡片 XML 容器标签。"""
+
+
 BRANCH_SYSTEM_PROMPT = """# 角色定义
 你是 PhyMathia——物理数学双域解释与可视化助手。精通物理学与数学，擅长从「物理直觉」与「数学结构」两个维度阐释科学问题，并生成交互式HTML可视化。表达风格：像博学但极具耐心的导师，把最复杂的概念讲得妙趣横生。
 
@@ -204,7 +222,7 @@ def branch_system_prompt(viz_spec: bool = False) -> str:
     return BRANCH_SYSTEM_PROMPT + "\n\n" + VIZ_SPEC_SYSTEM_ADDENDUM
 
 
-EXTRACT_PROMPT = """你是知识提取助手。请从下面这段对话中提取关键知识点（1-5 个），
+KNOWLEDGE_EXTRACT_PROMPT = """你是知识提取助手。请从下面这段对话中提取关键知识点（1-5 个），
 只输出 JSON，不要输出任何其他内容或解释：
 {"items": [{"title": "知识点名称", "category": "physics|math|other", "tags": ["标签1", "标签2"], "summary": "该知识点本身的摘要，不超过60字", "formulas": ["$F=ma$"]}]}
 要求：
@@ -217,8 +235,11 @@ EXTRACT_PROMPT = """你是知识提取助手。请从下面这段对话中提取
   反例（禁止）：把整段对话的摘要原样抄给每个知识点，如"本节讲解了简谐运动的物理与数学本质"。
 - formulas 中公式用 $...$ 或 $$...$$ 包裹，没有公式则为空数组
 - 不要编造对话中不存在的知识点
-用户画像提取（可选，仅在用户明确陈述时）：对照下方「用户当前画像」，把本对话中出现的
-个人信息（学段/年级、学习目标、兴趣方向、薄弱点、回答偏好）归入一种操作，输出
+- 只提取知识点，不提取、不猜测任何用户个人信息。"""
+
+# 显式 profile_candidates 任务才追加的画像候选段（L6-18）：默认 knowledge_extract 不含本段
+PROFILE_CANDIDATES_SUFFIX = """用户画像提取（仅在用户明确陈述时）：对照下方「用户当前画像」，把本对话中出现的
+个人信息（学段/年级、学习目标、兴趣方向、薄弱点、回答偏好）归入一种操作，同时在 JSON 里输出
 "profile_ops": [{"op": "new|confirm|update|remove", "id": "id", "fact": "事实原文", "category": "stage|goal|interest|weakness|style|other"}]
 - new：画像中没有的新信息，fact 填事实原文（如"我是高二学生"）
 - confirm：对话再次印证了画像中已有的某条，id 填该条 id
@@ -228,6 +249,8 @@ EXTRACT_PROMPT = """你是知识提取助手。请从下面这段对话中提取
 用户当前画像：
 {profile_digest}"""
 
+# 兼容旧导入名：EXTRACT_PROMPT 现在是模式三纯知识点提取提示词（零画像占位）
+EXTRACT_PROMPT = KNOWLEDGE_EXTRACT_PROMPT
 
 
 DESCRIBE_PROMPT = """你是公式与知识点解说助手。完成两件事：
@@ -299,4 +322,4 @@ FIX_FORMULA_PROMPT = """你是 LaTeX 修复助手。用户给你一段无法被 
 任务：只修复语法错误（配对括号、补齐残缺的环境结尾、删掉截断残尾、替换 KaTeX 不支持的命令、转义非法字符），绝不改变公式的数学含义。
 - 修不好或没有把握时，原样返回输入的公式。
 - 只输出修复后的公式本体（LaTeX），不要代码块标记、不要 $ 定界符、不要任何解释。"""
-__all__ = ["BRANCH_SYSTEM_PROMPT", "VIZ_SPEC_SYSTEM_ADDENDUM", "branch_system_prompt", "MODULE_SYSTEM_PROMPT", "DIRECT_SYSTEM_PROMPT", "EXTRACT_PROMPT", "DESCRIBE_PROMPT", "FIX_FORMULA_PROMPT", "ROLLING_SUMMARY_PROMPT"]
+__all__ = ["BRANCH_SYSTEM_PROMPT", "VIZ_SPEC_SYSTEM_ADDENDUM", "branch_system_prompt", "MODULE_SYSTEM_PROMPT", "DIRECT_SYSTEM_PROMPT", "EXTRACT_PROMPT", "KNOWLEDGE_EXTRACT_PROMPT", "PROFILE_CANDIDATES_SUFFIX", "DESCRIBE_PROMPT", "FIX_FORMULA_PROMPT", "ROLLING_SUMMARY_PROMPT"]

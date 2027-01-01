@@ -7,42 +7,38 @@ export function run() {
 // 三份手工同步的手工面靠这两条盯：前端常量必须与后端同措辞（全等，不是"包含"），
 // 发送链必须走同一个拼装函数（各处自己拼字符串就会悄悄分叉）。
 
-check('讲解方式：前端常量与 server/config.py 逐字同步（LEVEL_PROMPTS + STYLE_PROMPTS）', () => {
+check('讲解方式：前端常量为后端单源生成产物（generated-pedagogy.js 与 config.py 一致且 config.js 无手抄）', () => {
   const py = fs.readFileSync('src/server/config.py', 'utf8');
-  const js = fs.readFileSync('src/static/js/config.js', 'utf8');
-  // 抠出 Python 的 dict 段，把相邻字符串字面量拼起来（源码里是多行拼接）
-  const pyLevels = {};
-  const pyStyles = {};
-  for (const [name, bucket] of [['LEVEL_PROMPTS', pyLevels], ['STYLE_PROMPTS', pyStyles]]) {
+  const gen = fs.readFileSync('src/static/js/generated-pedagogy.js', 'utf8');
+  const cfg = fs.readFileSync('src/static/js/config.js', 'utf8');
+  if (cfg.includes('const LEVEL_PROMPTS =') || cfg.includes('const STYLE_PROMPTS =')) {
+    throw new Error('config.js 仍保留手抄 LEVEL_PROMPTS/STYLE_PROMPTS（应单源生成）');
+  }
+  const parseGenConst = (name) => {
+    const line = gen.split('\n').find(l => l.startsWith('const ' + name + ' = '));
+    if (!line) throw new Error('generated-pedagogy.js 缺少 ' + name);
+    return JSON.parse(line.slice(('const ' + name + ' = ').length, -1));
+  };
+  const gLevels = parseGenConst('LEVEL_PROMPTS');
+  const gStyles = parseGenConst('STYLE_PROMPTS');
+  for (const [name, gObj] of [['LEVEL_PROMPTS', gLevels], ['STYLE_PROMPTS', gStyles]]) {
     const start = py.indexOf(name + ' = {');
     if (start < 0) throw new Error('server/config.py 缺少 ' + name);
-    // 末档的 `),` 后面直接是 `}`（没有尾随换行）——补一个换行让正则对三档一视同仁
     const seg = py.slice(start, py.indexOf('\n}', start)) + '\n';
+    const bucket = {};
     for (const m of seg.matchAll(/"([a-z]+)": \(([\s\S]*?)\),\n/g)) {
       bucket[m[1]] = [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(x => x[1]).join('');
     }
-  }
-  // 逐常量各自切片：STYLE_LABELS（'default': '默认'）排在 STYLE_PROMPTS 前面，
-  // 用同一个大切片会先命中标签行、把「默认」当成风格正文
-  const jsBlocks = {
-    LEVEL_PROMPTS: js.slice(js.indexOf('const LEVEL_PROMPTS = {'), js.indexOf('const STYLE_LABELS')),
-    STYLE_PROMPTS: js.slice(js.indexOf('const STYLE_PROMPTS = {'), js.indexOf('const DEFAULT_LEVEL')),
-  };
-  for (const [pyName, bucket] of [['LEVEL_PROMPTS', pyLevels], ['STYLE_PROMPTS', pyStyles]]) {
-    const jsBlock = jsBlocks[pyName];
     const keys = Object.keys(bucket);
-    if (keys.length < 3) throw new Error(pyName + ' 解析失败（只抠到 ' + keys.length + ' 档）');
-    for (const key of keys) {
-      const lit = JSON.stringify(bucket[key]).replace(/^"|"$/g, '');
-      const re = new RegExp("'" + key + "':\\s*'((?:[^'\\\\]|\\\\.)*)'");
-      const hit = jsBlock.match(re);
-      if (!hit) throw new Error('前端 config.js 缺 ' + pyName + '.' + key);
-      // JS 单引号串里的中文与标点逐字一致；两边的全/半角括号必须完全对齐
-      if (hit[1] !== lit) {
-        throw new Error(pyName + '.' + key + ' 前后端文案已分叉：\n  后端 ' + lit.slice(0, 60) + '\n  前端 ' + hit[1].slice(0, 60));
-      }
+    if (keys.length < 3) throw new Error('config.py 的 ' + name + ' 解析失败');
+    for (const k of keys) {
+      if (gObj[k] !== bucket[k]) throw new Error('生成常量与后端不一致：' + name + '.' + k);
     }
   }
+  const buildSrc = fs.readFileSync('scripts/build/build_frontend.mjs', 'utf8');
+  const iGen = buildSrc.indexOf("'generated-pedagogy.js'");
+  const iCfg = buildSrc.indexOf("'config.js'");
+  if (iGen < 0 || iCfg < 0 || iGen > iCfg) throw new Error('build_frontend.mjs 未把 generated-pedagogy.js 排在 config.js 之前');
   return true;
 });
 
@@ -95,7 +91,11 @@ check('讲解方式：查看器固定默认档（只读产物不读 localStorage
   }
   // viewer 子集不载 harness/settings，但 config.js 在——常量必须齐（否则退出预设时键未定义）
   const cfg = fs.readFileSync('src/static/js/config.js', 'utf8');
-  for (const token of ['const STYLE_PROMPTS =', 'const CUSTOM_STYLE_MAX_LEN = 500', 'function getPedagogySuffix(']) {
+  const gen = fs.readFileSync('src/static/js/generated-pedagogy.js', 'utf8');
+  for (const token of ['const STYLE_PROMPTS =', 'const CUSTOM_STYLE_MAX_LEN = 500', 'AUTO-GENERATED']) {
+    if (gen.indexOf(token) < 0) throw new Error('generated-pedagogy.js 缺 ' + token);
+  }
+  for (const token of ['function getPedagogySuffix(']) {
     if (!cfg.includes(token)) throw new Error('config.js 缺 ' + token);
   }
   return true;

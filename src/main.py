@@ -45,7 +45,7 @@ from server import usage_stats  # noqa: E402  共享层：token 用量与缓存�
 from server import accounts, backup, concept, continent, context, documents, embedding, family, json_io, knowledge, profile, prompts, request_ctx, storage, trash  # noqa: F401
 from server.config import DATA_DIR, ROOT_DIR, STATIC_DIR, STATIC_EXTENSIONS  # noqa: E402
 from server.knowledge import _dedupe_knowledge_file
-from server.context_preview import router as context_preview_router  # 开发调试用，正式版可删
+from server.context_preview import router as context_preview_router
 from server.generation_tasks import PhyMathiaServer as _PhyMathiaServer  # noqa: F401  L5-08 预落盘 shutdown（--reload 复用）
 from server.generation_tasks import router as generation_tasks_router  # noqa: F401  484 生成断点续跑：探活/重接流/取消
 
@@ -326,7 +326,7 @@ from harness.prompts import PHI_CONTEXT
 
 app.include_router(harness_router, prefix="/api/harness")
 app.include_router(phi_sessions_router)
-app.include_router(context_preview_router)  # 开发调试用，正式版可删
+app.include_router(context_preview_router)
 
 # Φ 默认上下文：2026-10-11 随 src/system prompt.md 退役改为代码内常量
 # （harness/api.py 的 payload.context 优先、app.state 兜底的取值口不变）。
@@ -417,7 +417,7 @@ async def _host_allowlist_gate(request: Request, call_next):
 _READONLY_MUTATING = {"POST", "PUT", "DELETE", "PATCH"}
 # 读语义 POST 白名单：上游代理查询，无本地存储写动作，查阅态放行
 # （与 config.js PHY_READONLY_SAFE_POST 一字对应，两边同改）
-_READONLY_SAFE_POST = {"/api/models/list"}
+_READONLY_SAFE_POST = {"/api/models/list", "/api/context/preview"}
 
 
 @app.middleware("http")

@@ -27,7 +27,7 @@ function buildGraphPathForAnchor(anchor) {
   while (current && !visited.has(current.id)) {
     visited.add(current.id);
     ordered.push(current);
-    const incoming = (graphView.edges || []).find(edge => String(edge.to) === current.id);
+    const incoming = (graphView.edges || []).find(edge => String(edge.to) === current.id && !edge.draft && !edge.link);
     current = incoming ? _findGraphNode(incoming.from) : null;
   }
   ordered.reverse();
@@ -623,21 +623,10 @@ function _regenNodeActionLabel(node) {
 }
 
 async function _regenWorkflowNodeContent(node, text, signal, oldContent) {
-  const label = (GRAPH_MODULE_META[node.moduleKey] || {}).label || node.title || '节点';
   // 修订底稿由调用方显式传入（T339：开跑前 content 已被版本账清空，不能再从节点上读）
   const old = String(oldContent != null ? oldContent : node.content || '').trim();
   if (!old) throw new Error('节点还没有内容，直接用「生成」即可');
-  // 2026-11-03 direct 默认自适应：修订路径不能把「保留 Markdown 结构」当铁律，
-  // 否则旧的长答案缩不下来。只对 direct 拼接，其他节点口径不动。
-  const directNote = node.kind === 'direct'
-    ? '这是「直接回答」节点：如果用户要求更短、只要结论，允许删掉小标题、推导和物理直觉/数学本质结构，按问题重新定篇幅；不要为了保留原有 Markdown 结构而保留。\n\n'
-    : '';
-  const prompt = '用户对下面「' + label + '」节点的当前内容不满意，或对它有新的要求。请重写整份内容。\n'
-    + '规则：用户指出了具体问题时，只针对该问题修改，没提到的部分尽量原样保留；'
-    + '用户提出了新要求时，按要求调整；用户没有说明具体问题时，换一种讲法整体重写，不要原样照抄。'
-    + '保留公式与 Markdown 结构，公式仍按 <formula> 规范标注。\n\n'
-    + directNote
-    + '当前内容：\n' + old + '\n\n用户的反馈或要求：\n' + text;
+  // Q5-P / T5-B：带字修订改走 card_regenerate 任务单——底座、Skill、难度/风格与旧文由后端打包台统一组装
   let model = null;
   let role = 'agent';
   // 模型槽跟这颗节点生成时同槽（配方/苏格拉底·进阶/可视化的专用槽照旧生效），回退主模型
@@ -658,20 +647,32 @@ async function _regenWorkflowNodeContent(node, text, signal, oldContent) {
   const images = (node && node.socraticMeta)
     ? null
     : (typeof _workflowImageDataUrls === 'function' ? await _workflowImageDataUrls(node) : null);
+  const _cid = (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || (typeof _workflowSessionId === 'function' ? _workflowSessionId() : '');
+  // L5-02 生成前先落图屏障：失败直接抛错中止，外层兜回旧版、不发模型请求
+  let _regenRevision = 0;
+  if (typeof window !== 'undefined' && typeof window.flushGraphStateForGeneration === 'function') {
+    const _fr = await window.flushGraphStateForGeneration(_cid);
+    if (!_fr || !_fr.ok) throw new Error('画布同步失败，已中止修订（未调用模型）');
+    _regenRevision = (_fr.receipt && _fr.receipt.revision) || 0;
+  }
   const buildBody = imgs => ({
-    messages: [
-      // 门枫＋风格＋自定义偏好挂 user 尾（T613），system 不再携带任何档位文本
-      { role: 'user', content: prompt + getPedagogySuffix() },
-    ],
+    contract_version: 2,
+    task_kind: 'card_regenerate',
+    intent: 'revise',
+    revision_text: String(text || ''),
+    level: typeof currentLevel !== 'undefined' ? currentLevel : 'university',
+    style: typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : '',
+    custom_style: typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : '',
+    use_prior_knowledge: !(typeof window !== 'undefined' && typeof window.independentAnswerEnabled === 'function' && window.independentAnswerEnabled()),
+    use_profile: true,
     stream: true,
+    session_id: (typeof _workflowSessionId === 'function' ? _workflowSessionId() : '') || _cid,
     session_bucket: 'phymathia-module',
     thinking: getSlotThinkingForRole(role),
-    ...(node && node.genTaskId ? {
-      gen_task_id: node.genTaskId,
-      gen_task_kind: 'content',
-      canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || '',
-      node_id: String(node.id || ''),
-    } : {}),
+    canvas_id: _cid,
+    node_id: String(node.id || ''),
+    ...(_regenRevision ? { revision: _regenRevision } : {}),
+    ...(node && node.genTaskId ? { gen_task_id: node.genTaskId, gen_task_kind: 'content' } : {}),
     ...(node && node._retryOfGenTaskId ? { retry_of: node._retryOfGenTaskId } : {}),
     ...(imgs ? { images: imgs } : {}),
   });

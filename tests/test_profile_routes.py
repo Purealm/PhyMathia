@@ -173,7 +173,7 @@ class ProfileMemoryTest(RouteTestBase):
         """提取链路：模型输出的 profile_ops 合并进画像，响应带 promoted 供前端提示。"""
         async def _fake_extract(messages, provider, api_key, model, base_url, level,
                                 profile_digest="", env_key_used=False, account=""):
-            self.assertIn("pf_", profile_digest)  # 既有画像摘要必须随提取请求下发
+            self.assertIn("pf_", profile_digest)  # 显式开启 profile_candidates 才下发既有画像摘要
             return ([
                 {"title": "简谐运动", "category": "physics", "tags": [],
                  "summary": "回复力与位移成正比的振动", "formulas": ["$F=-kx$"]},
@@ -189,6 +189,7 @@ class ProfileMemoryTest(RouteTestBase):
             resp = self.client.post("/api/extract_knowledge", json={
                 "sessionId": "sess_prof",
                 "device_id": self._dev(),
+                "include_profile_candidates": True,
                 "provider": "deepseek", "api_key": "k", "model": "m",
                 "messages": [
                     {"role": "user", "content": "解释简谐运动"},
@@ -201,6 +202,36 @@ class ProfileMemoryTest(RouteTestBase):
         self.assertEqual(resp.json()["profile"]["promoted"], ["我是高二学生"])
         self.assertTrue(any(f["fact"] == "我是高二学生"
                             for f in profile_mod.get_profile("default")["facts"]))
+
+    def test_extract_default_is_pure_knowledge_without_profile(self):
+        """L6-18：knowledge_extract 默认零画像——不传画像摘要，模型自报 profile_ops 也不落画像。"""
+        seen = {}
+        async def _fake_extract(messages, provider, api_key, model, base_url, level,
+                                profile_digest="", env_key_used=False, account=""):
+            seen["profile_digest"] = profile_digest
+            return (
+                [{"title": "简谐运动", "category": "physics", "tags": [],
+                  "summary": "回复力与位移成正比", "formulas": []}],
+                [],
+                [{"op": "new", "fact": "偷偷记入的高三学生", "category": "stage"}],
+            )
+        orig = knowledge_mod._ai_extract_knowledge
+        knowledge_mod._ai_extract_knowledge = _fake_extract
+        try:
+            resp = self.client.post("/api/extract_knowledge", json={
+                "sessionId": "sess_pure_extract",
+                "provider": "deepseek", "api_key": "k", "model": "m",
+                "messages": [
+                    {"role": "user", "content": "解释简谐运动"},
+                    {"role": "assistant", "content": "<physics>回复力与位移成正比</physics>"},
+                ],
+            })
+        finally:
+            knowledge_mod._ai_extract_knowledge = orig
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(seen["profile_digest"], "")
+        facts = profile_mod.get_profile("default")["facts"]
+        self.assertFalse(any(f["fact"] == "偷偷记入的高三学生" for f in facts))
 
     def test_style_fact_injected_into_style_section(self):
         """style 类别事实须并入【偏好】段：否则记了永不注入，却一直被 lastUsedAt 刷新成死数据。"""
@@ -227,6 +258,7 @@ class ProfileMemoryTest(RouteTestBase):
         try:
             resp = self.client.post("/api/extract_knowledge", json={
                 "sessionId": "sess_dup", "device_id": self._dev(),
+                "include_profile_candidates": True,
                 "provider": "deepseek", "api_key": "k", "model": "m",
                 "messages": [{"role": "user", "content": "问"},
                              {"role": "assistant", "content": "答"}],

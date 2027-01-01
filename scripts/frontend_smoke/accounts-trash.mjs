@@ -641,7 +641,7 @@ check('只读查阅：大陆六文件写点闸（localStorage 写跳过/提交�
   if (!askBlk.includes('phyIsReadonly()')) throw new Error('问 Φ 缺查阅态入口拦（只读态不放开模型通道）');
   // ⑤ 白名单红线：SAFE_POST 不得加入模型对话通道（＝查阅态能借对方配置发对话）
   const cfg = fs.readFileSync('src/static/js/config.js', 'utf8');
-  if (!cfg.includes("const PHY_READONLY_SAFE_POST = ['/api/models/list']")) {
+  if (!cfg.includes("const PHY_READONLY_SAFE_POST = ['/api/models/list', '/api/context/preview']")) {
     throw new Error('只读白名单被改动——模型对话通道不得放进 SAFE_POST');
   }
   return true;

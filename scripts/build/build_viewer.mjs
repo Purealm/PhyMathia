@@ -7,18 +7,21 @@ import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateFrontendConstantsSync } from './generate_frontend_constants.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const jsDir = resolve(root, 'src', 'static', 'js');
 // T64（2026-11-02）：产物与源码分居——viewer.js 与 app.js/min.css 同住 src/static/dist/
 const distDir = resolve(root, 'src', 'static', 'dist');
 await mkdir(distDir, { recursive: true });
+generateFrontendConstantsSync(root);
 const outFile = resolve(distDir, 'viewer.js');
 const viewerHtml = resolve(root, 'src', 'static', 'viewer.html');
 
 // 顺序即加载序：桩在最前（函数声明已提升，赋值不会被后续文件覆盖），主程序在最后。
 const entries = [
   'viewer-shims.js',
+  'generated-pedagogy.js',
   'config.js',
   'utils.js',
   // 可视化内容单（2026-12-13）：查看器也要能渲染快照里的 <viz-spec>；

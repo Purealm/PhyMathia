@@ -49,8 +49,6 @@ async function _generateAnalysis(node, nodeSignal) {
   }
   node.busy = true;
   node.status = 'running';
-  // 484：开跑先落任务 id（随 _saveCustomNodes 进盘）——刷新后清扫凭它探活续跑，
-  // kind 告诉收编器这条流该喂给分析结算还是正文结算
   const prevGenTaskId = (typeof node._retryOfGenTaskId === 'string' && node._retryOfGenTaskId)
     ? node._retryOfGenTaskId
     : ((typeof node.genTaskId === 'string' && node.genTaskId) ? node.genTaskId : '');
@@ -62,26 +60,22 @@ async function _generateAnalysis(node, nodeSignal) {
   else renderGraphCanvas();
   if (typeof showProgress === 'function') showProgress('thinking', 8, '正在分析问题');
 
-  // T328：带上游（追问来源卡 A 全文）——旧实现只带裸问题，画布问答又不写
-  // 会话消息表，模型在零上下文下把机械波的 T·Δs 读成热力学 T·ΔS（见 T328）
-  const workflowContext = _buildAnalysisWorkflowContext(node, question, { kind: 'answer', label: '问题分析' });
-  // T330：分析卡「带要求重新分析」——requirements 由重生成面板写进来，随 hash 进
-  // 短路判定，也直接进提示词；没有要求时维持原提示词一字不变
-  const reqText = String(node.requirements || '').trim();
-  const prompt = '请分析用户问题，只输出简洁的问题概要。'
-    + (reqText ? '\n用户对本次分析的额外要求（优先满足）：' + reqText + '\n' : '')
-    + '要求：1) 核心物理概念；2) 核心数学结构；3) 物理与数学的关系；4) 相关知识点。'
-    + '不要输出完整答案，不要输出 XML 标签（若本次附有 skill 候选，唯一例外是按候选要求输出那一行 <skill_plan>），不要生成任何模块内容，控制在300字以内。';
-  const branchMeta = {
-    parentId: String(node.timestamp || ''),
-    sourceModule: '',
-    branchType: '',
-    branchId: '',
-    branchLabel: '问题分析',
-    graphPath: [],
-    workflowContext,
-    wfStats: _wfStatsForNode(node),
-  };
+  // Q5-P / A-2：问题分析改发结构化任务单（提示词与上游由后端打包台从已确认图组装）
+  const _anCanvasId = (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId();
+  let _anRevision = 0;
+  if (typeof window !== 'undefined' && typeof window.flushGraphStateForGeneration === 'function') {
+    const _fr = await window.flushGraphStateForGeneration(_anCanvasId);
+    if (!_fr || !_fr.ok) {
+      node.busy = false;
+      node.status = 'error';
+      _saveCustomNodes();
+      _refreshWorkflowNodeStatusUi(node);
+      if (typeof showToast === 'function') showToast('画布同步失败，已中止分析（未调用模型）');
+      if (typeof hideProgress === 'function') hideProgress();
+      return;
+    }
+    _anRevision = (_fr.receipt && _fr.receipt.revision) || 0;
+  }
   const signal = _workflowNodeSignal(nodeSignal);
   const blankStartedAt = Date.now();
 
@@ -91,27 +85,25 @@ async function _generateAnalysis(node, nodeSignal) {
     if (typeof getActiveModelForRole === 'function' && typeof proxyChat === 'function') {
       const agentModel = getActiveModelForRole('agent');
       if (agentModel) {
-        // 取材附图（T381）：问题分析是首问链的第一跳（追问/方向钮/苏格拉底支线
-        // 都先过这里），上游素材篮的图随分析请求一起给模型——图与分析依据同源，
-        // 否则模型只能对着「图片未转写」的占位猜
         const images = await _workflowImageDataUrls(node);
-        // 484：gen_task_id 随请求入册（proxyChat 经 ...extra 透传进 body）
         resp = await _sendWithImagesFallback(images, imgs => {
           const extra = {
-            gen_task_id: node.genTaskId,
-            gen_task_kind: 'analysis',
-            canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId(),
+            contract_version: 2,
+            task_kind: 'analysis_generate',
+            canvas_id: _anCanvasId,
             node_id: String(node.id || ''),
+            use_profile: true,
           };
+          if (_anRevision) extra.revision = _anRevision;
           if (prevGenTaskId) extra.retry_of = prevGenTaskId;
           if (imgs) extra.images = imgs;
           return proxyChat(
-            prompt,
+            '',
             typeof currentLevel !== 'undefined' ? currentLevel : 'university',
-            _workflowSessionId(),
+            _anCanvasId,
             true,
             signal,
-            branchMeta,
+            { parentId: '', sourceModule: '', branchType: '', branchId: '', branchLabel: '', graphPath: [] },
             extra
           );
         });
@@ -279,16 +271,29 @@ async function _workflowSendWithImages(node, slotCall, payload, signal) {
 // 不进节点级排队闸（_nodeGenBegin/End 会触发队列 flush，后台 viz 完成不该是放行点——
 // 队列在 run 收尾时就该放行了）。opts.snapshot 是开跑冻结的世界观，整条链只读它。
 // 空 opts 时行为与上线前逐字节一致。
+function _cnSkillIdsForTask(node) {
+  const out = [];
+  if (!node) return out;
+  if (Array.isArray(node.skillIds)) {
+    node.skillIds.forEach(id => { const s = String(id || '').trim(); if (s && out.indexOf(s) < 0) out.push(s); });
+  }
+  if (typeof _workflowSkillPickFor === 'function') {
+    try {
+      const pick = _workflowSkillPickFor(node);
+      if (pick && pick.id) {
+        const s = String(pick.id).trim();
+        if (s && out.indexOf(s) < 0) out.push(s);
+      }
+    } catch (e) {}
+  }
+  return out;
+}
+
 async function _generateCustomNode(node, nodeSignal, opts) {
   const _bg = opts && opts.foreground === false ? opts : null;
-  // viz 后台发射时已同步占住 busy（防同微任务窗口重复开火）；自己发起的这条要放行。
   if (!node || (node.busy && !(_bg && _bg.vizBgJob))) return;
-  // T361：苏格拉底反馈节点也是 answer 底座，但它走自己的闭环口径（见下方 soc 分支），
-  // 不再被「answer 节点一律走问题分析」的旧闸门挡在门外。
   if (node.kind === 'answer' && !node.manual && !node.socraticMeta) return;
   if (node.kind === 'hub') return;
-  // 直接回答（2026-10-24）：没有任何问题/上游材料时不空跑——模型对着空上下文只会
-  // 编答案。守卫放在版本账之前：拦截时旧内容与版本一条不动（与「没输入＝没生成」同口径）
   if (node.kind === 'direct') {
     const question = String(_findQuestionContentUpstream(node) || '').trim();
     const hasUpstream = _workflowEdgeTable().some(edge => {
@@ -305,17 +310,16 @@ async function _generateCustomNode(node, nodeSignal, opts) {
     }
   }
   // 版本账（T339）：旧内容先收进账本再清空——生成期间节点从空白重写，旧版随时 ‹› 切回
+  const hadPriorContent = !!(String(node.content || '').trim() || (Array.isArray(node.versions) && node.versions.length));
   _beginWorkflowNodeVersionCycle(node);
   node.busy = true;
   node.status = 'running';
-  // 484：开跑先落任务 id（随 _saveCustomNodes 进盘）——刷新后清扫凭它探活续跑
   const prevGenTaskId = (typeof node._retryOfGenTaskId === 'string' && node._retryOfGenTaskId)
     ? node._retryOfGenTaskId
     : ((typeof node.genTaskId === 'string' && node.genTaskId) ? node.genTaskId : '');
   if (node._retryOfGenTaskId) delete node._retryOfGenTaskId;
   node.genTaskId = _newGenTaskId();
   node.genTaskKind = 'content';
-  // viz 后台：把 viz-bg 任务 id / genTaskId 记在节点上，刷新后 484 收编器据此翻回任务行。
   if (_bg) {
     if (_bg.vizBgJob && _bg.vizBgJob.taskId) node.vizBgTaskId = _bg.vizBgJob.taskId;
     if (_bg.vizBgJob) _bg.vizBgJob.genTaskId = node.genTaskId;
@@ -325,51 +329,36 @@ async function _generateCustomNode(node, nodeSignal, opts) {
   else renderGraphCanvas();
 
   const recipe = node.recipeId && node.recipe ? node.recipe : null;
-  // T361：苏格拉底闭环节点（socraticMeta）走闭环自己的口径——prompt 是提交瞬间定稿的
-  // [苏格拉底回答]/[提示]/[讲解] 原文；**不带 workflow_context**（服务端据此选
-  // BRANCH_SYSTEM_PROMPT 而不是 MODULE_SYSTEM_PROMPT）；branch_type=socratic 与
-  // branch_id 原样进 /api/models/chat，闭环状态机（连对次数/已答轮数）与
-  // <socratic_meta> 记账一字不改地接着跑。
   const socratic = node.socraticMeta && typeof node.socraticMeta === 'object' ? node.socraticMeta : null;
-  // 配方双阶段（P2，analysis_phase＝问题分析式）：正文生成前先产出问题概要，写进
-  // 自身 analysis——提示词与 workflow_context 拿到与官方 answer 同款的「隐藏分析」
+  // L5-02 生成前先落图屏障：图同步失败立即中止并兜回旧版，绝不拿服务端旧图发模型
+  const _cnCanvasId = (_bg && _bg.snapshot && _bg.snapshot.sid) || (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId();
+  let _cnRevision = 0;
+  if (typeof window !== 'undefined' && typeof window.flushGraphStateForGeneration === 'function') {
+    const _fr = await window.flushGraphStateForGeneration(_cnCanvasId);
+    if (!_fr || !_fr.ok) {
+      try { _restoreWorkflowNodeVersion(node); } catch (e) { node.content = ''; }
+      node.busy = false;
+      node.status = 'error';
+      _saveCustomNodes();
+      _refreshWorkflowNodeStatusUi(node);
+      if (typeof showToast === 'function') showToast('画布同步失败，已中止本次生成（未调用模型）');
+      return;
+    }
+    _cnRevision = (_fr.receipt && _fr.receipt.revision) || 0;
+  }
+  // 配方双阶段概要步：屏障通过后再产自身概要
   if (recipe && recipe.analysis_phase) {
     await _recipeGenerateAnalysis(node, nodeSignal);
   }
-  // viz 后台：世界观只读开跑快照，不受后续任务改画布/换模型影响（约束①）。
-  const workflowContext = socratic ? {} : (_bg && _bg.snapshot ? _bg.snapshot.workflowContext : _buildWorkflowContextForNode(node));
-  const prompt = socratic ? String(socratic.prompt || '')
-    : (_bg && _bg.snapshot ? _bg.snapshot.prompt : _workflowPromptForNode(node, workflowContext));
-  const graphPath = _bg && _bg.snapshot ? (_bg.snapshot.branchMeta.graphPath || []) : _blankNodeGraphPath(node);
-  const pathParent = graphPath[graphPath.length - 1];
-  const branchMeta = socratic ? {
-    parentId: socratic.parentId || (pathParent ? String(pathParent.timestamp || '') : String(node.timestamp || '')),
-    sourceModule: socratic.sourceModule || 'socratic',
-    branchType: 'socratic',
-    branchId: socratic.branchId || '',
-    branchLabel: socratic.branchLabel || '苏格拉底闭环',
-    graphPath,
-    wfStats: _wfStatsForNode(node),
-  } : {
-    parentId: pathParent ? String(pathParent.timestamp || '') : String(node.timestamp || ''),
-    sourceModule: node.moduleKey || '',
-    branchType: node.kind === 'direct' ? 'direct' : 'blank',
-    branchId: '',
-    branchLabel: workflowContext.target.label,
-    graphPath,
-    workflowContext,
-    wfStats: _bg && _bg.snapshot ? _bg.snapshot.branchMeta.wfStats : _wfStatsForNode(node),
-  };
+  const workflowContext = socratic ? {} : (_bg && _bg.snapshot && _bg.snapshot.workflowContext ? _bg.snapshot.workflowContext : _buildWorkflowContextForNode(node));
+  const prompt = socratic ? String(socratic.prompt || '') : String(workflowContext.question || '');
+  const graphPath = socratic ? (_blankNodeGraphPath(node) || []) : [];
+  const pathParent = graphPath[graphPath.length - 1] || null;
   const signal = _workflowNodeSignal(nodeSignal);
 
-  // viz 后台不进节点级排队闸：那把闸的 _nodeGenEnd 会 flush 队列，而后台 viz 的
-  // 完成不该是放行点（队列在 run 收尾时就该放行，不必等这条最长的 viz）。
   if (!_bg && typeof _nodeGenBegin === 'function') _nodeGenBegin(node.id);
   try {
     let resp = null;
-    // 模型槽也用开跑快照：下一条任务换了 html 槽模型不影响在跑的这条。
-    // 快照里有模型对象就直接用（约束①）；只有快照缺模型时才回落实时槽
-    // （旧任务/异常快照的兜底，不改变正常路径）。
     const slotCall = _bg && _bg.snapshot && _bg.snapshot.slotRole
       ? {
           role: _bg.snapshot.slotRole,
@@ -383,47 +372,53 @@ async function _generateCustomNode(node, nodeSignal, opts) {
         : (typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole(slotCall.role) : ''))
       : '';
     if (slotCall && typeof proxyChatWithModel === 'function') {
-      const payload = {
+      const lv = _bg && _bg.snapshot ? _bg.snapshot.level : (typeof currentLevel !== 'undefined' ? currentLevel : 'university');
+      const st = _bg && _bg.snapshot && typeof _bg.snapshot.style === 'string'
+        ? _bg.snapshot.style : (typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : '');
+      const cs = _bg && _bg.snapshot && typeof _bg.snapshot.custom_style === 'string'
+        ? _bg.snapshot.custom_style : (typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : '');
+      const vizSpecFlag = typeof vizSpecEnabled === 'function' && vizSpecEnabled();
+      const payload = socratic ? {
         prompt,
-        level: _bg && _bg.snapshot ? _bg.snapshot.level : (typeof currentLevel !== 'undefined' ? currentLevel : 'university'),
-        // 讲解方式两轴（T613）：prompt 格式直发时服务端只认 payload 字段，缺了
-        // 就按默认风格补。风格/自定义偏好同样吃开跑快照（后台 viz 任务不因
-        // 中途中途换档而改口径）。
-        style: _bg && _bg.snapshot && typeof _bg.snapshot.style === 'string'
-          ? _bg.snapshot.style
-          : (typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : ''),
-        custom_style: _bg && _bg.snapshot && typeof _bg.snapshot.custom_style === 'string'
-          ? _bg.snapshot.custom_style
-          : (typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : ''),
-        session_id: _bg && _bg.snapshot ? _bg.snapshot.sid : _workflowSessionId(),
+        level: lv, style: st, custom_style: cs,
+        session_id: _workflowSessionId(), stream: true, thinking: slotThinking,
+        gen_task_id: node.genTaskId, gen_task_kind: 'content',
+        canvas_id: _cnCanvasId, node_id: String(node.id || ''),
+        ...(prevGenTaskId ? { retry_of: prevGenTaskId } : {}),
+        parent_id: (socratic.parentId || (pathParent ? String(pathParent.timestamp || '') : String(node.timestamp || ''))),
+        source_module: socratic.sourceModule || 'socratic',
+        branch_type: 'socratic',
+        branch_id: socratic.branchId || '',
+        branch_label: socratic.branchLabel || '苏格拉底闭环',
+        graph_path: graphPath,
+        wfStats: _wfStatsForNode(node),
+        viz_spec: vizSpecFlag,
+      } : {
+        contract_version: 2,
+        task_kind: 'card_generate',
+        intent: hadPriorContent ? 'rerun' : 'initial',
+        level: lv, style: st, custom_style: cs,
+        session_id: _cnCanvasId,
         stream: true,
         thinking: slotThinking,
         gen_task_id: node.genTaskId,
         gen_task_kind: 'content',
-        canvas_id: (typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : '') || _workflowSessionId(),
+        canvas_id: _cnCanvasId,
         node_id: String(node.id || ''),
         ...(prevGenTaskId ? { retry_of: prevGenTaskId } : {}),
-        parent_id: branchMeta.parentId,
-        source_module: branchMeta.sourceModule,
-        branch_type: branchMeta.branchType,
-        branch_id: branchMeta.branchId,
-        branch_label: branchMeta.branchLabel,
-        graph_path: branchMeta.graphPath,
-        workflow_context: branchMeta.workflowContext,
-        wfStats: branchMeta.wfStats,
-        // 模板开关（2026-12-13）：服务端只对 viz 目标节点追加内容单口径；
-        // 其它节点拿到这个字段也不会改任何行为。
-        viz_spec: typeof vizSpecEnabled === 'function' && vizSpecEnabled(),
+        ...(_cnRevision ? { revision: _cnRevision } : {}),
+        ...(_cnSkillIdsForTask(node).length ? { skill_ids: _cnSkillIdsForTask(node) } : {}),
+        allow_auto_skill: true,
+        use_prior_knowledge: !(typeof window !== 'undefined' && typeof window.independentAnswerEnabled === 'function' && window.independentAnswerEnabled()),
+        use_profile: true,
+        viz_spec: vizSpecFlag,
+        wfStats: _bg && _bg.snapshot ? _bg.snapshot.branchMeta.wfStats : _wfStatsForNode(node),
       };
-      // 苏格拉底闭环口径不动（不带图，闭环状态机不掺视觉素材）；其余首问/模块
-      // 生成走附图发送——上游素材篮的图片原图随消息给多模态模型
       resp = socratic
         ? await proxyChatWithModel(slotCall.model, payload, signal)
         : await _workflowSendWithImages(node, slotCall, payload, signal);
     }
-    if (!resp) {
-      throw new Error('未配置 AI 模型，请在模型设置中配置');
-    }
+
     let streamError = null;
     let streamFinishReason = '';
     try {

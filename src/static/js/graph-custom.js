@@ -758,7 +758,7 @@ function openHarnessOrganizeRelations(sourceNodeId) {
 function generateRelationNode(nodeId, opts) {
   const node = _findGraphNode(nodeId);
   if (!node || node.kind !== 'relation' || node.busy) return;
-  const incoming = (graphView.edges || []).filter(edge => String(edge.to) === node.id && !edge.draft);
+  const incoming = (graphView.edges || []).filter(edge => String(edge.to) === node.id && !edge.draft && !edge.link);
   if (incoming.length < 2) {
     if (typeof showToast === 'function') showToast('请先连接至少两个上游节点');
     return;
@@ -817,7 +817,7 @@ function _blankNodeGraphPath(node) {
   while (current && !visited.has(current.id)) {
     visited.add(current.id);
     if (current.kind !== 'blank') ordered.push(current);
-    const incoming = _workflowEdgeTable().find(edge => String(edge.to) === current.id);
+    const incoming = _workflowEdgeTable().find(edge => String(edge.to) === current.id && !edge.draft && !edge.link);
     current = incoming ? _findGraphNode(incoming.from) : null;
   }
   ordered.reverse();
@@ -930,6 +930,8 @@ function openLinkEdgeModal(edgeKey, fromId, toId) {
     + '<div class="graph-link-edge-info">' + escapeHtml(fromLabel) + ' <span class="graph-link-edge-arrow">↔</span> ' + escapeHtml(toLabel) + '</div>'
     + '<label>关系说明（一句话，为什么有关）</label>'
     + '<textarea id="linkEdgeRelation" rows="3" placeholder="例如：两者都描述局部变化率">' + escapeHtml(text) + '</textarea>'
+    + '<label><input type="checkbox" id="linkEdgeIncludeContext"' + (edge && edge.includeInContext ? ' checked' : '') + '> 生成时参考</label>'
+    + '<div class="graph-link-curve-hint">勾选后生成参考对端内容；不勾选只表关系</div>'
     + '<label>箭头方向</label>'
     + '<div class="graph-link-arrow-options">'
     + '<button type="button" class="graph-link-arrow-option" data-arrow="right" onclick="selectLinkArrow(this)" title="向右箭头"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="19" y2="12"></line><polyline points="13 6 19 12 13 18"></polyline></svg></button>'
@@ -998,12 +1000,13 @@ function saveLinkEdge(edgeKey, fromId, toId) {
     conn = state.connections.find(item => item.link && String(item.from) === String(fromId) && String(item.to) === String(toId)) || null;
   }
   if (!conn) {
-    conn = { from: fromId, fromPort: 'link-0', to: toId, toPort: 'link-0', type: 'custom', custom: true, link: true };
+    conn = { from: fromId, fromPort: 'link-0', to: toId, toPort: 'link-0', type: 'custom', custom: true, link: true, includeInContext: false };
     state.connections.push(conn);
   }
   conn.link = true;
   conn.relation = text;
   conn.label = text;
+  conn.includeInContext = !!(document.getElementById('linkEdgeIncludeContext') && document.getElementById('linkEdgeIncludeContext').checked);
   conn.arrow = document.querySelector('.graph-link-arrow-option.active')?.dataset?.arrow || conn.arrow || 'right';
   // 曲线样式：仅在弹窗里明确选择了样式时才改写，保留手柄精调的自定义曲线
   if (linkCurvePending === 'default') {

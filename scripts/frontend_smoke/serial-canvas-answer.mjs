@@ -439,6 +439,7 @@ checkSq('T313 窗口A：分析期间切画布，分析结果仍落回所属画�
   // 死路，干净环境里它是 null、整条路径被 ?. 短路（debug-t313.mjs 同款语义）。
   // 本条验的是会话归属不是渲染：期间置空，finally 还原。
   wfEval('__wfSavedGraphInner = graphInner; graphInner = null;');
+  let prevGenBarrier = null;
   try {
     sandbox.localStorage.setItem('phymathia_current_session', WF_SID_A);
     wfEval('currentSessionId = ' + JSON.stringify(WF_SID_A) + '; SESSION_ID = ' + JSON.stringify('r' + WF_SID_A) + ';'
@@ -464,6 +465,8 @@ checkSq('T313 窗口A：分析期间切画布，分析结果仍落回所属画�
     sandbox.hideProgress = () => {};
     sandbox.getActiveModelForRole = () => ({ id: 'mock-agent' });
     sandbox.showToast = () => {};
+    prevGenBarrier = sandbox.window && sandbox.window.flushGraphStateForGeneration;
+    if (sandbox.window) sandbox.window.flushGraphStateForGeneration = async () => ({ ok: true, receipt: { revision: 1 } });
     // 假 SSE：第二帧取出时把人切到 B 画布（视图整体换成 B 的）——正是用户「首问后
     // 迅速另开新会话」的那一下。世界 ctx 应接住后续的落盘与查找。
     let switched = false;
@@ -517,6 +520,7 @@ checkSq('T313 窗口A：分析期间切画布，分析结果仍落回所属画�
     if ((bState.customNodes || []).some(n => n.id === answer.id)) throw new Error('答案节点被写进了 B 画布');
     if (wfEval('_taskActiveCtx') !== null) throw new Error('世界 ctx 没收干净（会外溢到下一轮）');
   } finally {
+    if (sandbox.window) sandbox.window.flushGraphStateForGeneration = prevGenBarrier;
     wfUnpinWorldAccessors(prevWorld);
     wfEval('graphInner = __wfSavedGraphInner; delete __wfSavedGraphInner;');
     sandbox.renderGraphCanvas = prevRender;
@@ -1122,8 +1126,9 @@ check('带要求重生成：按钮弹面板＋留空直发＋修订内核＋rege
   // ④ 修订内核：喂旧内容＋用户反馈，模型槽跟生成时同槽
   const kernelBody = extract(giSrc, '_regenWorkflowNodeContent');
   if (kernelBody === null) throw new Error('找不到修订内核 _regenWorkflowNodeContent');
-  if (!kernelBody.includes('用户的反馈或要求') || !kernelBody.includes('当前内容')) {
-    throw new Error('修订 prompt 丢了「当前内容＋用户反馈」结构——定向修订变成盲重写');
+  // A 类退役守卫（整文件非切片）：带字修订内核禁止再发 messages 直传或拼旧 prompt 正文
+  if (giSrc.includes("当前内容：\n' + old") || giSrc.includes("task_kind: 'card_regenerate'") && kernelBody.includes('messages: [')) {
+    throw new Error('修订内核残留 messages 直传或手拼当前内容 prompt——必须走后端打包台修订');
   }
   if (!kernelBody.includes('_slotCallForWorkflowNode')) {
     throw new Error('修订内核没跟节点生成时同槽（模型槽位回退丢失）');
@@ -2628,8 +2633,9 @@ check('T330 手建分析链生成入口：反馈卡闸收窄＋analysis 判内�
   }
   // ⑤ 分析提示词吃 requirements：带要求重新分析要真的影响模型输入
   const genAnalysis = gwGenSrc.slice(gwGenSrc.indexOf('async function _generateAnalysis'));
-  if (!genAnalysis.includes('用户对本次分析的额外要求')) {
-    throw new Error('_generateAnalysis 提示词丢了 requirements 通道——带要求重新分析不改变输出');
+  // A 类退役守卫（整文件非切片）：_generateAnalysis 禁止再手拼固定四要素分析 prompt 正文
+  if (gwGenSrc.includes('请分析用户问题，只输出简洁的问题概要。')) {
+    throw new Error('前端仍残留手拼分析提示词——应由后端打包台单源组装');
   }
 });
 // ===== 2026-12-27 阶段 2 先行两项：兜底取消真停 + length 思考耗尽明确提示 =====
