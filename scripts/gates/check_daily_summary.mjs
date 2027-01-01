@@ -14,7 +14,8 @@ const pad = n => String(n).padStart(2, '0');
 const now = new Date();
 const date = dateArg || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 const root = path.resolve(rootArg || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'));
-const logDir = path.join(root, 'docs', '日志');
+const year = date.slice(0, 4);
+const logDir = path.join(root, 'docs', '日志', year);
 const summaryFile = path.join(logDir, '日志摘要.md');
 
 let failed = false;
@@ -44,7 +45,7 @@ if (!fs.existsSync(summaryFile)) {
     // 511 防复发（2026-11-20）：docs 提交 958da7e 一次失败 Edit 把契约节删到只剩 4 条 bullet、
     // 并把一条摘要行插在契约节尾（不在任何日期块内），本脚本只查当天块故历次自检无感。两条断言：
     // ①摘要行（带「→ 当日日志」锚）必须落在「## 日期」块内——孤儿行当场红；
-    // ②契约节关键词哨兵——契约被截断/删节当场红（回捞全文：git -C docs show 958da7e^:日志/日志摘要.md）。
+    // ②契约节关键词哨兵——契约被截断/删节当场红（回捞全文：git -C docs show 958da7e^:日志/2026/日志摘要.md）。
     const isDateBlock = s => /^\d{4}-\d{2}-\d{2}$/.test(s);
     let section = '';
     const orphans = [];

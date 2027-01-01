@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // 日志摘要压缩器（2026-10-24 新增，配合 scripts/gates/check_context_budget.mjs 的配额闸门）
-// 用法：node scripts/ops/compact_digest.mjs [--check] [--days N] [--root DIR]
+// 用法：node scripts/ops/compact_digest.mjs [--check] [--days N] [--year YYYY] [--root DIR]
 //   --check   只打印计划，不写盘
 //   --days N  主文件保留最近 N 天全量块（默认 1＝当天）
+//   --year YYYY 目标年份（默认当前年份；日志按年分目录 docs/日志/<年份>/）
 //   --root    仓库根（测试口，默认本脚本所在仓库）
 //
-// 做什么：主文件 docs/日志/日志摘要.md 只留「最近 N 天」的当天全量块；更早的当月各天
-// 整块搬进 docs/日志/日志摘要-YYYY-MM.md（按月），主文件在该月分组下留一行索引
+// 做什么：主文件 docs/日志/<年份>/日志摘要.md 只留「最近 N 天」的当天全量块；更早的当月各天
+// 整块搬进同年目录下 日志摘要-YYYY-MM.md（按月），主文件在该月分组下留一行索引
 // 「- 日期 · N 条 · 主题头1 / 主题头2 / 主题头3」。
 //
 // 为什么：本文件是「不必读整份当日日志」的路由表（AGENTS.md 硬规则 8 的单点依赖），
@@ -30,7 +31,8 @@ const opt = (name, def) => {
 const dry = argv.includes('--check');
 const keepDays = Math.max(1, Number(opt('days', '1')) || 1);
 const root = path.resolve(opt('root', path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')));
-const logDir = path.join(root, 'docs', '日志');
+const year = opt('year', String(new Date().getFullYear()));
+const logDir = path.join(root, 'docs', '日志', year);
 const mainFile = path.join(logDir, '日志摘要.md');
 
 // ── 解析：按 `## ` 切块；`### ` 不是块边界（自检脚本也只看 `## `）──────────────
@@ -166,7 +168,7 @@ const archPlanFor = month => {
   if (!prefix.some(l => l.startsWith('# '))) {
     prefix.unshift(`# PhyMathia 日志摘要 · ${month}（全量块）`, '',
       `\`日志摘要.md\` 留当天全量 + 本月的按天索引；这里是 ${month} 每一天的完整块（一天一块，每条改动一行）。`,
-      '块序：旧 → 新（便于追加）。查某天：`grep -n \'^## 2026-10-01\' docs/日志/日志摘要-2026-10.md`。', '');
+      `块序：旧 → 新（便于追加）。查某天：\`grep -n '^## ${month}-01' docs/日志/${year}/日志摘要-${month}.md\`。`, '');
   }
   const plan = { file, isNew: !exists, prefix, blocks };
   archivePlan.set(month, plan);

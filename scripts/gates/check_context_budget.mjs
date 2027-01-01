@@ -19,6 +19,11 @@ const opt = (name, def) => {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : def;
 };
 const root = path.resolve(opt('root', path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')));
+const pad = n => String(n).padStart(2, '0');
+const now = new Date();
+const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+const year = today.slice(0, 4);
+const summaryRel = `docs/日志/${year}/日志摘要.md`;
 
 // 上限＝2026-10-24 实测值持平（棘轮：只许不涨，涨了就红，别默默放宽）
 const BUDGETS = [
@@ -26,7 +31,7 @@ const BUDGETS = [
   { file: 'docs/backlog.md', max: 16000, hint: '条目做完就移进 docs/backlog-archive.md（正文不留完工过程）' },
   // 摘要留 1.4 万：常态 6–8k，余量给「当天块特别厚」的日子（当天块不能压，
   // 压了就等于丢了当天细节）；当天块本身超过 6k 时另有警示，见下面 todayBlockWarn。
-  { file: 'docs/日志/日志摘要.md', max: 10000, hint: 'node scripts/ops/compact_digest.mjs（留当天全量，更早的压成一行索引）' },
+  { file: summaryRel, max: 10000, hint: 'node scripts/ops/compact_digest.mjs（留当天全量，更早的压成一行索引）' },
 ];
 
 // 当天块厚度警示（不红，只提醒）：这块是给「接上下文」用的，不是第二份日志。
@@ -60,11 +65,8 @@ for (const { file, max, hint } of BUDGETS) {
 // 当天块厚度：摘要里 `## <今天>` 到下个 `## ` 之间的字符数。
 // 到 `### 本月更早`（当月按天索引）即截止——那段是路由索引不是当天条目，
 // 算进来会让「有当月索引」直接等于「超提醒线」，2026-11-25 实测虚报 1,343 字符。
-const summaryAbs = path.join(root, 'docs', '日志', '日志摘要.md');
+const summaryAbs = path.join(root, 'docs', '日志', year, '日志摘要.md');
 if (fs.existsSync(summaryAbs)) {
-  const pad = n => String(n).padStart(2, '0');
-  const now = new Date();
-  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const lines = fs.readFileSync(summaryAbs, 'utf8').split('\n');
   const start = lines.findIndex(l => l.trim() === `## ${today}`);
   if (start >= 0) {

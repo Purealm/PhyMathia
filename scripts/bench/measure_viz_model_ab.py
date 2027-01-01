@@ -23,6 +23,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -142,7 +143,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--runs", type=int, default=1, help="每个模型跑几次（同一模型多次取中位数）")
     ap.add_argument("--thinking", default="", help="思考档位（off/low/medium/high/max，空＝跟随模型默认）")
-    ap.add_argument("--out", default="docs/日志/viz-model-ab.json")
+    ap.add_argument("--out", default=f"docs/日志/{date.today().year}/viz-model-ab.json")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
 

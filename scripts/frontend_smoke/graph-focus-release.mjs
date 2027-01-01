@@ -6,7 +6,7 @@
 // 入口（button 过滤之后、任何手势入口之前）调 _releaseGraphTextFocus(e.target) 照浏览器
 // 原口径补一次 blur。回归两面：真派发 pointerdown 的行为（换记录型假画布重挂处理器，
 // 用毕还原——纯同步、不碰任何 window 桩）、接线契约。焦点与光标是浏览器行为，沙箱只能证
-// 「blur 在该在的时机被调用」；真机口径（隔离实例）见 docs/日志/2026-11-24.md。
+// 「blur 在该在的时机被调用」；真机口径（隔离实例）见 docs/日志/2026/2026-11-24.md。
 import fs from 'node:fs';
 import { check, sandbox, vm } from './_runner.mjs';
 

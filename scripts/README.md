@@ -6,7 +6,7 @@
 - `frontend_smoke/`：前端冒烟用例（入口在 `gates/frontend_smoke.mjs`）
 - `README.md`：本索引
 
-> 历史文档（`docs/日志/*`、`docs/archive/*`、`docs/backlog-archive.md`）里仍可能出现迁移前的 `scripts/<名>` 路径；按下文分类表或 `scripts/{build,gates,ops,bench,archive}/<名>` 对应即可（`.mjs`/`.py` 扩展名不变）。现役配置、测试、手册和 CI 已全部改用新路径。`scripts/frontend_smoke.mjs` 入口现在 `scripts/gates/frontend_smoke.mjs`；`scripts/viz_spec_golden/` 在 `scripts/gates/viz_spec_golden/`；`scripts/utopia_opener/` 在 `scripts/ops/utopia_opener/`；`scripts/spike_viz_check/` 与 `scripts/spike_viz_phi/` 在 `scripts/archive/`。
+> 历史文档（`docs/日志/2026/*`、`docs/archive/*`、`docs/backlog-archive.md`）里仍可能出现迁移前的 `scripts/<名>` 路径；按下文分类表或 `scripts/{build,gates,ops,bench,archive}/<名>` 对应即可（`.mjs`/`.py` 扩展名不变）。现役配置、测试、手册和 CI 已全部改用新路径。`scripts/frontend_smoke.mjs` 入口现在 `scripts/gates/frontend_smoke.mjs`；`scripts/viz_spec_golden/` 在 `scripts/gates/viz_spec_golden/`；`scripts/utopia_opener/` 在 `scripts/ops/utopia_opener/`；`scripts/spike_viz_check/` 与 `scripts/spike_viz_phi/` 在 `scripts/archive/`。
 
 ## 1. build/（构建脚本）
 

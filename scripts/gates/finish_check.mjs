@@ -30,7 +30,8 @@ if (ctx.status !== 0) failed = true;
 
 // 2. 日志与摘要（无 docs 或摘要文件不存在时跳过；check_daily_summary 内部缺文件会 fail，故先判存在）
 console.log('— 2/3 日志与摘要收尾自检 —');
-const summaryFile = path.join(root, 'docs', '日志', '日志摘要.md');
+const year = date.slice(0, 4);
+const summaryFile = path.join(root, 'docs', '日志', year, '日志摘要.md');
 if (fs.existsSync(summaryFile)) {
   const r = spawnSync(process.execPath, [path.join(scriptDir, 'check_daily_summary.mjs'), date, root], { stdio: 'inherit' });
   if (r.status !== 0) failed = true;
@@ -89,7 +90,7 @@ if (argv.includes('--no-git')) {
     }, []).map(s => s.trim()).filter(Boolean);
 
     if (!declared.length) {
-      const logFile = path.join(root, 'docs', '日志', `${date}.md`);
+      const logFile = path.join(root, 'docs', '日志', year, `${date}.md`);
       if (fs.existsSync(logFile)) {
         const lines = fs.readFileSync(logFile, 'utf8').split('\n');
         let start = -1;
