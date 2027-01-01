@@ -193,7 +193,7 @@ npm run verify                                # 全量本地门禁（含 check:i
 |---|---|
 | `src/main.py` | 入口：一条命令启动整个服务 |
 | `src/server/` | 后端模块（知识提取、知识大陆、用户画像、模型路由等） |
-| `harness/` | Φ 助手后端（改图评审、撤销、澄清、流式），挂载在 `/api/harness` |
+| `src/harness/` | Φ 助手后端（改图评审、撤销、澄清、流式），挂载在 `/api/harness` |
 | `src/static/js/` | 前端源码模块；打包产物（含 `app.js` / `viewer.js`）在 `src/static/dist/` |
 | `src/static/vendor/` | KaTeX、Marked、Mermaid、DOMPurify、three.js、Muya 本地副本（零 CDN） |
 | `data/` | 运行时 JSON 数据，服务首次启动自动创建 |
@@ -213,7 +213,7 @@ npm run verify                                # 全量本地门禁（含 check:i
 
 ## 开发者须知
 
-- **改后端代码或提示词**（`src/main.py`、`src/server/`、`harness/`）后需重启服务生效（`node scripts/ops/py.mjs src/main.py -p 5050`，默认不带热重载；提示词位于 `src/server/prompts.py` 与 `harness/prompts.py`，两份职责不同，勿改混）。
+- **改后端代码或提示词**（`src/main.py`、`src/server/`、`src/harness/`）后需重启服务生效（`node scripts/ops/py.mjs src/main.py -p 5050`，默认不带热重载；提示词位于 `src/server/prompts.py` 与 `src/harness/prompts.py`，两份职责不同，勿改混）。
 - **改前端源码**（`src/static/js/*.js`、CSS、`/phi/phi-pet.*`）后必须执行 `npm run build:js` 重新打包再刷新页面；碰到查看器子集（`scripts/build/build_viewer.mjs` 的 `entries`，如 `config.js`、`graph*.js`、`render*.js`、`viz-*.js`、`viewer-*.js` 等）还须跑 `npm run build:viewer`。
 
 ---

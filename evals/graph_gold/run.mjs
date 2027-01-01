@@ -63,7 +63,7 @@ function help() {
   1) node evals/graph_gold/run.mjs --selftest
   2) node evals/graph_gold/run.mjs --mock                       （应满分）
   3) node evals/graph_gold/run.mjs --mock --degrade 2           （应明显变红，证明尺子有灵敏度）
-  4) 改了 harness/prompts.py 或换了模型后，真机跑 --server 并 --label，再 --compare 基线`);
+  4) 改了 src/harness/prompts.py 或换了模型后，真机跑 --server 并 --label，再 --compare 基线`);
 }
 
 function loadCases() {

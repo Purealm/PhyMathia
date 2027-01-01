@@ -67,7 +67,7 @@ node evals/graph_gold/run.mjs --mock --degrade 2
 # 改动前：跑一次并留标签
 node evals/graph_gold/run.mjs --server --model-file my-model.json --label before
 
-# 改完 harness/prompts.py，按 AGENTS.md 重启服务后再跑一次
+# 改完 src/harness/prompts.py，按 AGENTS.md 重启服务后再跑一次
 node evals/graph_gold/run.mjs --server --model-file my-model.json --label after
 
 # 不跑评测，直接对比两次

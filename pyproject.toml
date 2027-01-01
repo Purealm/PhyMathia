@@ -25,7 +25,7 @@ dev = [
     "ruff==0.17.8",
 ]
 
-# 纯依赖清单项目：显式置空，禁止 setuptools 自动把 src/、harness/、scripts/ 等目录当包打进 wheel
+# 纯依赖清单项目：显式置空，禁止 setuptools 自动把 src/、scripts/ 等目录当包打进 wheel
 [tool.setuptools]
 packages = []
 py-modules = []

@@ -7,7 +7,7 @@
 1. **启动**：`node scripts/ops/py.mjs src/main.py -p 5050`（自动用项目虚拟环境
    `.venv-windows/Scripts/python.exe` / `.venv-linux/bin/python`；别直接用 PATH 里的 `python3`，
    WorkBuddy 沙箱会把它顶成自带的 3.13 裸环境，没有项目依赖）。服务**不带 `--reload`**，改完 `src/main.py` 或后端 `.py` 要杀掉旧进程重启。
-   提示词是代码内常量（`src/server/prompts.py` 与 `harness/prompts.py`，两份别改混；
+   提示词是代码内常量（`src/server/prompts.py` 与 `src/harness/prompts.py`，两份别改混；
    旧的 `src/system prompt.md` 已退役）。冒烟：`curl -s localhost:5050/health`。
 2. **前端是打包产物**：页面只加载 `/dist/app.js`。改 `src/static/js/*.js` 后
    `npm install && npm run build:js` 再刷新页面（服务端已发 no-cache + ETag，普通刷新即得新 JS，
@@ -71,7 +71,7 @@ node scripts/gates/frontend_smoke.mjs      # 前端冒烟（需先 npm install�
 
 ## 结构速览
 
-- `harness/` Φ 助手后端 Python 包，路由挂 `/api/harness`。**它有自己的 `prompts.py`，
+- `src/harness/` Φ 助手后端 Python 包（包名 `harness.*`），路由挂 `/api/harness`。**它有自己的 `prompts.py`，
   与 `src/server/prompts.py` 是两份，别改混。**
 - `src/server/` 后端模块包；`src/static/js/` 前端模块；`src/static/vendor/` 是
   KaTeX / Marked / Mermaid / DOMPurify 的本地副本（零 CDN 依赖，别换成线上引用）。

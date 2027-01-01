@@ -201,7 +201,7 @@ node scripts/gates/frontend_smoke.mjs          # Frontend smoke tests (run npm i
 |---|---|
 | `src/main.py` | Single-command server entry point |
 | `src/server/` | Backend modules (dual-domain generation, knowledge extraction, continent, learner profile, model routing) |
-| `harness/` | Φ assistant backend (graph review, deterministic undo, clarification, streaming), mounted at `/api/harness` |
+| `src/harness/` | Φ assistant backend (graph review, deterministic undo, clarification, streaming), mounted at `/api/harness` |
 | `src/static/js/` | Frontend source modules; bundled outputs (including `app.js` and `viewer.js`) live in `src/static/dist/` |
 | `src/static/vendor/` | Local copies of KaTeX, Marked, Mermaid, DOMPurify, three.js, and Muya (zero CDN) |
 | `data/` | Runtime JSON storage (auto-created on first run) |
@@ -217,7 +217,7 @@ node scripts/gates/frontend_smoke.mjs          # Frontend smoke tests (run npm i
 
 ## Developer Notes
 
-- **Backend changes**: Restart the server after editing `src/main.py`, `src/server/`, or `harness/` (no hot reload by default). Prompt constants live separately in `src/server/prompts.py` and `harness/prompts.py`.
+- **Backend changes**: Restart the server after editing `src/main.py`, `src/server/`, or `src/harness/` (no hot reload by default). Prompt constants live separately in `src/server/prompts.py` and `src/harness/prompts.py`.
 - **Frontend changes**: After editing `src/static/js/*.js`, CSS, or `/phi/phi-pet.*`, rebuild before refreshing the browser:
   ```bash
   npm install && npm run build:js        # Rebuild the main app bundle
