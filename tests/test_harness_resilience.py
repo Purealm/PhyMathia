@@ -26,6 +26,7 @@ import httpx
 from harness import api as api_mod
 from harness import events as events_mod
 from harness import review as review_mod
+from harness import review_rules as review_rules_mod
 from harness import llm_runtime as llm_runtime_mod
 
 MODEL = {"provider": "opencode", "model": "primary", "base_url": "https://x", "api_key": ""}
@@ -462,12 +463,12 @@ class ErrorKindTest(unittest.TestCase):
             "模型输出解析失败": "parse",
         }
         for text, expected in cases.items():
-            self.assertEqual(review_mod.classify_harness_error(text), expected, text)
+            self.assertEqual(review_rules_mod.classify_harness_error(text), expected, text)
 
     def test_empty_and_unknown(self):
-        self.assertEqual(review_mod.classify_harness_error(""), "")
-        self.assertEqual(review_mod.classify_harness_error(None), "")
-        self.assertEqual(review_mod.classify_harness_error("something odd"), "unknown")
+        self.assertEqual(review_rules_mod.classify_harness_error(""), "")
+        self.assertEqual(review_rules_mod.classify_harness_error(None), "")
+        self.assertEqual(review_rules_mod.classify_harness_error("something odd"), "unknown")
 
 
 class ReviewKwargsTest(unittest.TestCase):

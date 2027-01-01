@@ -33,8 +33,8 @@ from .llm_runtime import (
 from server.llm_transport import classify_transport_error  # Q4 白名单 6 公开函数之一
 from server.request_ctx import resolve_request_account  # Q4 白名单：账号严格校验单一咽喉
 
+from . import review_rules
 from .review import (
-    classify_harness_error,
     resolve_focus,
     review_graph,
 )
@@ -223,7 +223,7 @@ def _error_envelope_fields(exc: BaseException, *, default_code: str = "") -> dic
     """为 Φ 错误 body 计算 code/retryable/error_kind（A-10.4，前端不再靠正则猜文案）。"""
     info = classify_transport_error(exc)
     text = str(exc or getattr(exc, "detail", "") or "")
-    err_kind = getattr(exc, "error_kind", None) or classify_harness_error(text)
+    err_kind = getattr(exc, "error_kind", None) or review_rules.classify_harness_error(text)
     if not err_kind or err_kind == "unknown":
         err_kind = {
             "timeout": "timeout", "rate_limit": "rate_limit", "auth": "auth",
@@ -340,7 +340,7 @@ def _result_error_kind(result: dict) -> str:
         return str(result["error_kind"])
     errors = result.get("errors") or []
     first = errors[0] if errors and isinstance(errors[0], dict) else {}
-    return classify_harness_error(first.get("reason") or first.get("message") or "")
+    return review_rules.classify_harness_error(first.get("reason") or first.get("message") or "")
 
 
 def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
