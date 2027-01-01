@@ -744,7 +744,7 @@ export async function run() {
       if (!src.includes('_tokenUsageSessionParam(_currentTokenSessionId())')) throw new Error('拉取应接线会话参数（T197）');
       if (!panels.includes('.token-session-card')) throw new Error('本次会话消耗卡样式缺失（T197）');
       if (!usageStatsSrc.includes('currentSession')) throw new Error('summarize 缺会话回读桶（T197）');
-      const contextSrc = fs.readFileSync('src/server/context.py', 'utf8');
+      const contextSrc = fs.readFileSync('src/server/workflow_context.py', 'utf8');
       if (!contextSrc.includes('def normalize_workflow_context')) throw new Error('workflow_context 入口规范化缺失（T327）');
       for (const py of ['src/server/models_routes.py', 'src/server/http_client.py', 'src/harness/llm_runtime.py']) {
         if (!fs.readFileSync(py, 'utf8').includes('record_failure')) throw new Error(py + ' 未接失败记账');

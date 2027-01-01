@@ -13,7 +13,7 @@ import base64
 import re
 from typing import Any
 
-from . import accounts, concept, config, context, documents, knowledge, package_policy, profile, skill_refs, skill_registry
+from . import accounts, concept, config, context, documents, knowledge, package_policy, profile, skill_refs, skill_registry, workflow_context
 from .config import LEVEL_PROMPTS, build_pedagogy_suffix, resolve_level, resolve_style
 from .llm_common import estimate_tokens
 from .prompts import (
@@ -425,8 +425,8 @@ def _build_mode1(task_order: dict, account: str, contract: dict, window: int, bu
         if existing_viz:
             wc["existing_viz"] = existing_viz
 
-    wf_shared, wf_target = context.workflow_context_parts(wc)
-    system_content = context.workflow_system_prompt(wc, viz_spec=bool(task_order.get("viz_spec")))
+    wf_shared, wf_target = workflow_context.workflow_context_parts(wc)
+    system_content = workflow_context.workflow_system_prompt(wc, viz_spec=bool(task_order.get("viz_spec")))
 
     # 参考资料区（四格②）
     ref_blocks: list[dict] = []

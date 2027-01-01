@@ -17,6 +17,7 @@ if SRC not in sys.path:
 from server import backup as backup_mod
 from server import config as config_mod
 from server import context as context_mod
+from server import workflow_context as workflow_context_mod
 from server import concept as concept_mod
 from server import documents as documents_mod
 from server import knowledge as knowledge_mod
@@ -852,12 +853,12 @@ class WorkflowSystemPromptTest(unittest.TestCase):
     def test_direct_contexts_get_direct_base(self):
         from server.prompts import DIRECT_SYSTEM_PROMPT
         self.assertEqual(
-            context_mod.workflow_system_prompt({"mode": "direct", "target": {"kind": "direct"}}),
+            workflow_context_mod.workflow_system_prompt({"mode": "direct", "target": {"kind": "direct"}}),
             DIRECT_SYSTEM_PROMPT,
         )
         # 重新生成/深链只带 target 不带 mode，也必须认
         self.assertEqual(
-            context_mod.workflow_system_prompt({"target": {"kind": "direct"}}),
+            workflow_context_mod.workflow_system_prompt({"target": {"kind": "direct"}}),
             DIRECT_SYSTEM_PROMPT,
         )
 
@@ -873,14 +874,14 @@ class WorkflowSystemPromptTest(unittest.TestCase):
         ]
         for ctx in cases:
             with self.subTest(ctx=ctx):
-                self.assertEqual(context_mod.workflow_system_prompt(ctx), MODULE_SYSTEM_PROMPT)
+                self.assertEqual(workflow_context_mod.workflow_system_prompt(ctx), MODULE_SYSTEM_PROMPT)
 
 
 
 
 class WorkflowAnalysisInstructionTest(unittest.TestCase):
     def test_analysis_mode_lists_suggested_modules(self):
-        inst = "".join(p for p in context_mod._workflow_context_parts({"mode": "analysis", "target": {"kind": "answer", "label": "AI 回答"}, "question": "解释简谐运动"}) if p)
+        inst = "".join(p for p in workflow_context_mod._workflow_context_parts({"mode": "analysis", "target": {"kind": "answer", "label": "AI 回答"}, "question": "解释简谐运动"}) if p)
         self.assertIn("可供下游节点使用的问题概要", inst)
         self.assertIn("建议模块：", inst)
         self.assertIn("物理视角/数学视角", inst)
@@ -894,7 +895,7 @@ class WorkflowAnalysisInstructionTest(unittest.TestCase):
         # 特殊字段退役——analysis 键仍被 normalize 消毒（存量形状兼容），但
         # instruction/shared 段不再渲染「隐藏问题分析」行，分析内容只经
         # upstream 里的分析摘要条目进（前端 _collectWorkflowContext 同源）
-        inst = "".join(p for p in context_mod._workflow_context_parts({"mode": "module", "target": {"kind": "module", "module": "physics", "label": "物理视角"}, "analysis": "核心是回复力与位移成正比", "question": "简谐运动"}) if p)
+        inst = "".join(p for p in workflow_context_mod._workflow_context_parts({"mode": "module", "target": {"kind": "module", "module": "physics", "label": "物理视角"}, "analysis": "核心是回复力与位移成正比", "question": "简谐运动"}) if p)
         self.assertNotIn("隐藏问题分析", inst)
         self.assertNotIn("核心是回复力与位移成正比", inst)
         self.assertIn("原始问题：简谐运动", inst)
@@ -917,14 +918,14 @@ class WorkflowContextPartsSplitTest(unittest.TestCase):
         }
 
     def test_sibling_modules_share_shared_segment_byte_for_byte(self):
-        s_physics, t_physics = context_mod._workflow_context_parts(self._ctx("physics", "物理视角"))
-        s_math, t_math = context_mod._workflow_context_parts(self._ctx("math", "数学视角"))
+        s_physics, t_physics = workflow_context_mod._workflow_context_parts(self._ctx("physics", "物理视角"))
+        s_math, t_math = workflow_context_mod._workflow_context_parts(self._ctx("math", "数学视角"))
         self.assertTrue(s_physics and s_math)
         self.assertEqual(s_physics, s_math, "兄弟模块的 shared 段必须逐字节相等（前缀缓存前提）")
         self.assertNotEqual(t_physics, t_math)
 
     def test_shared_holds_question_analysis_upstream_only(self):
-        s, t = context_mod._workflow_context_parts(self._ctx("physics", "物理视角"))
+        s, t = workflow_context_mod._workflow_context_parts(self._ctx("physics", "物理视角"))
         self.assertIn("# 工作流节点上下文", s)
         self.assertIn("原始问题：简谐运动的物理图像与微分方程是什么", s)
         # T334 第二步：analysis 特殊字段退役——_ctx 仍带 analysis 键（存量形状），
@@ -945,7 +946,7 @@ class WorkflowContextPartsSplitTest(unittest.TestCase):
         # 决定篇幅。绊线：①不能命中 answer 的「分发节点不生成正文」；②不能留通用收尾
         # 「不重新生成完整回答」（会把答案压成摘要）；③旧「完整答案」措辞不得回潮；
         # ④目标标签与额外要求照常进段。
-        _, t = context_mod._workflow_context_parts({
+        _, t = workflow_context_mod._workflow_context_parts({
             "mode": "direct",
             "target": {"kind": "direct", "module": "", "label": "直接回答"},
             "question": "简谐运动的周期由什么决定",
@@ -970,15 +971,15 @@ class WorkflowContextPartsSplitTest(unittest.TestCase):
 
     def test_empty_fields_yield_empty_shared_segment(self):
         # question/analysis/upstream 全空 → shared 无内容行，返回空串（不留光杆标题）
-        s, t = context_mod._workflow_context_parts(
+        s, t = workflow_context_mod._workflow_context_parts(
             {"mode": "module", "target": {"kind": "answer", "label": "AI 回答"},
              "question": "", "upstream": []})
         self.assertEqual(s, "")
         self.assertIn("当前生成目标：AI 回答", t)
         self.assertIn("只生成当前目标节点内容", t)
         # 非 dict 入参：两段全空，wrapper 行为与拆分前一致
-        self.assertEqual(context_mod._workflow_context_parts(None), ("", ""))
-        self.assertEqual("".join(context_mod._workflow_context_parts(None)), "")
+        self.assertEqual(workflow_context_mod._workflow_context_parts(None), ("", ""))
+        self.assertEqual("".join(workflow_context_mod._workflow_context_parts(None)), "")
 
 
 class NormalizeWorkflowContextTest(unittest.TestCase):
@@ -990,36 +991,36 @@ class NormalizeWorkflowContextTest(unittest.TestCase):
 
     def test_non_dict_shapes_become_empty(self):
         for bad in (None, "x", 42, [], ["a"]):
-            self.assertEqual(context_mod.normalize_workflow_context(bad), {})
+            self.assertEqual(workflow_context_mod.normalize_workflow_context(bad), {})
         # 空 dict 也归 {}：models_routes 的 `if workflow_context:` 判「是不是
         # 工作流请求」挂在真值上，补满空键会把 graph_path-only 请求误判成工作流
-        self.assertEqual(context_mod.normalize_workflow_context({}), {})
-        self.assertFalse(context_mod.normalize_workflow_context({}))
+        self.assertEqual(workflow_context_mod.normalize_workflow_context({}), {})
+        self.assertFalse(workflow_context_mod.normalize_workflow_context({}))
 
     def test_target_non_dict_is_sanitized_and_renderable(self):
         # 原缺口：target="x" 时 _workflow_context_parts 在 target.get 上 500
         for bad_target in ("x", 42, ["m"], None):
-            ctx = context_mod.normalize_workflow_context(
+            ctx = workflow_context_mod.normalize_workflow_context(
                 {"mode": "module", "target": bad_target, "question": "问题"})
             self.assertEqual(ctx["target"], {})
-            s, t = context_mod._workflow_context_parts(ctx)   # 不再抛
+            s, t = workflow_context_mod._workflow_context_parts(ctx)   # 不再抛
             self.assertIn("原始问题：问题", s)
         # dict target 的已知字段统一成字符串（缺失 → ''，缺键与空串同形）
-        ctx = context_mod.normalize_workflow_context({"target": {"kind": "module", "module": 7}})
+        ctx = workflow_context_mod.normalize_workflow_context({"target": {"kind": "module", "module": 7}})
         self.assertEqual(ctx["target"], {"kind": "module", "module": "7", "label": ""})
         # target 的未识别键保留（前向兼容）
-        ctx2 = context_mod.normalize_workflow_context({"target": {"future": 1}})
+        ctx2 = workflow_context_mod.normalize_workflow_context({"target": {"future": 1}})
         self.assertEqual(ctx2["target"]["future"], 1)
 
     def test_text_fields_unify_empty_shapes(self):
-        ctx = context_mod.normalize_workflow_context({"mode": None, "question": ["脏"], "analysis": 5})
+        ctx = workflow_context_mod.normalize_workflow_context({"mode": None, "question": ["脏"], "analysis": 5})
         self.assertEqual(ctx["mode"], "")
         self.assertEqual(ctx["question"], "")
         self.assertEqual(ctx["analysis"], "5")
         self.assertEqual(ctx["requirements"], "")
 
     def test_upstream_items_normalized_and_junk_dropped(self):
-        ctx = context_mod.normalize_workflow_context({"upstream": [
+        ctx = workflow_context_mod.normalize_workflow_context({"upstream": [
             {"label": "问题", "content": "文本", "extra_key": {"keep": 1}},
             {"kind": "module", "summary": None, "content": 12},
             "not-a-dict",
@@ -1041,12 +1042,12 @@ class NormalizeWorkflowContextTest(unittest.TestCase):
 
     def test_upstream_non_list_becomes_empty_list(self):
         for bad in ("x", {"a": 1}, 3, None):
-            self.assertEqual(context_mod.normalize_workflow_context({"upstream": bad})["upstream"], [])
+            self.assertEqual(workflow_context_mod.normalize_workflow_context({"upstream": bad})["upstream"], [])
 
     def test_order_is_preserved_not_reordered(self):
         # 后端不重排：规范顺序由前端 _buildWorkflowContextForNode 排定，规范化
         # 不得改变提示词字节（顺序原样透传）
-        ctx = context_mod.normalize_workflow_context({"upstream": [
+        ctx = workflow_context_mod.normalize_workflow_context({"upstream": [
             {"label": "b", "content": "2"}, {"label": "a", "content": "1"}]})
         self.assertEqual([i["label"] for i in ctx["upstream"]], ["b", "a"])
 
@@ -1058,9 +1059,9 @@ class NormalizeWorkflowContextTest(unittest.TestCase):
             "upstream": [{"kind": "module", "module": "math", "label": "数学视角",
                           "summary": "摘要", "analysis": "", "content": "正文"}],
         }
-        norm = context_mod.normalize_workflow_context(raw)
-        self.assertEqual(context_mod._workflow_context_parts(raw),
-                         context_mod._workflow_context_parts(norm),
+        norm = workflow_context_mod.normalize_workflow_context(raw)
+        self.assertEqual(workflow_context_mod._workflow_context_parts(raw),
+                         workflow_context_mod._workflow_context_parts(norm),
                          "规范形状的上下文渲染字节不得因规范化而变")
 
 

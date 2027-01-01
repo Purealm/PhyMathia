@@ -28,6 +28,7 @@ if SRC not in sys.path:
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
 from server import context as context_mod  # noqa: E402
+from server import workflow_context as workflow_context_mod  # noqa: E402
 import main as main_mod  # noqa: E402
 from server import storage as storage_mod  # noqa: E402
 from server import http_client as http_client_mod  # noqa: E402  出网口补丁单点（T163）
@@ -457,7 +458,7 @@ class WorkflowSharedLayoutContractTest(unittest.TestCase):
             "requirements": "",
             "upstream": list(upstream),
         }
-        return context_mod._workflow_context_parts(ctx)[0]
+        return workflow_context_mod._workflow_context_parts(ctx)[0]
 
     @staticmethod
     def _common(a, b):
@@ -532,19 +533,19 @@ class WorkflowFollowupSourceContextTest(unittest.TestCase):
         }
 
     def test_full_entry_escapes_800_cap(self):
-        shared, _ = context_mod._workflow_context_parts(
+        shared, _ = workflow_context_mod._workflow_context_parts(
             self._ctx([{"label": "物理视角", "content": self.LONG, "full": True}]))
         self.assertIn(self.LONG, shared, "full 条目应整条进 shared 段（1500 字不被 800 砍断）")
 
     def test_plain_entry_still_capped_at_800(self):
-        shared, _ = context_mod._workflow_context_parts(
+        shared, _ = workflow_context_mod._workflow_context_parts(
             self._ctx([{"label": "物理视角", "content": self.LONG}]))
         self.assertIn(self.LONG[:800], shared)
         self.assertNotIn(self.LONG, shared, "无 full 标记仍走 800 旧口径（字节不变）")
 
     def test_full_entry_survives_eight_entry_cap(self):
         filler = [{"label": f"祖先{i}", "content": f"内容{i}"} for i in range(8)]
-        shared, _ = context_mod._workflow_context_parts(
+        shared, _ = workflow_context_mod._workflow_context_parts(
             self._ctx(filler + [{"label": "物理视角", "content": self.LONG, "full": True}]))
         self.assertIn(self.LONG, shared, "full 条目被 8 条闸挡下时必须补回来（深链上 A 排得靠后）")
         self.assertIn("- 祖先0：内容0", shared, "8 条闸内的普通条目照旧渲染")
@@ -554,7 +555,7 @@ class WorkflowFollowupSourceContextTest(unittest.TestCase):
             {"label": "材料", "content": self.LONG, "full": True, "input_port": "材料"},
             {"label": "问题", "content": "裸问题", "input_port": "材料"},
         ]
-        shared, _ = context_mod._workflow_context_parts(self._ctx(items))
+        shared, _ = workflow_context_mod._workflow_context_parts(self._ctx(items))
         self.assertIn(self.LONG, shared, "具名输入口分组渲染下 full 条目同样免 800")
         self.assertIn("【输入「材料」】", shared, "分组 rendering 结构不变")
 

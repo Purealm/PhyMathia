@@ -20,7 +20,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import accounts, concept, context, generation_tasks, http_client, llm_common, llm_transport, model_auth, model_config_store, package_builder, package_policy, profile, skill_refs, skill_registry, usage_stats, viz_style
+from . import accounts, concept, context, generation_tasks, http_client, llm_common, llm_transport, model_auth, model_config_store, package_builder, package_policy, profile, skill_refs, skill_registry, usage_stats, viz_style, workflow_context as workflow_context_mod
 from .package_policy import normalize_module_key
 from .config import (
     AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
@@ -38,10 +38,8 @@ from .context import (
     _socratic_state_instruction,
     _sync_socratic_state_from_prompt,
     _update_socratic_state_from_content,
-    _workflow_context_parts,
     _write_socratic_state,
     estimate_tokens,
-    normalize_workflow_context,
 )
 from .llm_common import resolve_api_key
 from .prompts import FIX_FORMULA_PROMPT, MODULE_SYSTEM_PROMPT, ROLLING_SUMMARY_PROMPT, branch_system_prompt
@@ -357,7 +355,7 @@ def _normalize_chat_routing_fields(payload: dict) -> dict:
             raise HTTPException(status_code=400, detail="workflow_context must be an object")
         if workflow_raw is None:
             workflow_raw = raw
-    workflow_context = normalize_workflow_context(workflow_raw or {})
+    workflow_context = workflow_context_mod.normalize_workflow_context(workflow_raw or {})
     wf_stats = usage_stats.normalize_wf(payload.get("wf_stats") or payload.get("wfStats"))
     return {
         "session_bucket": session_bucket,
@@ -751,8 +749,8 @@ async def api_models_chat(request: Request):
         want_viz_spec = bool(payload.get("viz_spec"))
         if workflow_context:
             # 直接回答用「独立成文」底座，其余工作流节点用「增量正文」底座
-            # （2026-11-03 拆分，判据与预览共用 context.workflow_system_prompt）。
-            system_content = context.workflow_system_prompt(workflow_context, viz_spec=want_viz_spec)
+            # （2026-11-03 拆分，判据与预览共用 workflow_context.workflow_system_prompt）。
+            system_content = workflow_context_mod.workflow_system_prompt(workflow_context, viz_spec=want_viz_spec)
         else:
             # 2026-10-11 退役 src/system prompt.md：支线通道改用代码内常量。
             system_content = branch_system_prompt(viz_spec=want_viz_spec)
@@ -770,7 +768,7 @@ async def api_models_chat(request: Request):
         # 仍插在 shared 之前——记忆对兄弟模块也恒同字节，顺序无碍。
         _wf_shared, _wf_target = ("", "")
         if workflow_context:
-            _wf_shared, _wf_target = _workflow_context_parts(workflow_context)
+            _wf_shared, _wf_target = workflow_context_mod._workflow_context_parts(workflow_context)
             if _wf_shared:
                 context_parts.append(_wf_shared)
         state_instruction = _socratic_state_instruction(socratic_ref, socratic_mode, account=account) if socratic_ref and is_socratic_prompt else ""

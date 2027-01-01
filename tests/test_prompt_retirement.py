@@ -112,16 +112,16 @@ class VizSpecPromptTest(unittest.TestCase):
                 self.assertIn(var, ids | derived_ids, f"示例表达式引用了未定义变量 {var}")
 
     def test_workflow_prompt_addendum_only_for_viz_target(self):
-        from server import context as context_mod
+        from server import workflow_context as workflow_context_mod
         viz_ctx = {"target": {"kind": "module", "module": "viz"}}
         plain_ctx = {"target": {"kind": "module", "module": "physics"}}
-        self.assertIn("schema_version", context_mod.workflow_system_prompt(viz_ctx, viz_spec=True))
+        self.assertIn("schema_version", workflow_context_mod.workflow_system_prompt(viz_ctx, viz_spec=True))
         self.assertEqual(
-            context_mod.workflow_system_prompt(plain_ctx, viz_spec=True),
+            workflow_context_mod.workflow_system_prompt(plain_ctx, viz_spec=True),
             server_prompts.MODULE_SYSTEM_PROMPT,
         )
         self.assertEqual(
-            context_mod.workflow_system_prompt(viz_ctx, viz_spec=False),
+            workflow_context_mod.workflow_system_prompt(viz_ctx, viz_spec=False),
             server_prompts.MODULE_SYSTEM_PROMPT,
         )
 
