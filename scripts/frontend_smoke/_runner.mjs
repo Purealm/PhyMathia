@@ -21,6 +21,7 @@ const _SPLIT_JS_GROUPS = {
   'node-fs-toolbar.js': ['node-fs-toolbar.js', 'node-fs-toolbar-bold.js', 'node-fs-toolbar-preview.js'],
   'node-fs-edit.js': ['node-fs-edit.js', 'node-fs-edit-session.js'],
   'harness-run.js': ['harness-run.js', 'harness-run-clarify.js'],
+  'ui-backup.js': ['ui-backup.js', 'storage-health-banner.js'],
 };
 export const readJs = (p) => {
   const s = typeof p === 'string' ? p : String(p && p.pathname ? p.pathname : p);

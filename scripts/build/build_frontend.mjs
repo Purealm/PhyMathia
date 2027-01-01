@@ -178,6 +178,9 @@ const entries = [
   // （面板开合 / 页面 load / 用户点击）；加载期求值的只有引导模板的 cssVarValue
   // （utils.js 此前已载），函数声明全脚本提升，置于 ui.js 之后即安全。
   'ui-backup.js',
+  // 数据损坏全局告警横幅（2027-01-01 步骤 12C 自 ui-backup.js 按职责拆出）：只做
+  // storage-health 体检轮询与常驻修复横幅；config.js 经 window 导出运行期调用。
+  'storage-health-banner.js',
   'ui-onboarding.js',
   // 本地多账号（P2 2026-10-07）：账号面板。依赖 config.js 的 ACCOUNT_ID/_RAW_LS
   // 与 utils.js 的 toastMsg/escapeHtml，都在此前加载；面板函数按需调用。

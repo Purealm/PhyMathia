@@ -28,6 +28,7 @@ const SPLIT_JS_GROUPS = {
   'models.js': ['models.js', 'models-dialogs.js'],
   'settings.js': ['settings-skills.js', 'settings.js', 'settings-actions.js'],
   'viz-spec.js': ['viz-spec-validate.js', 'viz-spec-runtime-base.js', 'viz-spec-runtime-osc.js', 'viz-spec-runtime-vector.js', 'viz-spec-runtime-mech.js', 'viz-spec.js'],
+  'ui-backup.js': ['ui-backup.js', 'storage-health-banner.js'],
 };
 const readSrc = rel => {
   if (rel.endsWith('.css')) return readCssEntrySync(fileURLToPath(new URL(rel, root)));

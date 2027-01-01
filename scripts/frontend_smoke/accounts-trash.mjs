@@ -203,7 +203,7 @@ check('多账号：延迟队列/后台任务固化发起账号并显式携带（
     ['src/static/js/send-queue.js', ['accountId: frozenAccount', 'phyRunWithAccount']],
     ['src/static/js/harness-run.js', ['_harnessRunAccountId', 'X-Phymathia-Account-Id', 'meta.accountId = _harnessCurrentAccountId()']],
     ['src/static/js/models.js', ['X-Phymathia-Account-Id', 'flushModelsSync(frozenAccount)']],
-    ['src/static/js/ui-backup.js', ['frozenAccount', 'storage-health?account_id=']],
+    ['src/static/js/storage-health-banner.js', ['frozenAccount', 'storage-health?account_id=']],
   ];
   for (const [file, frags] of checks) {
     const src = fs.readFileSync(file, 'utf8');
