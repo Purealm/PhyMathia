@@ -633,8 +633,8 @@ async def api_models_chat(request: Request):
         model_name = str(_cfg_entry.get("model") or model_name).strip()
         if not base_url:
             base_url = str(_cfg_entry.get("baseUrl") or _cfg_entry.get("base_url") or "").strip()
-    if not model_name and provider == "deepseek":
-        model_name = "deepseek-chat"
+    if not model_name:
+        model_name = llm_transport.resolve_default_model(provider)
     context_budget = resolve_context_budget(model_name)
     try:
         api_key, base_url, env_key_used, _used_saved_key = model_auth.resolve_request_api_key(

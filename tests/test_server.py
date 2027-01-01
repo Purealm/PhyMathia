@@ -880,7 +880,7 @@ class WorkflowSystemPromptTest(unittest.TestCase):
 
 class WorkflowAnalysisInstructionTest(unittest.TestCase):
     def test_analysis_mode_lists_suggested_modules(self):
-        inst = context_mod._workflow_context_instruction({"mode": "analysis", "target": {"kind": "answer", "label": "AI 回答"}, "question": "解释简谐运动"})
+        inst = "".join(p for p in context_mod._workflow_context_parts({"mode": "analysis", "target": {"kind": "answer", "label": "AI 回答"}, "question": "解释简谐运动"}) if p)
         self.assertIn("可供下游节点使用的问题概要", inst)
         self.assertIn("建议模块：", inst)
         self.assertIn("物理视角/数学视角", inst)
@@ -894,7 +894,7 @@ class WorkflowAnalysisInstructionTest(unittest.TestCase):
         # 特殊字段退役——analysis 键仍被 normalize 消毒（存量形状兼容），但
         # instruction/shared 段不再渲染「隐藏问题分析」行，分析内容只经
         # upstream 里的分析摘要条目进（前端 _collectWorkflowContext 同源）
-        inst = context_mod._workflow_context_instruction({"mode": "module", "target": {"kind": "module", "module": "physics", "label": "物理视角"}, "analysis": "核心是回复力与位移成正比", "question": "简谐运动"})
+        inst = "".join(p for p in context_mod._workflow_context_parts({"mode": "module", "target": {"kind": "module", "module": "physics", "label": "物理视角"}, "analysis": "核心是回复力与位移成正比", "question": "简谐运动"}) if p)
         self.assertNotIn("隐藏问题分析", inst)
         self.assertNotIn("核心是回复力与位移成正比", inst)
         self.assertIn("原始问题：简谐运动", inst)
@@ -978,7 +978,7 @@ class WorkflowContextPartsSplitTest(unittest.TestCase):
         self.assertIn("只生成当前目标节点内容", t)
         # 非 dict 入参：两段全空，wrapper 行为与拆分前一致
         self.assertEqual(context_mod._workflow_context_parts(None), ("", ""))
-        self.assertEqual(context_mod._workflow_context_instruction(None), "")
+        self.assertEqual("".join(context_mod._workflow_context_parts(None)), "")
 
 
 class NormalizeWorkflowContextTest(unittest.TestCase):

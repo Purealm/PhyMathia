@@ -59,6 +59,11 @@ class _InverseOperations(list):
     """In-process capability for deterministic undo; JSON/model ops cannot set it."""
 
 
+def make_inverse_operations(operations: Any = ()) -> list:
+    """把逆操作批次包装为受信任能力对象（公开工厂，避免跨模块直接使用私有类）。"""
+    return _InverseOperations(operations)
+
+
 class UndoRestoreError(ValueError):
     """A recorded change cannot be restored without guessing missing data."""
 

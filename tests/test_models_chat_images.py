@@ -88,6 +88,11 @@ def _chat(payload):
     return fake.requests[0]["json"]
 
 
+def test_missing_model_uses_provider_default_policy():
+    body = _chat(_payload(provider="deepseek", model=""))
+    assert body["model"] == "deepseek-chat"
+
+
 def test_images_attached_as_parts():
     body = _chat(_payload(images=[_IMG, _IMG]))
     last = body["messages"][-1]

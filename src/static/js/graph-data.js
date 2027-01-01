@@ -506,7 +506,7 @@ function __pm570Fp(nodes) {
 function __pm570Log(kind, data) {
   try {
     if (typeof localStorage === 'undefined' || localStorage.getItem('phymathia_570_probe') !== '1') return;
-    (console.info || console.log)('[570]', kind, JSON.stringify(data));
+    console.debug('[570]', kind, JSON.stringify(data));
   } catch (e) { /* 插桩绝不影响主链路 */ }
 }
 

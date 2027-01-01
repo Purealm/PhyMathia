@@ -183,7 +183,6 @@
         // 整轮不提取（与后端同判），但**不能静默**：用户看到的是「我明明学过这个概念，
         // 大陆/知识库却没有」。记下原因，由 autoExtractKnowledge 明确告知并给出办法。
         _knowledgeSkipReason = 'reasoning_leak';
-        console.log('Skip local knowledge extraction: reasoning leak');
         return [];
       }
       _knowledgeSkipReason = '';
@@ -489,7 +488,6 @@
 
       const lastAssistant = [...messages].reverse().find(m => m.role === 'assistant');
       if (lastAssistant && _isSocraticFollowup(lastAssistant.content)) {
-        console.log('Skip knowledge extraction for Socratic follow-up');
         return;
       }
 

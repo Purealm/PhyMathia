@@ -273,7 +273,6 @@ async function _runWorkflowNodeConcurrent(node, subgraph, force, processed, fail
   const label = _workflowProgressLabel(node);
   if (shouldCount && typeof _taskNodeStart === 'function') _taskNodeStart(taskId, node.id, label, nodeController);
   (window.__wfLogs = window.__wfLogs || []).push({ type: 'start', label, t: Date.now() });
-  console.log('[Workflow] start', label, Date.now());
   let ok = false;
   try {
     ok = await _processWorkflowChainItem(node, shouldForce, nodeController.signal);
@@ -289,7 +288,6 @@ async function _runWorkflowNodeConcurrent(node, subgraph, force, processed, fail
     _refreshWorkflowNodeStatusUi(live);
   }
   (window.__wfLogs = window.__wfLogs || []).push({ type: 'done', label, t: Date.now() });
-  console.log('[Workflow] done ', label, Date.now());
   const live = _findGraphNode(node.id);
   const errored = !!(live && live.status === 'error');
   const globalAborted = _workflowGlobalAborted();

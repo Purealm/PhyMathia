@@ -43,7 +43,7 @@ def _load_kb_file(cache: Dict[str, Any], path, mtime_key: str, list_key: str) ->
     return items
 
 
-def _load_user_kb(account: str = "default") -> Dict[str, list]:
+def load_user_kb(account: str = "default") -> Dict[str, list]:
     """知识检索工具的数据源：data/knowledge.json（知识面板）与 data/formulas.json（公式速查）。
 
     account（多账号 P1）：存储账号域，经 server.accounts.resolve_paths 解析到

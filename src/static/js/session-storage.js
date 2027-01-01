@@ -29,7 +29,6 @@
         _serverAvailable = false;
       }
       _serverAvailableCheckedAt = Date.now();
-      console.log('[Storage] Server available:', _serverAvailable);
       return _serverAvailable;
     }
 
@@ -145,7 +144,6 @@
         _serverAvailable = sessResp.ok;
         _serverAvailableCheckedAt = Date.now();
         if (!_serverAvailable) {
-          console.log('[Storage] Server available:', false);
           return false;
         }
         if (sessResp.ok) {
@@ -272,7 +270,6 @@
               // 服务端不存在的 session（本地独有），只上传会话元数据（图状态走 /api/kv/graph:<sid>）
               if (!isServerSession && localMsgs.length > 0 && !_tombstonedSids.has(sid)
                 && !(localSessions[sid] && localSessions[sid].provisional)) {
-                console.log(`[Storage] Uploading local-only session ${sid} to server`);
                 try {
                   const sOk = await _postToServer('/api/sessions', localSessions[sid] || { id: sid, title: '未命名画布', sessionId: sid });
                   if (!sOk) uploadFailed = true;
@@ -289,7 +286,6 @@
             }
           }
 
-          console.log('[Storage] Merged sessions:', Object.keys(merged).length, '(local:', localSessionIds.length, 'server:', serverSessionIds.length, ')');
         }
         if (knowResp.ok) {
           const kItems = await knowResp.json();

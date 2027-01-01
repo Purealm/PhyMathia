@@ -790,7 +790,6 @@ async function settleGraphHistoryBatchOnOpen() {
   const nav = _graphHistoryNavType();
   const sids = _graphHistorySweepRead();
   const probeOk = _graphHistoryQuotaProbe();
-  console.log("[history-sweep] 启动检查：nav=" + (nav || "未知") + "，名单=" + sids.length + " 键，写入探测=" + (probeOk ? "通过" : "失败(配额满)"));
   // 502 兜底（2026-11-18 拍板，同日 v2 升级）：探测失败＝连 1MB 都放不进＝配额实际已满，
   // 直接绕过名单全量清（无视名单有无与 F5 守卫——清一次即解锁，下次恢复）。v1 只在名单
   // 空时兜底，被「1 字节探测太宽松」架空（存储剩一丝缝隙时探测恒通过、兜底恒不触发）；
@@ -834,9 +833,6 @@ async function settleGraphHistoryBatchOnOpen() {
   try { cleared = await window._batchDiscardGraphHistories(targets); }
   catch (e) { return 0; } // 执行异常：保留名单待下次重试
   if (cleared >= targets.length && !liveHeld) _graphHistorySweepClear(); // 全删成功且无跳过才消费；有失败/有跳过则保留重试
-  console.log("[history-sweep] 批量结算完成：目标 " + targets.length + " 张，已清 " + cleared + " 张"
-    + (liveHeld ? "，跳过其他标签页正开着 " + liveHeld + " 张" : "")
-    + (cleared >= targets.length ? "" : "（有删失败，本地键保留待下次重试）"));
   if (bypassList && cleared < targets.length) _logStorageTopKeys("兜底清后有残留");
   return cleared;
 }

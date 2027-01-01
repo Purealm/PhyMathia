@@ -663,7 +663,6 @@
                       streamingAssistant.content = assistantContent;
                       scheduleGraphStreamRender();
                     }
-                    console.log('[ToolDone] File info:', fileInfo);
                   } catch(e) { console.warn('[ToolDone] Parse error:', e); }
                 }
                 continue;

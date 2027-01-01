@@ -552,7 +552,6 @@
       const evict = _pruneLocalSessionCachesCore(sessionMap || sessions, currentSessionId,
         (typeof _streamingSessionId === 'function' ? _streamingSessionId() : ''), SESSION_LOCAL_CACHE_KEEP,
         _serverKnownLocalCacheSids, _serverMsgGapSids);
-      if (evict.length) console.log('[Storage] LRU 清理本机会话缓存(' + reason + '):', evict.length, '个键');
       return evict.length;
     }
     window.pruneLocalSessionCaches = pruneLocalSessionCaches;
@@ -1352,7 +1351,6 @@
     async function initSessionState() {
       const savedCurrent = getCurrentSessionId();
       const sessionKeys = Object.keys(sessions);
-      console.log('[Init] savedCurrent:', savedCurrent, 'sessions count:', sessionKeys.length);
 
       if (savedCurrent && sessions[savedCurrent]) {
         currentSessionId = savedCurrent;
@@ -1361,7 +1359,6 @@
         // T78：启动即以本地指针回写服务端（fire-and-forget，不阻塞首屏）——新建画布后
         // 立刻刷新时创建链上的指针写入可能未落地，这一笔把服务端拉回本标签页的真实活动。
         _saveCurrentSessionToServer(savedCurrent);
-        console.log('[Init] Restored session', savedCurrent, 'messages:', chatHistory.length);
       } else if (sessionKeys.length > 0) {
         // savedCurrent 丢失但 sessions 存在，切换到最新的
         sessionKeys.sort((a, b) => (sessions[b].updatedAt || 0) - (sessions[a].updatedAt || 0));
@@ -1370,10 +1367,8 @@
         SESSION_ID = sessions[latestId].sessionId;
         chatHistory = loadSessionMessages(latestId);
         setCurrentSessionId(latestId);
-        console.log('[Init] Recovered to latest session', latestId, 'messages:', chatHistory.length);
       } else {
         // 首次使用或数据丢失，创建新会话
-        console.log('[Init] No sessions found, creating new');
         const id = 'sess_' + crypto.randomUUID().replace(/-/g, '');
         SESSION_ID = 'phymathia_' + crypto.randomUUID().replace(/-/g, '');
         sessions[id] = {

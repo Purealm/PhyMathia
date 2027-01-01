@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from .tools import _str_prop, _tool
+from .tools import make_tool, string_prop
 
 # 与前端执行器一一对应；加工具必须两侧同步（冒烟有「不认识的工具」兜底断言）
 WORKSHOP_TOOL_NAMES = (
@@ -44,20 +44,20 @@ WORKSHOP_AGENT_MAX_TRIALS = 2
 
 def build_workshop_tools() -> List[Dict[str, Any]]:
     """九工具表（描述写给模型读：说清每个工具看什么、上限在哪、副作用会问用户）。"""
-    capabilities = _tool(
+    capabilities = make_tool(
         "workshop_capabilities",
         "查这个工坊能配什么：底座/色板/形状/内容载体/上下文通道/模型槽位/各字段上限与默认值"
         "（来自服务端能力清单）。系统提示词已有核心枚举，仅需查模板目录或完整细节时按需调用。",
         {},
         [],
     )
-    get_recipe = _tool(
+    get_recipe = make_tool(
         "workshop_get_recipe",
         "看当前配方快照（名字、输入口、出口、生成要求等完整 JSON）。首轮消息已附当前配方，仅在多轮修改后需复核时按需调用。",
         {},
         [],
     )
-    run_trial = _tool(
+    run_trial = make_tool(
         "workshop_run_trial",
         "用当前材料真实试跑一次这个配方（与用户手动试跑同一条链，输出是流式收全后的全文），"
         "并立即给出结构体检结果与输出节选。整个会话最多 "
@@ -65,41 +65,41 @@ def build_workshop_tools() -> List[Dict[str, Any]]:
         {},
         [],
     )
-    read_judge = _tool(
+    read_judge = make_tool(
         "workshop_read_judge",
         "按需重读最近一次试跑的体检结果（workshop_run_trial 已直接返回体检结果，通常不必重复调用）。体检是纯结构判定，不许凭空编造体检结论。",
         {},
         [],
     )
-    patch_recipe = _tool(
+    patch_recipe = make_tool(
         "workshop_patch_recipe",
         "改当前配方：instruction 写清只改哪个有问题的字段、为什么要这么改（走既有补丁管道，"
         "深合并到当前草稿上，没提到的字段保持原样）。每次只改体检发现的问题处，"
         "不要重写整份配方，也不要动已经正确的部分。",
-        {"instruction": _str_prop("要改什么与为什么（给补丁管道的修改要求，一段人话）")},
+        {"instruction": string_prop("要改什么与为什么（给补丁管道的修改要求，一段人话）")},
         ["instruction"],
     )
-    check_name = _tool(
+    check_name = make_tool(
         "workshop_check_name",
         "检查一个名字是否与用户已有配方重名（想给配方改名/起名前先查，重名会被校验拦下）。",
-        {"name": _str_prop("要检查的名字")},
+        {"name": string_prop("要检查的名字")},
         ["name"],
     )
-    save_recipe = _tool(
+    save_recipe = make_tool(
         "workshop_save_recipe",
         "把当前配方入册（存进用户的配方库，之后在添加面板里能找到它）。这是副作用动作："
         "执行前会问用户一次，被拒不重试、直接收尾说明；入册失败照实报告，不要假装成功。",
         {},
         [],
     )
-    list_upstream = _tool(
+    list_upstream = make_tool(
         "workshop_list_upstream",
         "只读：列出画布上可以接到这个新节点的上游候选（id、标题、是否看起来对得上）。"
         "落图要接上游时，upstream_ids 只能从这个列表返回的 id 里挑，别编造。",
         {},
         [],
     )
-    place_on_canvas = _tool(
+    place_on_canvas = make_tool(
         "workshop_place_on_canvas",
         "把节点放到画布，可选接上游连线（upstream_ids 只用 workshop_list_upstream 返回的 id；"
         "不传或传空就是不接）。落图前这份配方必须试跑过（认试跑记录的配方章，别绕）；"

@@ -60,8 +60,8 @@ def test_model_cannot_invoke_restore_node_and_bad_kind_is_rejected():
 
 
 def _inverse(ops):
-    from harness.core import _InverseOperations
-    return _InverseOperations(ops)
+    from harness.core import make_inverse_operations
+    return make_inverse_operations(ops)
 
 
 def test_review_undo_without_lossless_before_rejects_instead_of_guessing():

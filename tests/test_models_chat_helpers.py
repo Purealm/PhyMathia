@@ -9,11 +9,17 @@ from fastapi import HTTPException
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from server import models_routes  # noqa: E402
+from server import llm_transport, models_routes  # noqa: E402
 from server.config import STRICT_MODULE_MAX_TOKENS  # noqa: E402
 
 
 class ModelsChatHelpersTest(unittest.TestCase):
+    def test_default_model_resolves_from_policy_table(self):
+        self.assertEqual(llm_transport.resolve_default_model("deepseek"), "deepseek-chat")
+        self.assertEqual(llm_transport.resolve_default_model(" DeepSeek "), "deepseek-chat")
+        self.assertEqual(llm_transport.resolve_default_model("openai"), "")
+        self.assertEqual(llm_transport.resolve_default_model(""), "")
+
     def test_normalize_routing_fields_supports_camel_and_snake(self):
         out = models_routes._normalize_chat_routing_fields({
             "sessionBucket": "quiz-main",

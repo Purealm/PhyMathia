@@ -69,7 +69,7 @@ from .review_history import (
     _extract_summary_from_json_shell,
     _looks_like_machine_text,
 )
-from .review_kb import _load_kb_file, _load_user_kb
+from .review_kb import load_user_kb
 from .review_ops import (
     _JOURNAL_MESSAGE_CAP,
     _JOURNAL_RAW_CAP,
@@ -138,10 +138,12 @@ from .core import (
     MAX_SNAPSHOT_CHARS,
     MAX_SNAPSHOT_HARD_CHARS,
     NON_FOCUS_CONTENT_CHARS,
+    UndoRestoreError,
     build_inverse_ops,
     build_next_snapshot,
     diff_snapshots,
     hydrate_snapshot_from_server_graph,
+    make_inverse_operations,
     normalize_snapshot,
 )
 from .selfcheck import (
@@ -899,15 +901,13 @@ def _try_deterministic_undo(
                 "model_calls": call_counter["n"],
             }
         try:
-            from .core import _InverseOperations, UndoRestoreError
-
             inverse_ops = build_inverse_ops(
                 prev_before if isinstance(prev_before, dict) else current,
-                _InverseOperations(prev_ops),
+                make_inverse_operations(prev_ops),
                 current,
             )
             if scope == "targeted" and focus_node_ids:
-                inverse_ops = _InverseOperations(_filter_inverse_by_targets(inverse_ops, focus_node_ids, current))
+                inverse_ops = make_inverse_operations(_filter_inverse_by_targets(inverse_ops, focus_node_ids, current))
             if inverse_ops:
                 emit({"type": "status", "stage": "undo", "message": "检测到撤销意图，正在直接回滚（无需模型）"})
                 undo_result = build_next_snapshot(current, inverse_ops)
@@ -2234,13 +2234,13 @@ async def review_graph(
     last_errors = []
 
     # 2026-10-03 智能化第二期：知识检索工具的数据源（惰性加载——首个 kb 工具
-    # 调用时才读盘；同请求内只加载一次，跨请求由 _load_user_kb 的 mtime 缓存兜着）
+    # 调用时才读盘；同请求内只加载一次，跨请求由 load_user_kb 的 mtime 缓存兜着）
     kb_data: Optional[Dict[str, list]] = None
 
     def _kb() -> Dict[str, list]:
         nonlocal kb_data
         if kb_data is None:
-            kb_data = _load_user_kb(account)
+            kb_data = load_user_kb(account)
         return kb_data
 
     def messages_for_attempt(retry_errors: str = "") -> list:

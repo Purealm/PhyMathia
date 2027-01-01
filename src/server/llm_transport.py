@@ -43,6 +43,11 @@ _FALLBACK_KINDS = frozenset({"timeout", "connect", "rate_limit", "server_error"}
 # max_tokens 上限/思考地板档；调用方显式手动选模型/思考档仅覆盖本次。
 MODEL_ROLES = ("agent", "html", "graph", "descriptor", "quiz", "branch")
 
+# 供应商未显式指定模型时的默认模型策略表（L7-05：路由层不得写死模型名）
+DEFAULT_MODELS_BY_PROVIDER: dict[str, str] = {
+    "deepseek": "deepseek-chat",
+}
+
 TASK_PARAM_POLICY: dict[str, dict[str, Any]] = {
     "chat": {"model_role": "agent", "thinking_mode": "slot"},
     "analysis": {"model_role": "agent", "thinking_mode": "slot"},
@@ -79,6 +84,11 @@ _CODE_KIND_TABLE: dict[str, tuple[str, str, bool, int]] = {
     "upstream_error": ("unknown", "upstream_error", False, 502),
     "generation_interrupted": ("cancelled", "generation_interrupted", False, 499),
 }
+
+
+def resolve_default_model(provider: str = "") -> str:
+    """按供应商查默认模型名（策略表唯一真源）；无默认时回空串，由调用方走缺参校验。"""
+    return DEFAULT_MODELS_BY_PROVIDER.get(str(provider or "").strip().lower(), "")
 
 
 def resolve_task_param_policy(task_kind: str = "", model_role: str = "") -> dict[str, Any]:

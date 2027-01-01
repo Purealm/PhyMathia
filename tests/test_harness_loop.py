@@ -561,7 +561,7 @@ class KnowledgeQueryLoopTest(unittest.TestCase):
                              "call_2")]),
         ], seen)
         kb = {"knowledge": [{"title": "梯度的定义", "summary": "矢量场", "tags": []}], "formulas": []}
-        with mock.patch.object(review_mod, "_load_user_kb", return_value=kb):
+        with mock.patch.object(review_mod, "load_user_kb", return_value=kb):
             result = _run_review(fake)
         self.assertEqual(result["status"], "ok")
         tool_msg = [m for m in seen[1]["messages"] if m.get("role") == "tool"][0]
@@ -580,7 +580,7 @@ class KnowledgeQueryLoopTest(unittest.TestCase):
         def progress(event):
             events.append(event)
 
-        with mock.patch.object(review_mod, "_load_user_kb", return_value=kb):
+        with mock.patch.object(review_mod, "load_user_kb", return_value=kb):
             result = _run_review(fake, phase="chat", instruction="导数是什么", progress=progress)
         self.assertEqual(result["operations"], [], "答疑保险丝必须清空图操作")
         tool_msgs = [m for m in seen[1]["messages"] if m.get("role") == "tool"]
@@ -924,7 +924,7 @@ class AppendOnlyMessagesTest(unittest.TestCase):
                              "call_3")]),
         ], seen)
         kb = {"knowledge": [{"title": "梯度的定义", "summary": "矢量场", "tags": []}], "formulas": []}
-        with mock.patch.object(review_mod, "_load_user_kb", return_value=kb):
+        with mock.patch.object(review_mod, "load_user_kb", return_value=kb):
             result = _run_review(fake)
         self.assertEqual(result["status"], "ok")
         self.assertGreaterEqual(len(seen), 3)
@@ -943,7 +943,7 @@ class KbCachePerAccountTest(unittest.TestCase):
 
         src = os.path.join(ROOT, "src")
         if src not in sys.path:
-            sys.path.insert(0, src)  # 单跑本文件时 server 包可导入（_load_user_kb 要在其中解析路径）
+            sys.path.insert(0, src)  # 单跑本文件时 server 包可导入（load_user_kb 要在其中解析路径）
         from server import config as config_mod
         from harness import review_kb
 
@@ -967,7 +967,7 @@ class KbCachePerAccountTest(unittest.TestCase):
             self.assertEqual(a_files, b_files, "两账号 mtime_ns 必须相等：本用例的触发前提")
             review_kb._KB_CACHE.clear()  # 清掉其他用例可能留下的桶，只测本轮
             with mock.patch.object(config_mod, "DATA_DIR", root):
-                got = [(review_kb._load_user_kb(acc), label)
+                got = [(review_kb.load_user_kb(acc), label)
                        for acc, label in (("a", "甲"), ("b", "乙"), ("a", "甲"), ("b", "乙"))]
             review_kb._KB_CACHE.clear()
         for kb_data, label in got:

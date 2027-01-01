@@ -1420,11 +1420,6 @@ def _workflow_context_parts(workflow_context) -> tuple:
 workflow_context_parts = _workflow_context_parts
 
 
-def _workflow_context_instruction(workflow_context) -> str:
-    """薄封装：两段非空部分拼接，行为＝拆分前的整块重排版。"""
-    return "".join(p for p in _workflow_context_parts(workflow_context) if p)
-
-
 def _norm_ctx_text(value) -> str:
     """工作流上下文文本字段消毒：str 原样、int/float 转串，其余（None/bool/
     容器）→ ''。渲染侧本就 strip，空值形态由这里统一成 ''。"""
@@ -2032,7 +2027,7 @@ __all__ = [
     "_is_socratic_message", "_is_socratic_prompt_text", "_recent_context_messages", "_extract_section",
     "_branch_source_content", "_extract_parent_source", "_load_session_context", "_branch_context_instruction",
     "_module_output_instruction", "_graph_message_summary", "_graph_path_instruction",
-    "_workflow_context_instruction", "_workflow_context_parts", "_load_session_context_from_path",
+    "_workflow_context_parts", "_load_session_context_from_path",
     "normalize_workflow_context",
     "tree_active_content_block", "summary_detail", "tree_upstream_detail_block",
     "DETAIL_SUMMARY_CHARS",

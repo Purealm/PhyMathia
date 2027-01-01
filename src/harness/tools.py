@@ -96,7 +96,7 @@ _NODE_QUERY_FIELDS = (
 )
 
 
-def _tool(name: str, description: str, properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
+def make_tool(name: str, description: str, properties: Dict[str, Any], required: List[str]) -> Dict[str, Any]:
     return {
         "type": "function",
         "function": {
@@ -111,7 +111,7 @@ def _tool(name: str, description: str, properties: Dict[str, Any], required: Lis
     }
 
 
-def _str_prop(desc: str, enum: Optional[List[str]] = None) -> Dict[str, Any]:
+def string_prop(desc: str, enum: Optional[List[str]] = None) -> Dict[str, Any]:
     prop: Dict[str, Any] = {"type": "string", "description": desc}
     if enum is not None:
         prop["enum"] = list(enum)
@@ -119,115 +119,115 @@ def _str_prop(desc: str, enum: Optional[List[str]] = None) -> Dict[str, Any]:
 
 def _tool_definitions() -> Dict[str, Dict[str, Any]]:
     """Return all tool definitions keyed by tool name."""
-    create_node = _tool(
+    create_node = make_tool(
         "create_node",
         "新建一个知识点/模块/联系等节点。新节点只能使用 temp_id，最终 ID 由 harness 分配；"
         "同一批次后续 add_edge 可以直接引用该 temp_id。",
         {
-            "temp_id": _str_prop("临时 ID（不能与现有节点或同批其他 temp_id 重复）"),
-            "kind": _str_prop("节点类型", list(ALLOWED_CREATE_KINDS)),
-            "label": _str_prop("节点标题（必填）"),
-            "content": _str_prop("正文/摘要（可空，最多 1200 字）"),
-            "formula": _str_prop("公式（可空，纯 LaTeX，不带 $ 定界符）"),
-            "module_key": _str_prop("kind=module 时必须填写模块类型（带 recipe_id 时可空）", list(ALLOWED_MODULE_KEYS)),
-            "recipe_id": _str_prop("配方 ID（来自快照 user_recipes 清单或本批先创建的 create_recipe.temp_recipe_id）——放置一个该配方的节点实例，编辑/创造模式均可"),
-            "reason": _str_prop(REASON_DESC),
+            "temp_id": string_prop("临时 ID（不能与现有节点或同批其他 temp_id 重复）"),
+            "kind": string_prop("节点类型", list(ALLOWED_CREATE_KINDS)),
+            "label": string_prop("节点标题（必填）"),
+            "content": string_prop("正文/摘要（可空，最多 1200 字）"),
+            "formula": string_prop("公式（可空，纯 LaTeX，不带 $ 定界符）"),
+            "module_key": string_prop("kind=module 时必须填写模块类型（带 recipe_id 时可空）", list(ALLOWED_MODULE_KEYS)),
+            "recipe_id": string_prop("配方 ID（来自快照 user_recipes 清单或本批先创建的 create_recipe.temp_recipe_id）——放置一个该配方的节点实例，编辑/创造模式均可"),
+            "reason": string_prop(REASON_DESC),
         },
         ["temp_id", "kind", "label", "reason"],
     )
 
-    update_node = _tool(
+    update_node = make_tool(
         "update_node",
         "修改已有节点（label/content/formula/status）。不能修改只读节点；修改后没有变化会告警。",
         {
-            "node_id": _str_prop(NODE_ID_DESC),
+            "node_id": string_prop(NODE_ID_DESC),
             "patch": {
                 "type": "object",
                 "description": "要修改的字段，至少包含一个",
                 "properties": {
-                    "label": _str_prop("新标题"),
-                    "content": _str_prop("新正文/摘要"),
-                    "formula": _str_prop("新公式（纯 LaTeX）"),
-                    "status": _str_prop("状态（如 done/pending/empty）"),
+                    "label": string_prop("新标题"),
+                    "content": string_prop("新正文/摘要"),
+                    "formula": string_prop("新公式（纯 LaTeX）"),
+                    "status": string_prop("状态（如 done/pending/empty）"),
                 },
             },
-            "reason": _str_prop(REASON_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["node_id", "reason"],
     )
 
-    delete_node = _tool(
+    delete_node = make_tool(
         "delete_node",
         "删除已有节点。删除会级联删除所有相关连线，不需要再单独 remove_edge。",
         {
-            "node_id": _str_prop(NODE_ID_DESC),
-            "reason": _str_prop(REASON_DESC),
+            "node_id": string_prop(NODE_ID_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["node_id", "reason"],
     )
 
-    add_edge = _tool(
+    add_edge = make_tool(
         "add_edge",
         "添加一条连线。from 表示上游/基础/来源，to 表示下游/结果/补充视角；"
         "from/to 可以是同批 create_node 的 temp_id。"
         "目标是配方节点时，可按其具名输入口分组喂料（见 to_port 说明）。",
         {
-            "from": _str_prop("起点节点 ID（或同批 create_node 的 temp_id）"),
-            "to": _str_prop("终点节点 ID（或同批 create_node 的 temp_id）"),
-            "relation": _str_prop("关系，优先：依赖、前置、导出、支持、反例、适用条件、等价、物理意义、数学意义、应用、追问、进阶"),
-            "label": _str_prop("连线说明（可空）"),
-            "from_port": _str_prop("起点端口 " + PORT_DESC),
-            "to_port": _str_prop("终点端口 " + TO_PORT_DESC),
-            "reason": _str_prop(REASON_DESC),
+            "from": string_prop("起点节点 ID（或同批 create_node 的 temp_id）"),
+            "to": string_prop("终点节点 ID（或同批 create_node 的 temp_id）"),
+            "relation": string_prop("关系，优先：依赖、前置、导出、支持、反例、适用条件、等价、物理意义、数学意义、应用、追问、进阶"),
+            "label": string_prop("连线说明（可空）"),
+            "from_port": string_prop("起点端口 " + PORT_DESC),
+            "to_port": string_prop("终点端口 " + TO_PORT_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["from", "to", "reason"],
     )
 
-    remove_edge = _tool(
+    remove_edge = make_tool(
         "remove_edge",
         "删除一条连线。可用 edge_key 精确定位，或提供 from/to/from_port/to_port 由系统推导。",
         {
-            "edge_key": _str_prop("连线 key，格式：from:out-0->to:in-0"),
-            "from": _str_prop("起点节点 ID（未提供 edge_key 时用于推导）"),
-            "to": _str_prop("终点节点 ID（未提供 edge_key 时用于推导）"),
-            "from_port": _str_prop("起点端口 " + PORT_DESC),
-            "to_port": _str_prop("终点端口 " + PORT_DESC),
-            "reason": _str_prop(REASON_DESC),
+            "edge_key": string_prop("连线 key，格式：from:out-0->to:in-0"),
+            "from": string_prop("起点节点 ID（未提供 edge_key 时用于推导）"),
+            "to": string_prop("终点节点 ID（未提供 edge_key 时用于推导）"),
+            "from_port": string_prop("起点端口 " + PORT_DESC),
+            "to_port": string_prop("终点端口 " + PORT_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["reason"],
     )
 
-    update_edge = _tool(
+    update_edge = make_tool(
         "update_edge",
         "修改一条已有连线的关系/说明（只读连线会自动转为删除后重建）。可用 edge_key 精确定位，或提供 from/to/from_port/to_port 由系统推导。",
         {
-            "edge_key": _str_prop("连线 key，格式：from:out-0->to:in-0"),
-            "from": _str_prop("起点节点 ID（未提供 edge_key 时用于推导）"),
-            "to": _str_prop("终点节点 ID（未提供 edge_key 时用于推导）"),
-            "from_port": _str_prop("起点端口 " + PORT_DESC),
-            "to_port": _str_prop("终点端口 " + PORT_DESC),
+            "edge_key": string_prop("连线 key，格式：from:out-0->to:in-0"),
+            "from": string_prop("起点节点 ID（未提供 edge_key 时用于推导）"),
+            "to": string_prop("终点节点 ID（未提供 edge_key 时用于推导）"),
+            "from_port": string_prop("起点端口 " + PORT_DESC),
+            "to_port": string_prop("终点端口 " + PORT_DESC),
             "patch": {
                 "type": "object",
                 "description": "要修改的字段，至少包含一个",
                 "properties": {
-                    "relation": _str_prop("新关系"),
-                    "label": _str_prop("新连线说明"),
+                    "relation": string_prop("新关系"),
+                    "label": string_prop("新连线说明"),
                 },
             },
-            "reason": _str_prop(REASON_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["reason"],
     )
 
-    create_eval_node = _tool(
+    create_eval_node = make_tool(
         "create_eval_node",
         "创建 AI 评价节点（评价/建议/反馈/点评/指出问题/哪里需要改进）。只能评价真实节点，不能评价其他 AI 评价节点。",
         {
-            "temp_id": _str_prop("临时 ID（不能与现有节点或同批其他 temp_id 重复）"),
-            "target_node_id": _str_prop("被评价的目标节点 ID（必须真实存在）"),
-            "suggestion": _str_prop("具体、可执行的修改建议（如改标题、补正文、补公式、删除错误内容、补一条前置连线）"),
-            "priority": _str_prop("优先级", ["high", "medium", "low"]),
-            "reason": _str_prop(REASON_DESC),
+            "temp_id": string_prop("临时 ID（不能与现有节点或同批其他 temp_id 重复）"),
+            "target_node_id": string_prop("被评价的目标节点 ID（必须真实存在）"),
+            "suggestion": string_prop("具体、可执行的修改建议（如改标题、补正文、补公式、删除错误内容、补一条前置连线）"),
+            "priority": string_prop("优先级", ["high", "medium", "low"]),
+            "reason": string_prop(REASON_DESC),
         },
         ["temp_id", "target_node_id", "suggestion", "reason"],
     )
@@ -245,91 +245,91 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
         "label_from:index_question|question_trunc12}, fallback:{mode:static|label_questions_from_text|none, labels}, each:{type:socratic|learn|branch, "
         "drag_form:draft|user}}}（dynamic 仅 module 底座）/ content_kind:markdown|plain|mermaid|html_iframe（后两者须 AI 底座）",
         "properties": {
-            "name": _str_prop("配方名（必填，≤24 字，不得与现有配方重名）"),
-            "desc": _str_prop("一句话描述（≤80 字）"),
-            "base": {"type": "object", "properties": {"kind": _str_prop("底座类型")}},
+            "name": string_prop("配方名（必填，≤24 字，不得与现有配方重名）"),
+            "desc": string_prop("一句话描述（≤80 字）"),
+            "base": {"type": "object", "properties": {"kind": string_prop("底座类型")}},
             "appearance": {"type": "object", "properties": {
-                "palette": _str_prop("色板令牌", ["amber", "blue", "rose", "teal", "violet", "human", "note"]),
+                "palette": string_prop("色板令牌", ["amber", "blue", "rose", "teal", "violet", "human", "note"]),
             }},
             "generate": {"type": "object", "description": "生成四槽＋通道＋模型槽＋重试"},
             "ports": {"type": "object", "description": "静态出口表＋具名输入端口表(inputs)＋动态出口声明"},
-            "content_kind": _str_prop("内容载体", ["markdown", "plain", "mermaid", "html_iframe"]),
+            "content_kind": string_prop("内容载体", ["markdown", "plain", "mermaid", "html_iframe"]),
         },
         "required": ["name"],
     }
 
-    create_recipe = _tool(
+    create_recipe = make_tool(
         "create_recipe",
         "创造模式：新建一个节点配方（用户可复用的自定义节点类型，纯 JSON）。需求不明时先用 ask_user 追问"
         "（用途/输入口/出口/载体），明确后一次性产出完整配方；保存前想过校验器（名称查重/枚举白名单/预算）。",
-        {"recipe": recipe_obj_prop, "reason": _str_prop(REASON_DESC),
-         "temp_recipe_id": _str_prop("可选临时配方 ID；同批先创建配方，再用 create_node.recipe_id 引用此值")},
+        {"recipe": recipe_obj_prop, "reason": string_prop(REASON_DESC),
+         "temp_recipe_id": string_prop("可选临时配方 ID；同批先创建配方，再用 create_node.recipe_id 引用此值")},
         ["recipe", "reason"],
     )
 
-    update_recipe = _tool(
+    update_recipe = make_tool(
         "update_recipe",
         "创造模式：修改现有配方（只能改 user_recipes 清单里列出的 id）。目标与 recipe_detail.id 一致时只提交改变的字段，未提交字段递归保留；数组整体替换，null 清除可选配置。其他目标必须整份提交。",
         {
-            "recipe_id": _str_prop("要修改的配方 ID（必须来自 user_recipes 清单）"),
+            "recipe_id": string_prop("要修改的配方 ID（必须来自 user_recipes 清单）"),
             "recipe": {**recipe_obj_prop, "required": []},
-            "reason": _str_prop(REASON_DESC),
+            "reason": string_prop(REASON_DESC),
         },
         ["recipe_id", "recipe", "reason"],
     )
 
-    delete_recipe = _tool(
+    delete_recipe = make_tool(
         "delete_recipe",
         "创造模式：删除现有配方（只能删 user_recipes 清单里列出的 id；删除需用户已在对话中明确要求）。"
         "画布上由该配方创建的旧节点不受影响。",
         {
-            "recipe_id": _str_prop("要删除的配方 ID（必须来自 user_recipes 清单）"),
-            "reason": _str_prop(REASON_DESC),
+            "recipe_id": string_prop("要删除的配方 ID（必须来自 user_recipes 清单）"),
+            "reason": string_prop(REASON_DESC),
         },
         ["recipe_id", "reason"],
     )
 
     # ---- T93 只读查询工具（不产出图操作） ----
-    read_node = _tool(
+    read_node = make_tool(
         "read_node",
         "读取一个节点的完整内容（正文全文、公式、类型、状态）。修改节点前先用它看全文，避免只凭目录行猜测。",
-        {"node_id": _str_prop("要读取的节点 ID（也可以用节点标题精确匹配）")},
+        {"node_id": string_prop("要读取的节点 ID（也可以用节点标题精确匹配）")},
         ["node_id"],
     )
 
-    list_neighbors = _tool(
+    list_neighbors = make_tool(
         "list_neighbors",
         "列出某节点的所有邻接节点与连线（方向、关系类型、连线标签）。",
-        {"node_id": _str_prop("要查看邻接的节点 ID（也可以用节点标题精确匹配）")},
+        {"node_id": string_prop("要查看邻接的节点 ID（也可以用节点标题精确匹配）")},
         ["node_id"],
     )
 
-    search_nodes = _tool(
+    search_nodes = make_tool(
         "search_nodes",
         "按关键词在节点标签与正文中搜索节点，返回 id、标签、类型与正文摘录。",
-        {"keyword": _str_prop("搜索关键词（不区分大小写）")},
+        {"keyword": string_prop("搜索关键词（不区分大小写）")},
         ["keyword"],
     )
 
     # ---- 2026-10-03 智能化第二期：用户知识资产检索（只读，不产出图操作） ----
-    search_knowledge = _tool(
+    search_knowledge = make_tool(
         "search_knowledge",
         "在用户的知识库（对话中自动收集的知识点，跨会话）里按关键词搜索：标题/摘要/标签命中，"
         "返回标题、分类、摘要摘录。回答知识问题或补图内容前先查它，能引用用户自己学过的表述。",
-        {"keyword": _str_prop("搜索关键词（不区分大小写）")},
+        {"keyword": string_prop("搜索关键词（不区分大小写）")},
         ["keyword"],
     )
 
-    search_formulas = _tool(
+    search_formulas = make_tool(
         "search_formulas",
         "在用户的公式速查（对话中自动收集的公式）里按关键词搜索：概念名/含义/LaTeX 片段命中，"
         "返回 LaTeX、所属概念与含义摘录。",
-        {"keyword": _str_prop("搜索关键词（概念名或公式片段，不区分大小写）")},
+        {"keyword": string_prop("搜索关键词（概念名或公式片段，不区分大小写）")},
         ["keyword"],
     )
 
     # ---- 优化新路径六第 1 档（2026-10-09）：学习教练——整图学习结构体检 ----
-    graph_stats = _tool(
+    graph_stats = make_tool(
         "graph_stats",
         "整张图的学习结构体检（只读统计，不改图）：连通分量数（>1 说明有互不连通的孤岛主题）、"
         "各类节点的链深分布（难度梯度）、没有任何先修来源的知识节点（可能是缺前置连线）、"
@@ -340,7 +340,7 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
     )
 
     # ---- T263 访谈协议：创造模式的结构化追问（走工具通道，兼容 tool_choice=required）----
-    ask_user = _tool(
+    ask_user = make_tool(
         "ask_user",
         "创造模式：向用户追问澄清节点需求。信息不足时必须先问再产出配方：一次 1~3 个问题、"
         "最多追问 3 轮，问过的不要重复问；问题要具体到可回答（这个节点帮用户做什么/每个输入口"
@@ -353,7 +353,7 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
                 "items": {
                     "type": "object",
                     "properties": {
-                        "question": _str_prop("问题正文（一次问清一件事，≤200 字）"),
+                        "question": string_prop("问题正文（一次问清一件事，≤200 字）"),
                         "options": {"type": "array", "items": {"type": "string"}, "description": "候选答案（可选，用户点选即答）"},
                     },
                     "required": ["question"],
@@ -366,7 +366,7 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
     # 试改自检（DSH 对照·方向 1，2026-10-25 基线 A2/A3）：编辑相位专属——
     # 把草稿操作交服务端在图副本上校验，逐条错误前移到定稿之前。chat（纯只读
     # 红线）、preset（配方相位）、evaluate（单轮拍板）不进。
-    dry_run = _tool(
+    dry_run = make_tool(
         DRY_RUN_TOOL_NAME,
         "试改自检：把一批草稿图操作（与最终方案的 operations 完全同形状）提交给服务端，"
         "在图副本上校验——返回逐条错误（节点不存在/字段缺失/同批冲突）、范围外剔除预演、"
@@ -385,20 +385,20 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
     # ---- 技能工坊（2026-11-17，skill 第 9 版）：Φ 直接造/改 skill ----
     # 四个工具都是服务端执行（查/验/装），不经前端 ops 通道；草稿全文随参数提交，
     # 服务端零状态。边界：只写得动文件型（`skills/<id>.md`），目录型只能去文件管理器改。
-    skill_spec = _tool(
+    skill_spec = make_tool(
         "skill_spec",
         "技能工坊：查「写一条技能要哪些字段、有没有上限、现在库里已有哪些 id」。"
         "动笔前先调一次（别凭记忆写枚举）；改一条现役技能再配合 read_skill 取它的正文。",
         {},
         [],
     )
-    read_skill = _tool(
+    read_skill = make_tool(
         "read_skill",
         "技能工坊：按 id 读一条现役技能的正文与适用节点（改造它时用来取现状）。目录型技能只读不可写。",
-        {"id": _str_prop("技能 id（见 skill_spec 的 existing 清单）")},
+        {"id": string_prop("技能 id（见 skill_spec 的 existing 清单）")},
         ["id"],
     )
-    preview_skill = _tool(
+    preview_skill = make_tool(
         "preview_skill",
         "技能工坊：把整份草稿交服务端校验与试跑——返回逐字段错误、结构体检（四段结构/字数/"
         "是否要求宿主做不到的动作）、路由试跑（这几条问题会不会因此进候选）、草稿指纹 draftToken。"
@@ -421,14 +421,14 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
         },
         ["skill"],
     )
-    install_skill = _tool(
+    install_skill = make_tool(
         "install_skill",
         "技能工坊：把预览过的草稿入册（写 data/users/<账号>/skills/<id>.md，可被其它宿主直接读）。"
         "**只能由用户明确说了「装上／就这么办」之后调用**；token 必须是 preview_skill 发回的 draftToken，"
         "草稿任何一处改过都要重新预览。同 id 幂等覆盖，不会产生副本。",
         {
             "skill": {"type": "object", "description": "与预览时逐字一致的完整草稿"},
-            "token": _str_prop("preview_skill 返回的 draftToken（原样带上，不许自己改）"),
+            "token": string_prop("preview_skill 返回的 draftToken（原样带上，不许自己改）"),
         },
         ["skill", "token"],
     )
