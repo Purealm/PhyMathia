@@ -23,13 +23,16 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 
-from .config import DATA_DIR
+from . import config
 
 logger = logging.getLogger(__name__)
 
-OCR_DIR = DATA_DIR / "ocr"
-OCR_DIR.mkdir(parents=True, exist_ok=True)
+
+def _ocr_dir() -> Path:
+    """OCR 缓存目录：按调用时 config.DATA_DIR 现算，不在 import 期建目录。"""
+    return Path(config.DATA_DIR) / "ocr"
 
 # OCR 结果按图片内容只增不减，长跑会把 data/ocr 吃满（backlog 545）。
 # 每次写入后扫一遍目录：先删超过 TTL 的，再按 mtime（最后使用时间）从旧到新
@@ -43,7 +46,7 @@ def _ocr_result(text: str, engine: str, ms: int, status: str, error: str = "") -
 
 
 def _cache_path(content: bytes):
-    return OCR_DIR / f"{hashlib.sha1(content).hexdigest()}-rapidocr.json"
+    return _ocr_dir() / f"{hashlib.sha1(content).hexdigest()}-rapidocr.json"
 
 
 def _read_cache(content: bytes):
@@ -69,7 +72,7 @@ def _prune_cache(keep=None) -> None:
     try:
         cutoff = time.time() - _CACHE_TTL_SECONDS
         entries = []
-        for path in OCR_DIR.glob("*-rapidocr.json"):
+        for path in _ocr_dir().glob("*-rapidocr.json") if _ocr_dir().is_dir() else []:
             try:
                 mtime = path.stat().st_mtime
             except OSError:
@@ -96,6 +99,7 @@ def _prune_cache(keep=None) -> None:
 def _write_cache(content: bytes, result: dict) -> None:
     path = _cache_path(content)
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(result, ensure_ascii=False), "utf-8")
     except OSError as e:
         logger.warning(f"OCR cache write failed: {e}")

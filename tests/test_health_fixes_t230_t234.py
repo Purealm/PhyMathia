@@ -24,9 +24,8 @@ import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for _p in (ROOT, SRC):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from fastapi.testclient import TestClient  # noqa: E402
 

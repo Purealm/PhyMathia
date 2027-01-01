@@ -20,9 +20,8 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -38,24 +37,12 @@ from server import storage as storage_mod  # noqa: E402
 
 
 def _patch_paths(td):
-    """RouteTestBase 同款：五个模块命名空间的数据路径统一指向临时目录。"""
-    paths = {
-        "MESSAGES_DIR": Path(td) / "messages",
-        "SESSIONS_PATH": Path(td) / "sessions.json",
-        "KNOWLEDGE_PATH": Path(td) / "knowledge.json",
-        "FORMULAS_PATH": Path(td) / "formulas.json",
-        "KV_PATH": Path(td) / "kv_store.json",
-        "KV_DIR": Path(td) / "kv",
-        "PROFILES_DIR": Path(td) / "profiles",
-    }
-    for p in paths.values():
-        p.parent.mkdir(parents=True, exist_ok=True)
-    orig = {}
-    for mod in (main_mod, storage_mod, backup_mod, profile_mod, config_mod):
-        for name, value in paths.items():
-            key = (id(mod), name)
-            orig[key] = getattr(mod, name, None)
-            setattr(mod, name, value)
+    """RouteTestBase 同款：只 patch config.DATA_DIR 一处（调用期解析全部路径）。"""
+    from server import accounts
+    orig = config_mod.DATA_DIR
+    config_mod.DATA_DIR = Path(td)
+    (Path(td) / "users" / "default" / "messages").mkdir(parents=True, exist_ok=True)
+    accounts._ENSURED.clear()
     orig_usage = usage_stats.USAGE_DIR
     usage_stats.USAGE_DIR = Path(td) / "usage"
     storage_mod._JSON_READ_CACHE.clear()
@@ -63,10 +50,9 @@ def _patch_paths(td):
 
 
 def _restore(orig, orig_usage):
-    for (mid, name), value in orig.items():
-        for mod in (main_mod, storage_mod, backup_mod, profile_mod, config_mod):
-            if id(mod) == mid:
-                setattr(mod, name, value)
+    from server import accounts
+    config_mod.DATA_DIR = orig
+    accounts._ENSURED.clear()
     usage_stats.USAGE_DIR = orig_usage
     storage_mod._JSON_READ_CACHE.clear()
 

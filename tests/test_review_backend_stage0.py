@@ -14,7 +14,7 @@ import pytest
 
 from route_test_base import RouteTestBase
 import main as main_mod
-from server import backup, context, http_client, models_routes, storage
+from server import accounts, backup, context, http_client, models_routes, storage
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def save_messages(sid, count=8):
 
 
 def test_b1_snapshot_read_failure_aborts_before_restore(isolated):
-    target = backup.SESSIONS_PATH
+    target = accounts.resolve_paths("default").sessions_path
     original = b'{"A":{"id":"A","title":"original"}}'
     target.write_bytes(original)
     read_bytes = Path.read_bytes
@@ -143,7 +143,7 @@ def test_b4_main_and_summary_transport_headers(isolated, provider, base_url):
                         "api_key": "stage0-fake-key", "model": "test-model", "stream": False,
                     })
                     assert response.status_code == 200
-                await main_mod._run_rolling_summary("A", provider, "stage0-fake-key",
+                await models_routes._run_rolling_summary("A", provider, "stage0-fake-key",
                                                     "test-model", base_url, 16)
     asyncio.run(run())
     assert len(seen) == 2
@@ -160,7 +160,7 @@ def test_b4_main_and_summary_transport_headers(isolated, provider, base_url):
 
 def seed_sessions(alias=False):
     # B is deliberately a prefix neighbor of A: fuzzy-prefix deletion is wrong.
-    storage._write_json(main_mod.SESSIONS_PATH, {
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {
         "A": {"id": "A", "sessionId": "remote_A" if alias else ""},
         "AB": {"id": "AB", "sessionId": "remote_AB" if alias else ""},
     })
@@ -198,7 +198,7 @@ def test_s1_all_clear_removes_existing_memory_control(isolated):
     seed_sessions(alias=True)
     assert isolated.client.delete("/api/sessions").status_code == 200
     assert storage._read_json(context._kv_path(), {}) == {}
-    assert storage._read_json(main_mod.SESSIONS_PATH, {}) == {}
+    assert storage._read_json(accounts.resolve_paths("default").sessions_path, {}) == {}
     assert context._load_messages("A") == context._load_messages("AB") == []
 
 
@@ -219,7 +219,7 @@ def test_s1_inflight_summary_cannot_resurrect_cleared_memory(isolated, path):
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(delayed_response)) as upstream:
             with mock.patch.object(http_client, "get_http_client", return_value=upstream):
-                main_mod._maybe_schedule_rolling_summary("A", "opencode", "", "test-model",
+                models_routes._maybe_schedule_rolling_summary("A", "opencode", "", "test-model",
                                                          "https://opencode.ai/zen/v1")
                 task = models_routes._summary_tasks["default:A:test-model"]
                 try:

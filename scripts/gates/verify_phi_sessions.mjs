@@ -71,7 +71,6 @@ async function main() {
   // 服务（临时数据目录）
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-verify-phi-'));
   cpSync(join(process.cwd(), 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(process.cwd(), 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn('python3', ['src/main.py', '-p', String(PORT)], { cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
   let srvLog = '';
   server.stdout.on('data', d => { srvLog += d; });

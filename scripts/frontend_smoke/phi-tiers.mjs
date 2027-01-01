@@ -17,7 +17,7 @@ check('harness：第一档七件套 T86–T92（澄清不抹历史/流式重置/
   const asrc = fs.readFileSync('src/static/js/harness-apply.js', 'utf8');
   const psrc = fs.readFileSync('src/static/js/harness-preview.js', 'utf8');
   const ssrc = fs.readFileSync('src/static/js/send-queue.js', 'utf8');
-  const pysrc = fs.readFileSync('harness/review.py', 'utf8');
+  const pysrc = fs.readFileSync('src/harness/review.py', 'utf8');
   // T86：澄清是追加气泡（带取消出口），不得再 innerHTML 整块覆盖聊天区
   if (rsrc.includes("chat.innerHTML = '<div class=\"graph-harness-clarify\">")) {
     throw new Error('澄清又变回整块覆盖聊天区（T86 回退）');

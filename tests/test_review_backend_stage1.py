@@ -9,18 +9,18 @@ import pytest
 
 from test_review_backend_stage0 import isolated, seed_sessions, save_messages
 import main as main_mod
-from server import accounts, backup, context, http_client, models_routes, storage
+from server import accounts, backup, context, http_client, models_routes, session_routes, storage
 
 
 async def clear(kind):
     # Call the real async route without yielding through ASGI middleware. This
     # lets the queued-but-not-started test control the exact execution order.
     if kind == "delete":
-        await main_mod.api_delete_session("A")
+        await session_routes.api_delete_session("A")
     elif kind == "messages":
-        await main_mod.api_clear_messages("A")
+        await session_routes.api_clear_messages("A")
     else:
-        await main_mod.api_clear_all_sessions()
+        await session_routes.api_clear_all_sessions()
 
 
 @pytest.mark.parametrize("kind", ["delete", "messages", "all"])
@@ -42,7 +42,7 @@ def test_s1_alias_task_invalidated_before_start_or_after_response(isolated, kind
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as upstream:
             with mock.patch.object(http_client, "get_http_client", return_value=upstream):
-                main_mod._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
+                models_routes._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
                                                          "https://opencode.ai/zen/v1")
                 task = models_routes._summary_tasks["default:remote_A:m"]
                 try:
@@ -68,7 +68,7 @@ def test_s1_alias_task_invalidated_before_start_or_after_response(isolated, kind
                 # Completion releases deduplication so a fresh task can run.
                 storage._mutate_json(context._mem_path(), lambda d: {k: v for k, v in d.items()
                                                               if k != "mem:remote_A"})
-                main_mod._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
+                models_routes._maybe_schedule_rolling_summary("remote_A", "opencode", "", "m",
                                                          "https://opencode.ai/zen/v1")
                 await asyncio.wait_for(models_routes._summary_tasks["default:remote_A:m"], 2)
                 assert context._read_rolling_memory("remote_A")["summary"] == "OLD_TASK"
@@ -96,7 +96,7 @@ def test_s1_alias_collision_preserves_actual_other_owner(isolated, collision):
     if collision == "direct_file":
         save_messages("remote_A")
     else:
-        storage._write_json(storage.SESSIONS_PATH, {
+        storage._write_json(accounts.resolve_paths("default").sessions_path, {
             "AB": {"id": "AB", "sessionId": "remote_A"},
             "A": {"id": "A", "sessionId": "remote_A"},
         })
@@ -133,18 +133,18 @@ def test_b1_late_snapshot_failure_never_writes_or_rolls_back(isolated, replace):
 
 
 def test_b1_missing_file_deleted_but_empty_existing_file_restored(isolated):
-    backup.SESSIONS_PATH.write_bytes(b"")
-    assert not backup.KNOWLEDGE_PATH.exists()
+    accounts.resolve_paths("default").sessions_path.write_bytes(b"")
+    assert not accounts.resolve_paths("default").knowledge_path.exists()
 
     def fail(*args, **kwargs):   # _apply_restore 现带 account 关键字（多账号 P1）
-        backup.SESSIONS_PATH.write_bytes(b"changed")
-        backup.KNOWLEDGE_PATH.write_bytes(b"new")
-        (backup.MESSAGES_DIR / "new.json").write_bytes(b"[]")
+        accounts.resolve_paths("default").sessions_path.write_bytes(b"changed")
+        accounts.resolve_paths("default").knowledge_path.write_bytes(b"new")
+        (accounts.resolve_paths("default").messages_dir / "new.json").write_bytes(b"[]")
         raise OSError("apply fault")
 
     with mock.patch.object(backup, "_apply_restore", side_effect=fail):
         with pytest.raises(RuntimeError, match="apply fault"):
             backup._restore_backup({}, replace=True)
-    assert backup.SESSIONS_PATH.read_bytes() == b""
-    assert not backup.KNOWLEDGE_PATH.exists()
-    assert not (backup.MESSAGES_DIR / "new.json").exists()
+    assert accounts.resolve_paths("default").sessions_path.read_bytes() == b""
+    assert not accounts.resolve_paths("default").knowledge_path.exists()
+    assert not (accounts.resolve_paths("default").messages_dir / "new.json").exists()

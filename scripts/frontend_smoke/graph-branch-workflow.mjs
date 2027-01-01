@@ -542,7 +542,7 @@ export async function run() {
       }
       const recipeNorm = _read('graph-recipes.js');
       if (recipeNorm.includes('confused_prompt')) throw new Error('配方归一/校验还带 confused_prompt');
-      const recipesPy = fs.readFileSync('harness/recipes.py', 'utf8');
+      const recipesPy = fs.readFileSync('src/harness/recipes.py', 'utf8');
       if (recipesPy.includes('confused_prompt')) throw new Error('后端配方 schema 还带 confused_prompt');
       const ctxPy = fs.readFileSync('src/server/context.py', 'utf8');
       if (/branch_type == "confused"/.test(ctxPy)) throw new Error('context.py 还留 confused 分支指令（知识提取守卫里的 branchType 比对是存量兼容，不算）');

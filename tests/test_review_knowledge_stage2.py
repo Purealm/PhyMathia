@@ -27,8 +27,6 @@ def evidence(tmp_path_factory):
         # T416: Windows 建符号链接需特权（WinError 1314），退化为真拷贝。
         shutil.copytree(ROOT / "src" / "static", static,
                         ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(ROOT / "harness", root / "harness",
-                    ignore=shutil.ignore_patterns("__pycache__"))
     script = r'''
 import asyncio, json, socket, sys
 sys.path.insert(0, str(__import__('pathlib').Path.cwd() / 'src'))
@@ -40,8 +38,7 @@ def no_network(self, address, *a, **k):
         return _orig_connect(self, address, *a, **k)
     raise AssertionError('network is forbidden in E review')
 socket.socket.connect = no_network
-import main
-from server import accounts, knowledge, storage, concept, continent
+from server import accounts, knowledge, knowledge_routes, storage, concept, continent
 P = accounts.resolve_paths('default')   # 多账号 P1：账号域数据根
 class Request:
     # 不能用 self.body 存数据——会遮蔽 body() 方法（_parse_json_object 现在调它）
@@ -53,20 +50,20 @@ async def run():
     storage._write_json(P.sessions_path, {sid: {'id': sid, 'title': 'E 复审'}})
     msgs = [{'role':'user','content':'胡克定律'},
             {'role':'assistant','timestamp':1,'content':'# 胡克定律\n<physics><formula>F=-kx</formula></physics><summary>弹簧回复力</summary>'}]
-    result = await main.api_extract_knowledge(Request({'messages':msgs,'sessionId':sid}))
+    result = await knowledge_routes.api_extract_knowledge(Request({'messages':msgs,'sessionId':sid}))
     item = dict(result['items'][0], id='k', sessionId=sid, createdAt=1)
-    await main.api_save_knowledge(Request({'items':{'k':item}}))
-    projected = await main.api_get_continent()
-    formulas = await main.api_get_formulas()
+    await knowledge_routes.api_save_knowledge(Request({'items':{'k':item}}))
+    projected = await knowledge_routes.api_get_continent()
+    formulas = await knowledge_routes.api_get_formulas()
     grounding = concept.concept_context_text('胡克定律', session_id=sid)
     baseline = (projected['itemCount'] == 1 and formulas['count'] == 1
                 and '胡克定律' in grounding and item['anchorSummary'] == '弹簧回复力')
     manual = dict(item, summary='人工核实的摘要', summarySource='manual', formulas=['$F=-kx$', '$E=kx^2/2$'])
-    await main.api_save_knowledge(Request({'items':{'k':manual}}))
-    await main.api_save_knowledge(Request({'items':{'k':item}}))
+    await knowledge_routes.api_save_knowledge(Request({'items':{'k':manual}}))
+    await knowledge_routes.api_save_knowledge(Request({'items':{'k':item}}))
     saved = storage._read_json(P.knowledge_path, {})['k']
-    after = await main.api_get_continent()
-    await main.api_save_formulas(Request({'items':[{'id':'prose','latex':'能量守恒','sessionId':sid}]}))
+    after = await knowledge_routes.api_get_continent()
+    await knowledge_routes.api_save_formulas(Request({'items':[{'id':'prose','latex':'能量守恒','sessionId':sid}]}))
     prose = storage._read_json(P.formulas_path, {}).get('prose')
     print(json.dumps({'baseline':baseline, 'saved':saved,
         'projectedSummary':after['clusters'][0]['items'][0]['summary'],

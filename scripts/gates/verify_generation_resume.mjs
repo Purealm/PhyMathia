@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { startIsolatedServer } from '../lib/test_server.mjs';
+import { resolvePython } from '../ops/py.mjs';
 
 const APP_PORT = 5090;
 const MOCK_PORT = 5091;
@@ -172,8 +173,12 @@ try {
     raw.updatedAt = Date.now();
     localStorage.setItem(key, JSON.stringify(raw));
   }, sid);
-  const proc2 = spawn('python3', ['src/main.py', '-p', String(APP_PORT)], {
-    cwd: srv.workDir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...TEST_ENV },
+  const proc2 = spawn(resolvePython(), [
+    fileURLToPath(new URL('../../src/main.py', import.meta.url)),
+    '-p', String(APP_PORT), '--data-dir', srv.dataDir, '--no-file-log',
+  ], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ...TEST_ENV, PHYMATHIA_TEST_INSTANCE: '1', PHYMATHIA_DATA_DIR: srv.dataDir },
   });
   process.on('exit', () => { try { proc2.kill('SIGKILL'); } catch (e) { /* 已退 */ } });
   await until(async () => {

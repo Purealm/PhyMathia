@@ -30,12 +30,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
-# 确保 src/ 与项目根目录都在模块搜索路径（兼容 embeddable python 等环境）
+# 确保 src/ 在模块搜索路径（单源码根：server 与 harness 都在 src/ 下）
 _SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT_DIR = os.path.dirname(_SRC_DIR)
-for _path in (_SRC_DIR, _ROOT_DIR):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 
 from server import http_client  # noqa: E402  共享层：HTTP 客户端单例（lifespan 建连/收尾）
 from server import llm_common  # noqa: E402  共享层：网关头/密钥兜底/token 估算唯一事实源
@@ -49,89 +48,19 @@ from server.context_preview import router as context_preview_router
 from server.generation_tasks import PhyMathiaServer as _PhyMathiaServer  # noqa: F401  L5-08 预落盘 shutdown（--reload 复用）
 from server.generation_tasks import router as generation_tasks_router  # noqa: F401  484 生成断点续跑：探活/重接流/取消
 
-# ====== 兼容再出口（T163 拆分后 tests/回归脚本仍从 main 命名空间取这些名字）======
-# 只再出口「tests/脚本直取/直调」的符号；打桩类名字（get_http_client/
-# _summary_tasks/_ai_extract_knowledge/_describe_formulas/UTOPIA_INBOX_DIR）
-# 已改靶到属主模块（server.http_client / server.models_routes /
-# server.knowledge / server.knowledge_routes），在此再出口反而会留一个
-# 补丁打不中的死绑定。
-# 路径常量与落盘助手：tests 仍从 main 命名空间直取/直调（RouteTestBase 等）。
-# 一律显式点名再导出，不用 import *（pyproject 已恢复 F403/F405 检查）。
-from server.config import (  # noqa: F401
-    FORMULAS_PATH,
-    KV_DIR,
-    KNOWLEDGE_PATH,
-    MESSAGES_DIR,
-    SESSIONS_PATH,
-)
-from server.storage import _write_json  # noqa: F401
-from server.knowledge_routes import (  # noqa: F401
-    _card_vector_text,
-    _json_get_cache,
-    api_delete_formula,
-    api_delete_formulas_by_session,
-    api_delete_knowledge,
-    api_extract_knowledge,
-    api_get_continent,
-    api_get_families,
-    api_get_family_suggestions,
-    api_get_formulas,
-    api_get_knowledge,
-    api_restore_formula,
-    api_restore_knowledge,
-    api_save_formulas,
-    api_save_knowledge,
-    api_utopia_inbox_get,
-)
-from server.models_routes import (  # noqa: F401
-    _maybe_schedule_rolling_summary,
-    _model_pricing_free,
-    _run_rolling_summary,
-    _summary_tasks,
-    _thinking_request_params,
-    api_models_chat,
-    api_models_list,
-    api_models_probe,
-    api_usage_stats,
-)
-from server.profile_routes import (  # noqa: F401
-    api_backup_export,
-    api_backup_import,
-    api_delete_profile,
-    api_get_profile,
-    api_profile_candidates,
-    api_profile_dashboard,
-    api_profile_event,
-    api_profile_implicit_manage,
-    api_profile_manage,
-    api_update_profile,
-)
-from server.session_routes import (  # noqa: F401
-    api_accounts_allow_browse,
-    api_accounts_create,
-    api_accounts_delete,
-    api_accounts_list,
-    api_accounts_rename,
-    api_clear_all_sessions,
-    api_clear_messages,
-    api_delete_kv,
-    api_delete_session,
-    api_get_kv,
-    api_get_messages,
-    api_get_messages_batch,
-    api_get_sessions,
-    api_save_messages,
-    api_save_sessions,
-    api_trash_account_purge,
-    api_trash_account_restore,
-    api_trash_empty,
-    api_trash_list,
-    api_trash_purge,
-    api_trash_restore,
-    api_trash_settings,
-    api_update_session,
-)
 
+def _enforce_test_instance_isolation() -> None:
+    """带测试旗标的隔离实例绝不允许指向仓库真实 data/（防隔离脚本误配清空真数据）。"""
+    if os.environ.get("PHYMATHIA_TEST_INSTANCE") != "1":
+        return
+    if Path(DATA_DIR).resolve() == (Path(ROOT_DIR) / "data").resolve():
+        raise SystemExit(
+            "refusing to start: PHYMATHIA_TEST_INSTANCE=1 must not point at production data/ "
+            "(pass --data-dir <temp-dir> or set PHYMATHIA_DATA_DIR)"
+        )
+
+
+_enforce_test_instance_isolation()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -317,9 +246,6 @@ app = FastAPI(
     description="物理数学双域解释与可视化助手",
     lifespan=lifespan,
 )
-
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
 
 from harness.api import router as harness_router, phi_router as phi_sessions_router
 from harness.prompts import PHI_CONTEXT
@@ -651,6 +577,8 @@ def parse_args():
     parser.add_argument("--reload", action="store_true", help="Enable auto reload")
     parser.add_argument("--no-file-log", action="store_true",
                         help="Disable rotating file logging (logs/server-<port>.log)")
+    parser.add_argument("--data-dir", default=None,
+                        help="Data directory (overrides PHYMATHIA_DATA_DIR; parsed early by server.config)")
     return parser.parse_args()
 
 

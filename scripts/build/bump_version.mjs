@@ -174,7 +174,7 @@ function scanLeftover() {
       }
     }
   };
-  for (const dir of ['src', 'scripts', 'tests', 'harness']) {
+  for (const dir of ['src', 'scripts', 'tests']) {
     const p = path.join(ROOT, dir);
     if (fs.existsSync(p)) walk(p);
   }

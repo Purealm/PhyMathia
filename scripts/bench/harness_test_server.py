@@ -14,9 +14,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(ROOT, "src")
-for _p in (SRC, ROOT):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 # T253（2026-10-19）：本进程产出的 Φ 事件标记为测试流量，记分牌默认排除
 # （须在任何 harness 导入之前设置——harness.events 在导入时读一次环境变量）。

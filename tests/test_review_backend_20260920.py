@@ -42,15 +42,15 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main as main_mod  # noqa: E402
+from server import accounts as accounts_mod  # noqa: E402
 from server import backup as backup_mod  # noqa: E402
 from server import config as config_mod  # noqa: E402
 from server import continent as continent_mod  # noqa: E402
@@ -157,7 +157,7 @@ class RouteShapeAndSessionIdTest(RouteTestBase):
         self.assertEqual(resp.status_code, 400)
 
     def test_backup_export_survives_dirty_session_key(self):
-        storage_mod._write_json(main_mod.SESSIONS_PATH, {
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path, {
             "合法id": None,  # 会被 isinstance 跳过
             "我的会话": {"id": "我的会话", "title": "脏键"},
             "sess_ok2": {"id": "sess_ok2", "title": "正常"},

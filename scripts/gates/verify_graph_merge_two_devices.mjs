@@ -18,7 +18,6 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const workDir = mkdtempSync(join(tmpdir(), 'phymathia-t360-'));
 cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
 const server = spawn('python3', ['src/main.py', '-p', String(APP_PORT)], { cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = '';
 server.stdout.on('data', d => { log += d; });

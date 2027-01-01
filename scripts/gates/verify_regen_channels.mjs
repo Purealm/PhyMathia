@@ -32,7 +32,6 @@ mock.stderr.on('data', d => { mockLog += d; });
 mock.on('exit', (code, sig) => { mockLog += '\n[mock exited code=' + code + ' sig=' + sig + ']'; });
 const workDir = mkdtempSync(join(tmpdir(), 'phymathia-verify-regen-'));
 cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
 const server = spawn('python3', ['src/main.py', '-p', String(APP_PORT)], { cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
 let serverLog = '';
 server.stdout.on('data', d => { serverLog += d; });

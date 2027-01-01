@@ -11,14 +11,14 @@ import time
 import pytest
 
 from test_review_backend_stage0 import isolated, rounds, save_messages, seed_sessions
-from server import context, storage
+from server import accounts, context, storage
 
 
 # ---------- S1 残留：别名映射丢失后的孤儿记忆 ----------
 
 def seed_alias_session():
     """A 的 server sessionId 是 remote_A；记忆按别名键落盘（聊天请求带的是别名）。"""
-    storage._write_json(storage.SESSIONS_PATH, {"A": {"id": "A", "sessionId": "remote_A"}})
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {"A": {"id": "A", "sessionId": "remote_A"}})
     save_messages("A")
     assert context._write_rolling_memory("remote_A", "ALIAS_MEMORY", 16)
     return context._mem_path().read_bytes()
@@ -33,7 +33,7 @@ def test_orphan_alias_memory_removed_after_mapping_lost(isolated):
     seed_alias_session()
     assert "mem:remote_A" in kv_keys()
     # 模拟数据漂移：sessions.json 丢了这条会话的映射，删除时再也解析不出别名
-    storage._write_json(storage.SESSIONS_PATH, {})
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {})
     context._delete_rolling_memory("A")
     assert "mem:remote_A" not in kv_keys(), "mapping loss must not leave an orphan alias memory"
 
@@ -41,7 +41,7 @@ def test_orphan_alias_memory_removed_after_mapping_lost(isolated):
 def test_orphan_sweep_consumes_generation_of_alias_key(isolated):
     seed_alias_session()
     old = context._rolling_memory_generation("remote_A")
-    storage._write_json(storage.SESSIONS_PATH, {})
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {})
     context._delete_rolling_memory("A")
     assert context._rolling_memory_generation("remote_A") != old, "in-flight alias task must be invalidated"
     assert not context._write_rolling_memory("remote_A", "LATE", 16, expected_generation=old)
@@ -50,7 +50,7 @@ def test_orphan_sweep_consumes_generation_of_alias_key(isolated):
 def test_alias_claimed_by_another_session_is_preserved(isolated):
     seed_alias_session()
     # remote_A 如今被另一个会话声明（多会话共用同一别名）：不能误删
-    storage._write_json(storage.SESSIONS_PATH, {"B": {"id": "B", "sessionId": "remote_A"},
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {"B": {"id": "B", "sessionId": "remote_A"},
                                                "A": {"id": "A", "sessionId": "remote_A"}})
     context._delete_rolling_memory("A")
     assert context._read_rolling_memory("remote_A")["summary"] == "ALIAS_MEMORY"
@@ -59,7 +59,7 @@ def test_alias_claimed_by_another_session_is_preserved(isolated):
 def test_alias_with_own_messages_file_is_preserved(isolated):
     seed_alias_session()
     save_messages("remote_A")  # 别名自己成了一套会话
-    storage._write_json(storage.SESSIONS_PATH, {})
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {})
     context._delete_rolling_memory("A")
     assert context._read_rolling_memory("remote_A")["summary"] == "ALIAS_MEMORY"
 
@@ -68,7 +68,7 @@ def test_other_sessions_memory_is_never_swept(isolated):
     seed_alias_session()
     storage._mutate_json(context._mem_path(), lambda d: {**d, "mem:other": {
         "summary": "OTHER", "messageCount": 16, "owner": "other"}})
-    storage._write_json(storage.SESSIONS_PATH, {})
+    storage._write_json(accounts.resolve_paths("default").sessions_path, {})
     context._delete_rolling_memory("A")
     data = storage._read_json(context._mem_path(), {})
     assert data["mem:other"]["summary"] == "OTHER"

@@ -27,7 +27,7 @@ from typing import Optional
 
 # 事件文件目录：与 harness_usage.jsonl 同住 logs/，按 Φ 会话一文件。
 # 测试用 set_events_dir 注入临时目录。
-_EVENTS_DIR = Path(__file__).resolve().parent.parent / "logs" / "harness_events"
+_EVENTS_DIR = Path(__file__).resolve().parents[2] / "logs" / "harness_events"
 
 # Φ 会话 id 形如 phi_<hex>；白名单同时覆盖画布 sid 等调用方可能传入的形态，
 # 拒绝路径穿越（../、斜杠、空字节等）。

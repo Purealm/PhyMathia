@@ -12,14 +12,12 @@ from pathlib import Path
 
 os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")  # 键名须与 embedding.py 的开关一致（曾少写 H 形同虚设）
 
-# 全局补两个搜索路径（T161 收编后 harness.review 顶层 import server.http_client，
-# 只插仓库根的旧口径不再够用；各测试文件自己的插入与此幂等，留着不碍事）：
-# - 仓库根：harness 包
-# - src/：server 包与 main 模块
+# 全局补搜索路径：src/ 既是 server 包与 main 模块所在，也是 harness 包所在
+# （T1 迁包后统一单源码根；各测试文件自己的插入与此幂等，留着不碍事）。
 _ROOT = str(Path(__file__).resolve().parent.parent)
-for _p in (_ROOT, _ROOT + "/src"):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+_SRC = _ROOT + "/src"
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
 import pytest  # noqa: E402
 

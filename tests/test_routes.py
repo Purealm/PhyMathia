@@ -23,9 +23,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
@@ -88,7 +87,7 @@ class CorruptFileTest(RouteTestBase):
         self.assertEqual(resp.json(), [])
 
     def test_gbk_sessions_file_degrades_gracefully(self):
-        main_mod.SESSIONS_PATH.write_bytes(b'{"k": "\xd6\xd0\xce\xc4"}')
+        accounts_mod.resolve_paths("default").sessions_path.write_bytes(b'{"k": "\xd6\xd0\xce\xc4"}')
         resp = self.client.get("/api/sessions")
         self.assertEqual(resp.status_code, 200)
 
@@ -235,16 +234,16 @@ class ThinkingRequestParamsUnitTest(unittest.TestCase):
         # ''/default = 不发参数（滑块已去「默认」档，存储语义保留）；旧值与乱值一律不发
         for level in ("", "default", "turbo"):
             for provider in ("deepseek", "qwen", "zhipu", "openai", ""):
-                self.assertEqual(main_mod._thinking_request_params(provider, level), {})
+                self.assertEqual(models_routes_mod._thinking_request_params(provider, level), {})
         # 'off'：布尔族直发关闭参数；effort 族发 reasoning_effort none（2026-10-11 起，
         # OpenAI gpt-5.1+ 正式取值；不支持的端点由 400 剥参降级兜底）
         for provider in ("deepseek", "openai", "custom-gw", ""):
-            self.assertEqual(main_mod._thinking_request_params(provider, "off"), {"reasoning_effort": "none"})
+            self.assertEqual(models_routes_mod._thinking_request_params(provider, "off"), {"reasoning_effort": "none"})
 
     def test_reasoning_effort_levels_identity(self):
         # 2026-10-25 起 off/low/medium/high/max 同名直发（滑块档＝真实 API 值）；
         # 不认 max 的端点由 400 降级链先降 high 再剥参
-        f = main_mod._thinking_request_params
+        f = models_routes_mod._thinking_request_params
         self.assertEqual(f("openai", "low"), {"reasoning_effort": "low"})
         self.assertEqual(f("openai", "medium"), {"reasoning_effort": "medium"})
         self.assertEqual(f("openai", "high"), {"reasoning_effort": "high"})
@@ -253,7 +252,7 @@ class ThinkingRequestParamsUnitTest(unittest.TestCase):
 
     def test_boolean_switch_on_off(self):
         # 布尔开关族只有开/关：on/off 是正式取值（配置界面两档），low/high/max 兼容旧档位＝开
-        f = main_mod._thinking_request_params
+        f = models_routes_mod._thinking_request_params
         self.assertEqual(f("qwen", "on"), {"enable_thinking": True})
         self.assertEqual(f("qwen", "off"), {"enable_thinking": False})
         self.assertEqual(f("qwen", "low"), {"enable_thinking": True})
@@ -766,7 +765,7 @@ class KnowledgeIngestGateTest(RouteTestBase):
 
     def test_ingest_rejects_instruction_echo_item(self):
         # 条目必须挂在活会话下：孤儿闸门（见 KnowledgeOrphanGateTest）会拒收死会话条目
-        storage_mod._write_json(main_mod.SESSIONS_PATH,
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path,
                                 {"sess_gate": {"id": "sess_gate", "title": "闸门"}})
         junk = {"id": "ki_junk", "sessionId": "sess_gate", "source": "ai_extract",
                 "title": "用户要求：从方向导数最大值推导梯度在直角坐标下的分量表达式。这是一"}
@@ -778,7 +777,7 @@ class KnowledgeIngestGateTest(RouteTestBase):
         self.assertNotIn("ki_junk", data)
 
     def test_ingest_keeps_manual_item_even_with_odd_title(self):
-        storage_mod._write_json(main_mod.SESSIONS_PATH,
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path,
                                 {"sess_gate": {"id": "sess_gate", "title": "闸门"}})
         manual = {"id": "ki_manual", "sessionId": "sess_gate", "source": "manual",
                   "title": "用户要求：我自己写的笔记标题。保留它"}
@@ -790,13 +789,13 @@ class KnowledgeIngestGateTest(RouteTestBase):
         # T202：前端定时同步反复全量推送 /api/knowledge，内容已收敛的稳态推送
         # 不再全库重写+全库去重（对照消息保存的短路）——二次同内容 POST 后
         # 库存文件 mtime 不动；内容真变化仍照常写盘。
-        storage_mod._write_json(main_mod.SESSIONS_PATH,
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path,
                                 {"sess_gate": {"id": "sess_gate", "title": "闸门"}})
         item = {"id": "ki_steady", "sessionId": "sess_gate", "source": "ai_extract",
                 "title": "牛顿第二定律", "summary": "F=ma"}
         first = self.client.post("/api/knowledge", json={"items": {"ki_steady": item}})
         self.assertEqual(first.status_code, 200)
-        kf = Path(main_mod.SESSIONS_PATH).parent / "knowledge.json"
+        kf = Path(accounts_mod.resolve_paths("default").sessions_path).parent / "knowledge.json"
         mtime1 = kf.stat().st_mtime_ns
         time.sleep(0.02)
         second = self.client.post("/api/knowledge", json={"items": {"ki_steady": item}})
@@ -1430,12 +1429,12 @@ class SessionDeleteCleanupTest(RouteTestBase):
 
     def _seed(self):
         sid = self.SID
-        storage_mod._write_json(main_mod.SESSIONS_PATH, {sid: {"id": sid, "title": "测试"}})
-        main_mod._write_json(main_mod.MESSAGES_DIR / f"{sid}.json",
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path, {sid: {"id": sid, "title": "测试"}})
+        storage_mod._write_json(accounts_mod.resolve_paths("default").messages_dir / f"{sid}.json",
                              [{"role": "user", "content": "hi", "timestamp": "1"}])
-        storage_mod._write_json(main_mod.KNOWLEDGE_PATH,
+        storage_mod._write_json(accounts_mod.resolve_paths("default").knowledge_path,
                                 {"ki_1": {"id": "ki_1", "sessionId": sid, "title": "机械能守恒"}})
-        storage_mod._write_json(main_mod.FORMULAS_PATH,
+        storage_mod._write_json(accounts_mod.resolve_paths("default").formulas_path,
                                 {"f_1": {"id": "f_1", "sessionId": sid, "latex": "E=mc^2"}})
         # kv_write 自动 mkdir 并路由到 KV_DIR/<sid>.json（探索网快照的真实落点）
         storage_mod.kv_write(f"graph:{sid}", {"customNodes": []})
@@ -1445,11 +1444,11 @@ class SessionDeleteCleanupTest(RouteTestBase):
         sid = self._seed()
         resp = self.client.delete(f"/api/sessions/{sid}")
         self.assertEqual(resp.status_code, 200)
-        self.assertNotIn(sid, storage_mod._read_json(main_mod.SESSIONS_PATH, {}))          # 名单
-        self.assertFalse((main_mod.MESSAGES_DIR / f"{sid}.json").exists())                 # 消息
-        self.assertEqual(storage_mod._read_json(main_mod.KNOWLEDGE_PATH, {}), {})          # 知识点
-        self.assertEqual(storage_mod._read_json(main_mod.FORMULAS_PATH, {}), {})           # 公式
-        self.assertFalse((main_mod.KV_DIR / f"{sid}.json").exists())                       # KV 快照
+        self.assertNotIn(sid, storage_mod._read_json(accounts_mod.resolve_paths("default").sessions_path, {}))          # 名单
+        self.assertFalse((accounts_mod.resolve_paths("default").messages_dir / f"{sid}.json").exists())                 # 消息
+        self.assertEqual(storage_mod._read_json(accounts_mod.resolve_paths("default").knowledge_path, {}), {})          # 知识点
+        self.assertEqual(storage_mod._read_json(accounts_mod.resolve_paths("default").formulas_path, {}), {})           # 公式
+        self.assertFalse((accounts_mod.resolve_paths("default").kv_dir / f"{sid}.json").exists())                       # KV 快照
 
     def test_delete_twice_is_idempotent(self):
         sid = self._seed()
@@ -1462,9 +1461,9 @@ class SessionDeleteCleanupTest(RouteTestBase):
         端点都健在的边原样保留——只查端点存在性（同会话与否是投影的事）。"""
         sid, other = self.SID, "sess_keepXX00000000000000000"
         self._seed()
-        storage_mod._write_json(main_mod.SESSIONS_PATH, {
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path, {
             sid: {"id": sid, "title": "测试"}, other: {"id": other, "title": "保留"}})
-        storage_mod._write_json(main_mod.KNOWLEDGE_PATH, {
+        storage_mod._write_json(accounts_mod.resolve_paths("default").knowledge_path, {
             "ki_1": {"id": "ki_1", "sessionId": sid, "title": "机械能守恒"},
             "ki_2": {"id": "ki_2", "sessionId": other, "title": "动量守恒"},
             "ki_3": {"id": "ki_3", "sessionId": other, "title": "角动量守恒"}})
@@ -1479,9 +1478,9 @@ class SessionDeleteCleanupTest(RouteTestBase):
         """清空画布（清消息连带清概念）同批自动清断桥。"""
         sid, other = self.SID, "sess_keepYY00000000000000000"
         self._seed()
-        storage_mod._write_json(main_mod.SESSIONS_PATH, {
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path, {
             sid: {"id": sid, "title": "测试"}, other: {"id": other, "title": "保留"}})
-        storage_mod._write_json(main_mod.KNOWLEDGE_PATH, {
+        storage_mod._write_json(accounts_mod.resolve_paths("default").knowledge_path, {
             "ki_1": {"id": "ki_1", "sessionId": sid, "title": "机械能守恒"},
             "ki_2": {"id": "ki_2", "sessionId": other, "title": "动量守恒"},
             "ki_3": {"id": "ki_3", "sessionId": other, "title": "角动量守恒"}})
@@ -1503,7 +1502,7 @@ class KnowledgeOrphanGateTest(RouteTestBase):
     def test_orphan_session_items_rejected_live_and_blank_accepted(self):
         live = "sess_live00000000000000000000000"
         dead = "sess_dead00000000000000000000000"
-        storage_mod._write_json(main_mod.SESSIONS_PATH, {live: {"id": live, "title": "活会话"}})
+        storage_mod._write_json(accounts_mod.resolve_paths("default").sessions_path, {live: {"id": live, "title": "活会话"}})
         items = {
             "ki_dead": {"id": "ki_dead", "sessionId": dead, "title": "机械能守恒", "source": "ai_extract"},
             "ki_live": {"id": "ki_live", "sessionId": live, "title": "动能定理", "source": "ai_extract"},
@@ -1511,7 +1510,7 @@ class KnowledgeOrphanGateTest(RouteTestBase):
         }
         resp = self.client.post("/api/knowledge", json={"items": items})
         self.assertEqual(resp.status_code, 200)
-        stored = storage_mod._read_json(main_mod.KNOWLEDGE_PATH, {})
+        stored = storage_mod._read_json(accounts_mod.resolve_paths("default").knowledge_path, {})
         self.assertNotIn("ki_dead", stored)   # 死会话条目被拒收
         self.assertIn("ki_live", stored)      # 活会话条目正常入库
         self.assertIn("ki_blank", stored)     # 空 sessionId 旧数据放行

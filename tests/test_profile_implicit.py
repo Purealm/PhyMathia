@@ -13,10 +13,10 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
+from server import config as config_mod  # noqa: E402
 from server import profile, profile_implicit as pi  # noqa: E402
 from server import storage as storage_mod  # noqa: E402
 
@@ -442,7 +442,7 @@ def test_manage_set_and_reset(tmp_path):
 # ---- 与显式画像的整合 ----
 
 def test_profile_context_includes_implicit_section(tmp_path, monkeypatch):
-    monkeypatch.setattr(profile, "PROFILES_DIR", tmp_path)
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
     device = "test_implicit_ctx"
     # 显式事实为空，纯靠隐式：3 个事件后【画像】段出现
     now = time.time()
@@ -458,7 +458,7 @@ def test_profile_context_includes_implicit_section(tmp_path, monkeypatch):
 
 
 def test_normalize_profile_preserves_implicit_through_update(tmp_path, monkeypatch):
-    monkeypatch.setattr(profile, "PROFILES_DIR", tmp_path)
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
     device = "test_implicit_keep"
     profile.record_implicit_event(device, [_ev("ask", "守恒律", ts=time.time())])
     profile.update_profile(device, {"explicit": {"stage": "高二"}})
@@ -468,7 +468,7 @@ def test_normalize_profile_preserves_implicit_through_update(tmp_path, monkeypat
 
 
 def test_dashboard_view_shape(tmp_path, monkeypatch):
-    monkeypatch.setattr(profile, "PROFILES_DIR", tmp_path)
+    monkeypatch.setattr(config_mod, "DATA_DIR", tmp_path)
     device = "test_implicit_dash"
     now = time.time()
     profile.record_implicit_event(device, [
@@ -588,18 +588,15 @@ def test_eval_script_prefers_jsonl_exact(tmp_path):
 import unittest  # noqa: E402
 
 from route_test_base import RouteTestBase  # noqa: E402
-import main as main_mod  # noqa: E402
-
 
 class ImplicitProfileRoutesTest(RouteTestBase):
     """事件上报 / 隐式管理 / 仪表盘 / kv 测验差分四条路由的行为。"""
 
     def setUp(self):
         super().setUp()
-        # profile_implicit 的 KNOWLEDGE_PATH 是 from-import 绑定，基线不补丁它——
-        # 手动同步到临时目录，防回填读到真实知识库
+        # profile_implicit 默认按账号 + config.DATA_DIR 现算知识库路径，测试保持动态解析
         self._pi_orig_kb = pi.KNOWLEDGE_PATH
-        pi.KNOWLEDGE_PATH = main_mod.KNOWLEDGE_PATH
+        pi.KNOWLEDGE_PATH = None
 
     def tearDown(self):
         pi.KNOWLEDGE_PATH = self._pi_orig_kb

@@ -25,30 +25,16 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT))          # harness 在仓库根目录（server.* 在 src/，上一行已插）
+sys.path.insert(0, str(ROOT / "src"))  # 单源码根：server 与 harness 同在 src/
 
 
 def _isolate(tmp: Path):
-    """把数据路径重定向到临时目录（与 tests 的 RouteTestBase 同口径）。"""
-    from server import config, context, knowledge, profile, storage
-    paths = {
-        "DATA_DIR": tmp,
-        "MESSAGES_DIR": tmp / "messages",
-        "SESSIONS_PATH": tmp / "sessions.json",
-        "KNOWLEDGE_PATH": tmp / "knowledge.json",
-        "FORMULAS_PATH": tmp / "formulas.json",
-        "KV_PATH": tmp / "kv_store.json",
-        "PROFILES_DIR": tmp / "profiles",
-    }
-    for directory in ("MESSAGES_DIR", "PROFILES_DIR"):
-        paths[directory].mkdir(parents=True, exist_ok=True)
-    for name, value in paths.items():
-        setattr(config, name, value)
-        setattr(storage, name, value)
-        for module in (context, knowledge, profile):
-            if hasattr(module, name):
-                setattr(module, name, value)
+    """把数据路径重定向到临时目录（与 tests 的 RouteTestBase 同口径：只 patch DATA_DIR）。"""
+    from server import accounts, config, context, knowledge, profile, storage
+    config.DATA_DIR = tmp
+    accounts._ENSURED.clear()
+    storage._JSON_READ_CACHE.clear()
+    (tmp / "users" / "default" / "messages").mkdir(parents=True, exist_ok=True)
     return storage, profile, context, knowledge
 
 
@@ -96,7 +82,8 @@ def seed_knowledge(knowledge, storage, count):
             "formulas": [f"F=ma_{i}"],
             "updatedAt": 1700000000 + i,
         }
-    storage._write_json(storage.KNOWLEDGE_PATH, data)
+    from server import accounts
+    storage._write_json(accounts.resolve_paths("default").knowledge_path, data)
     return data
 
 
@@ -143,7 +130,8 @@ def main():
         print("\n== 知识库（concept_context_text：全库遍历 + 标题/公式索引）==")
         for count in (10, 100, 1000):
             seed_knowledge(knowledge, storage, count)
-            size_kb = storage.KNOWLEDGE_PATH.stat().st_size / 1024
+            from server import accounts
+            size_kb = accounts.resolve_paths("default").knowledge_path.stat().st_size / 1024
             match_ms = _timeit(lambda: __import__("server.concept", fromlist=["x"]).concept_context_text(
                 "电磁感应的通量怎么算", session_id="sess_perf_200"), args.repeat)[0]
             rows.append(("知识匹配", f"{count} 条", f"{size_kb:.1f} KB", f"{match_ms:.2f}", "-", "-"))

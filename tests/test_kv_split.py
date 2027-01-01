@@ -15,8 +15,6 @@ import unittest
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
 SRC = os.path.join(ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
@@ -308,7 +306,7 @@ class MainFileBloatGuardTest(KvSplitBase):
 
 
 class SplitRouteCoverageTest(unittest.TestCase):
-    """T223 覆盖断言：src/ 与 harness/ 里 kv_read/write/delete 的字面量键、
+    """T223 覆盖断言：src/（含 src/harness/）里 kv_read/write/delete 的字面量键、
     f-string/拼接的静态前缀、可同文件解析的全大写常量键，必须落在拆分层
     （会话/前缀族/独键族）或登记进 MAIN_FILE_ALLOWLIST——让「新键留守主文件」
     成为显式决定而非静默回落。漏网形态：变量传参的动态键与前端经通用 KV
@@ -319,10 +317,10 @@ class SplitRouteCoverageTest(unittest.TestCase):
     MAIN_FILE_ALLOWLIST: set = set()
 
     def _iter_sources(self):
-        for base in ("src", "harness"):
-            for p in sorted(Path(base).rglob("*.py")):
-                if "__pycache__" not in p.parts:
-                    yield p
+        # T1 迁包后 harness 已在 src/ 下，只扫 src 一处即可覆盖 server 与 harness
+        for p in sorted(Path("src").rglob("*.py")):
+            if "__pycache__" not in p.parts:
+                yield p
 
     def test_kv_call_site_keys_route_or_allowlisted(self):
         call_re = re.compile(r'kv_(?:read|write|delete)\(\s*(f?)(["\'])([^"\'\n]+)\2\s*(\+?)')

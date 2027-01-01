@@ -29,9 +29,9 @@ import unittest.mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # conftest 会补这两个路径（harness.review 顶层 import server 包）；这里自补一份，
 # 保证不经 conftest 直接跑本文件也能导入。
-for _path in (ROOT, os.path.join(ROOT, "src")):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from harness.core import build_next_snapshot, normalize_snapshot
 from harness.review_ops import _focus_subgraph

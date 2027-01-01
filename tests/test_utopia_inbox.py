@@ -13,16 +13,15 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main as main_mod  # noqa: E402
-from server import knowledge_routes as knowledge_routes_mod  # noqa: E402  UTOPIA_INBOX_DIR 属主（T163）
+from server import config as config_mod  # noqa: E402
 
 
 class UtopiaInboxTest(unittest.TestCase):
@@ -31,12 +30,12 @@ class UtopiaInboxTest(unittest.TestCase):
         inbox = Path(self._td.name) / "utopia_inbox"
         inbox.mkdir(parents=True, exist_ok=True)
         self._inbox = inbox
-        self._orig = knowledge_routes_mod.UTOPIA_INBOX_DIR
-        knowledge_routes_mod.UTOPIA_INBOX_DIR = inbox
+        self._orig_data_dir = config_mod.DATA_DIR
+        config_mod.DATA_DIR = Path(self._td.name)
         self.client = TestClient(main_mod.app, base_url="http://127.0.0.1")
 
     def tearDown(self):
-        knowledge_routes_mod.UTOPIA_INBOX_DIR = self._orig
+        config_mod.DATA_DIR = self._orig_data_dir
         self._td.cleanup()
 
     def _put(self, name: str, text: str):

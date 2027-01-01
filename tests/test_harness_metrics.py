@@ -14,8 +14,9 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 _SPEC = importlib.util.spec_from_file_location(
     "harness_metrics", os.path.join(ROOT, "scripts", "bench", "harness_metrics.py"))

@@ -17,9 +17,8 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")
@@ -27,12 +26,14 @@ os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main as main_mod  # noqa: E402
+from server import knowledge_routes as knowledge_routes_mod  # noqa: E402
+from server import models_routes as models_routes_mod  # noqa: E402
 
 
 class KnowledgeEtagTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(main_mod.app, base_url="http://127.0.0.1")
-        main_mod._json_get_cache.clear()
+        knowledge_routes_mod._json_get_cache.clear()
         # 多账号 P1：路由经 accounts.resolve_paths 读库，patch DATA_DIR 一处
         from server import accounts as accounts_mod
         from server import config as config_mod
@@ -51,7 +52,7 @@ class KnowledgeEtagTest(unittest.TestCase):
     def tearDown(self):
         self._config_mod.DATA_DIR = self._orig_data_dir
         self._accounts_mod._ENSURED.clear()
-        main_mod._json_get_cache.clear()
+        knowledge_routes_mod._json_get_cache.clear()
         self._td.cleanup()
 
     @staticmethod
@@ -131,7 +132,7 @@ class ModelPricingFreeTest(unittest.TestCase):
     """T60：/api/models/list 的免费/付费标注判定（形态各家不一，统一 float 再比）。"""
 
     def test_pricing_flags(self):
-        f = main_mod._model_pricing_free
+        f = models_routes_mod._model_pricing_free
         self.assertIsNone(f({"id": "x"}))                      # 无定价字段：不标注
         self.assertIsNone(f({"id": "x", "pricing": {}}))       # 空定价：不标注
         self.assertIsNone(f({"id": "x", "pricing": {"prompt": "abc"}}))  # 读不了：不标注

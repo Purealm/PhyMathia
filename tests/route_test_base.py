@@ -27,76 +27,38 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for _p in (ROOT, SRC):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 import main as main_mod  # noqa: E402
 from server import accounts as accounts_mod  # noqa: E402
-from server import backup as backup_mod  # noqa: E402
 from server import config as config_mod  # noqa: E402
-from server import profile as profile_mod  # noqa: E402
 from server import storage as storage_mod  # noqa: E402
 
-_MISSING = object()
-
-
-def patched_paths(td):
-    """账号域布局下的真实路径（原三份 _patched_paths 的合体，去下划线＝公开共享）。"""
-    td = Path(td)
-    root = td / "users" / "default"
-    return {
-        "DATA_DIR": td,
-        "MESSAGES_DIR": root / "messages",
-        "SESSIONS_PATH": root / "sessions.json",
-        "KNOWLEDGE_PATH": root / "knowledge.json",
-        "FORMULAS_PATH": root / "formulas.json",
-        "KV_PATH": root / "kv_store.json",
-        "KV_DIR": root / "kv",
-        "PROFILES_DIR": td / "profiles",
-    }
-
-
 class RouteTestBase(unittest.TestCase):
-    """数据路径重定向到临时目录，测试后恢复；路由级测试统一继承这里。"""
+    """数据路径重定向到临时目录，测试后恢复；路由级测试统一继承这里。
+
+    只需 patch 属主 `config.DATA_DIR` 一处：accounts.resolve_paths / storage /
+    backup / profile / documents / ocr 等全部按调用时读 config.DATA_DIR 现算，
+    不再往 main/storage/backup/profile 命名空间塞旧路径常量副本。
+    """
 
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        paths = patched_paths(self._td.name)
+        td = Path(self._td.name)
+        self._orig_data_dir = config_mod.DATA_DIR
+        config_mod.DATA_DIR = td
         accounts_mod._ENSURED.clear()
-        paths["MESSAGES_DIR"].mkdir(parents=True, exist_ok=True)
+        (td / "users" / "default" / "messages").mkdir(parents=True, exist_ok=True)
         # 画像写入走 storage 的临时文件落盘，父目录必须先存在
-        paths["PROFILES_DIR"].mkdir(parents=True, exist_ok=True)
-        # backup/profile 模块是 from-import，命名空间里有自己的路径引用，需一并补丁
-        self._orig_modules = {}
-        for mod in (main_mod, storage_mod, backup_mod, profile_mod):
-            for name, value in paths.items():
-                self._orig_modules[(id(mod), name)] = getattr(mod, name, _MISSING)
-                setattr(mod, name, value)
-        self._orig_config = {}
-        for name, value in paths.items():
-            self._orig_config[name] = getattr(config_mod, name, _MISSING)
-            setattr(config_mod, name, value)
+        (td / "profiles").mkdir(parents=True, exist_ok=True)
         storage_mod._JSON_READ_CACHE.clear()
         self.client = TestClient(main_mod.app, base_url="http://127.0.0.1")
 
     def tearDown(self):
-        for (mid, name), value in self._orig_modules.items():
-            for mod in (main_mod, storage_mod, backup_mod, profile_mod):
-                if id(mod) == mid:
-                    if value is _MISSING:
-                        if hasattr(mod, name):
-                            delattr(mod, name)
-                    else:
-                        setattr(mod, name, value)
-        for name, value in self._orig_config.items():
-            if value is _MISSING:
-                if hasattr(config_mod, name):
-                    delattr(config_mod, name)
-            else:
-                setattr(config_mod, name, value)
+        config_mod.DATA_DIR = self._orig_data_dir
         accounts_mod._ENSURED.clear()
         storage_mod._JSON_READ_CACHE.clear()
         self._td.cleanup()

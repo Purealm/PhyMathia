@@ -56,7 +56,6 @@ const knowledge = () => {
 async function main() {
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-quizreg-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn('python3', ['src/main.py', '-p', String(PORT)], { cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   server.stdout.on('data', d => { log += String(d); });

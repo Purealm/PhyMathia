@@ -85,7 +85,6 @@ async function main() {
   await new Promise(done => upstream.listen(UPSTREAM_PORT, '127.0.0.1', done));
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-verify-imgsend-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn(PYTHON, ['src/main.py', '-p', String(PORT)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
   });

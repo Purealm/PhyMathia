@@ -30,11 +30,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-for _p in (str(ROOT), str(ROOT / "src")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-# 与 tests/conftest.py 同款双路径：harness 包在根、server 包在 src（harness.review
-# 顶层 import server.http_client，只插根不够）
+# 单源码根：src/ 同时容纳 server 包、main 与 harness 包（T1 迁包）
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 
 from harness.core import build_next_snapshot  # noqa: E402
 from harness.selfcheck import check_snapshot_consistency  # noqa: E402

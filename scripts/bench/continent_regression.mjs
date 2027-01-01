@@ -293,7 +293,6 @@ async function run() {
   // ===== 隔离环境：临时目录拷贝 src + harness（data/ 在 temp 下全新生成；共享模块 T161 起在 src/server 内自洽）=====
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-reg-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn('python3', ['src/main.py', '-p', String(PORT)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -753,7 +752,6 @@ async function runScaleSuite() {
 
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-scale-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn('python3', ['src/main.py', '-p', String(PORT_S)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
   });

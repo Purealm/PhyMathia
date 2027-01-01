@@ -19,9 +19,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 
@@ -71,11 +70,9 @@ class IngestRouteTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         tmp = Path(self._td.name)
-        # 步骤 09（A-9.1）：documents 附件路径已改按调用时 config.DATA_DIR 动态解析，
-        # 隔离只需 patch DATA_DIR；OCR_DIR 仍在 import 期从 DATA_DIR 派生，单独 patch
+        # 附件与 OCR 缓存路径均按调用时 config.DATA_DIR 动态解析，隔离只需 patch 这一处
         self._patches = [
             mock.patch.object(config_mod, "DATA_DIR", tmp),
-            mock.patch.object(ocr, "OCR_DIR", tmp),
         ]
         for p in self._patches:
             p.start()
@@ -382,7 +379,7 @@ class OcrEngineTest(unittest.TestCase):
 
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        self._patch_dir = mock.patch.object(ocr, "OCR_DIR", Path(self._td.name))
+        self._patch_dir = mock.patch.object(config_mod, "DATA_DIR", Path(self._td.name))
         self._patch_dir.start()
 
     def tearDown(self):
@@ -414,7 +411,9 @@ class OcrEngineTest(unittest.TestCase):
         self.assertEqual(got["status"], "failed")
 
     def _fake_cache_file(self, name: str, age: float) -> Path:
-        path = Path(self._td.name) / f"{name}-rapidocr.json"
+        cache_dir = ocr._ocr_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / f"{name}-rapidocr.json"
         path.write_text(json.dumps(self._done()), "utf-8")
         ts = time.time() - age
         os.utime(path, (ts, ts))
@@ -427,7 +426,7 @@ class OcrEngineTest(unittest.TestCase):
         with mock.patch.object(ocr, "_CACHE_MAX_FILES", 3), \
                 mock.patch.object(ocr, "_ocr_rapid", return_value=self._done()):
             ocr.ocr_image(b"fresh")
-        files = {p.name for p in Path(self._td.name).glob("*-rapidocr.json")}
+        files = {p.name for p in ocr._ocr_dir().glob("*-rapidocr.json")}
         self.assertEqual(len(files), 3, "缓存文件数必须收在上限内")
         self.assertNotIn(oldest.name, files, "按最后使用时间淘汰最旧的")
         self.assertIn(middle.name, files)

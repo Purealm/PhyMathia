@@ -19,9 +19,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")
@@ -277,15 +276,15 @@ class EmbeddingModuleTest(unittest.TestCase):
         self.assertNotIn("没中心", out)
 
     def test_card_vector_text_uses_title_plus_real_summary_only(self):
-        import main as main_mod
+        from server import knowledge_routes as knowledge_routes_mod
         local = {"title": "标题", "summary": "模板文案", "summarySource": "local"}
-        self.assertEqual(main_mod._card_vector_text(local), "标题")
+        self.assertEqual(knowledge_routes_mod._card_vector_text(local), "标题")
         model = {"title": "标题", "summary": "真" * 300, "summarySource": "model"}
-        text = main_mod._card_vector_text(model)
+        text = knowledge_routes_mod._card_vector_text(model)
         self.assertTrue(text.startswith("标题\n"))
         self.assertEqual(len(text), len("标题") + 1 + embedding._CACHE_SUMMARY_CLIP)
         none_src = {"title": "标题", "summary": "旧数据无来源字段"}
-        self.assertEqual(main_mod._card_vector_text(none_src), "标题")
+        self.assertEqual(knowledge_routes_mod._card_vector_text(none_src), "标题")
 
 
 if __name__ == "__main__":

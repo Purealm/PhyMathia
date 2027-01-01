@@ -294,7 +294,7 @@ async def _with_deadline(coro, seconds: float, message: str):
 
 
 # ===== 阶段 0：真实使用日志与反馈收集 =====
-_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+_LOG_DIR = Path(__file__).resolve().parents[2] / "logs"
 _USAGE_LOG = _LOG_DIR / "harness_usage.jsonl"
 
 

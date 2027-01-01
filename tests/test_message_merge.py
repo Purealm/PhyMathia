@@ -11,8 +11,6 @@ import unittest
 from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
 SRC = os.path.join(ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
@@ -83,22 +81,19 @@ class SaveMessagesRouteTest(unittest.TestCase):
         self._main = main_mod
         self._td = tempfile.TemporaryDirectory()
         td = Path(self._td.name)
-        self.paths = {
-            "MESSAGES_DIR": td / "messages", "SESSIONS_PATH": td / "sessions.json",
-            "KNOWLEDGE_PATH": td / "knowledge.json", "FORMULAS_PATH": td / "formulas.json",
-            "KV_PATH": td / "kv_store.json", "KV_DIR": td / "kv", "PROFILES_DIR": td / "profiles",
-        }
-        self.paths["MESSAGES_DIR"].mkdir(parents=True, exist_ok=True)
-        self._orig = {}
-        for mod in (main_mod, storage_mod):
-            for name, value in self.paths.items():
-                self._orig[(id(mod), name)] = getattr(mod, name, None)
-                setattr(mod, name, value)
+        from server import accounts, config as config_mod
+        self._config = config_mod
+        self._accounts = accounts
+        self._orig_data_dir = config_mod.DATA_DIR
+        config_mod.DATA_DIR = td
+        accounts._ENSURED.clear()
+        (td / "users" / "default" / "messages").mkdir(parents=True, exist_ok=True)
+        storage_mod._JSON_READ_CACHE.clear()
 
     def tearDown(self):
-        for mod in (self._main, storage_mod):
-            for name in self.paths:
-                setattr(mod, name, self._orig[(id(mod), name)])
+        self._config.DATA_DIR = self._orig_data_dir
+        self._accounts._ENSURED.clear()
+        storage_mod._JSON_READ_CACHE.clear()
         self._td.cleanup()
 
     def _seed(self, sid, msgs):

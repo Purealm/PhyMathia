@@ -9,9 +9,9 @@ from unittest import mock
 import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in (ROOT, os.path.join(ROOT, "src")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -252,7 +252,6 @@ class BudgetAndSingleSourceTest(unittest.TestCase):
         nodes[2]["content"] = "虚线对端参考长文" * 120
         conns[2]["includeInContext"] = True
         import tempfile
-        from route_test_base import patched_paths
         with tempfile.TemporaryDirectory() as td:
             from server import config as cfg
             orig_dd = cfg.DATA_DIR

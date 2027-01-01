@@ -41,7 +41,7 @@ def _resolve_data_dir() -> Path:
         return _DEFAULT_DATA_DIR
     # 默认 data 根按仓库布局派生（harness/ 的同级 data/）；测试用 set_data_dir 覆盖。
     # 步骤 09：不再 import server.config——Q4 白名单过渡项随 Φ 反馈归户一并摘除
-    return Path(__file__).resolve().parent.parent / "data"
+    return Path(__file__).resolve().parents[2] / "data"
 
 
 def _validate_account(account: str) -> str:

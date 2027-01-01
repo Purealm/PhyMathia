@@ -100,26 +100,16 @@ def _make_guard(production):
 
 def _isolated_client(directory):
     """Child-only bootstrap; do not import test_routes/main during collection."""
-    sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
+    sys.path[:0] = [str(ROOT / "src")]
     production = ROOT / "data"
 
     # The audit hook remains confined to this disposable child process.
     sys.addaudithook(_make_guard(production))
-    original_mkdir = Path.mkdir
-
-    def config_mkdir(path, *args, **kwargs):
-        # config has three eager mkdir calls before its constants can be patched.
-        if path == production or production in path.parents:
-            return None
-        return original_mkdir(path, *args, **kwargs)
-
-    with mock.patch.object(Path, "mkdir", config_mkdir):
-        from server import config
-    for name, value in list(vars(config).items()):
-        if isinstance(value, Path) and (value == production or production in value.parents):
-            setattr(config, name, directory / value.relative_to(production))
-    for name in ("DATA_DIR", "MESSAGES_DIR", "UPLOAD_DIR"):
-        getattr(config, name).mkdir(parents=True, exist_ok=True)
+    from server import config
+    # config 不再在 import 期建目录/暴露旧路径常量：重定向 DATA_DIR 一处即可
+    # （accounts/storage/backup/profile/documents/ocr 都在调用期现算）。
+    config.DATA_DIR = Path(directory)
+    (Path(directory) / "users" / "default" / "messages").mkdir(parents=True, exist_ok=True)
 
     # All from-import references (backup/profile/knowledge/context/storage/main)
     # now inherit temporary paths, including startup knowledge deduplication.

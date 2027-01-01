@@ -1,4 +1,4 @@
-// 测试专用隔离实例（T415，2026-10-27）。
+// 测试专用隔离实例（T415，2026-10-27；步骤 12 升级为当前源码＋显式临时 --data-dir）。
 //
 // 为什么必须隔离：应用前端加载时会做「模型配置双向同步」——localStorage 里有模型
 // 就整包推上服务端账号真源 data/users/<账号>/models.json。任何「开真浏览器页面的
@@ -6,10 +6,10 @@
 // （2026-10-26 实踩：default 账号 8 台设备的模型名单被 mock 整包顶掉，见
 // docs/日志/2026/2026-10-26.md）。所以凡开页面的脚本一律自带第二实例，绝不默认连 5050。
 //
-// 做法：把 src/＋harness/ 拷进系统临时目录、在那里起 src/main.py（解释器经 ../ops/py.mjs 解析项目 venv，避开沙箱 PATH 的托管 3.13）——
-// config.py 的 DATA_DIR 按代码副本位置解析，data/ 自然落在临时区，真实 data/ 零写入。
-// 与 review_tasks_e2e.mjs / verify_stream_interrupt_persist.mjs 等早已在用的内联写法
-// 同一套，收敛到这里免得五份拷贝各自漂移。
+// 做法：直接跑当前仓库的 src/main.py（不再整份复制源码），数据目录用临时目录经
+// `--data-dir` 显式传入；并带上 PHYMATHIA_TEST_INSTANCE=1 测试旗标——服务端
+// `_enforce_test_instance_isolation()` 会拒绝该旗标指向仓库真实 data/，防止误配置
+// 清空真数据。数据/日志/上传全部落临时目录，真实 data/ 与 logs/ 零写入。
 //
 // 用法：
 //   import { startIsolatedServer } from '../lib/test_server.mjs';
@@ -24,7 +24,7 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolvePython } from '../ops/py.mjs';
 
@@ -44,20 +44,32 @@ export async function startIsolatedServer({ port, label = 'phymathia-test', copy
   }
 
   const workDir = mkdtempSync(join(tmpdir(), label + '-'));
-  cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
+  const dataDir = join(workDir, 'data');
+  // 硬检查：临时数据目录绝不能解析到仓库正式 data/（服务端同口径再兜一层）
+  if (resolve(dataDir) === resolve(ROOT, 'data')) {
+    throw new Error('startIsolatedServer：临时数据目录解析到了正式 data/，拒绝启动');
+  }
   // 需要真实数据文件陪跑的场景（如 css_coverage 的 viewer pmu）按目录挑着拷，
-  // 只进临时副本、仍然不写真实 data/
+  // 只进临时数据目录、仍然不写真实 data/
   for (const d of copyDataDirs) {
     const from = join(ROOT, 'data', d);
-    if (existsSync(from)) cpSync(from, join(workDir, 'data', d), { recursive: true });
+    if (existsSync(from)) cpSync(from, join(dataDir, d), { recursive: true });
   }
 
-  const proc = spawn(resolvePython(), ['src/main.py', '-p', String(port)], {
-    cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
-    // env：给用例调服务端常量用（如 484 的宽限/清扫间隔 env 覆盖），叠加在真实环境上
-    env: { ...process.env, ...env },
-  });
+  const proc = spawn(
+    resolvePython(),
+    [join(ROOT, 'src', 'main.py'), '-p', String(port), '--data-dir', dataDir, '--no-file-log'],
+    {
+      cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+      // env：给用例调服务端常量用（如 484 的宽限/清扫间隔 env 覆盖），叠加在真实环境上；
+      // 测试旗标与数据目录强制由隔离助手给出（后写覆盖 env 里的同名项）。
+      env: {
+        ...process.env, ...env,
+        PHYMATHIA_TEST_INSTANCE: '1',
+        PHYMATHIA_DATA_DIR: dataDir,
+      },
+    },
+  );
   let log = '';
   proc.stdout.on('data', (d) => { log += d; });
   proc.stderr.on('data', (d) => { log += d; });
@@ -72,6 +84,10 @@ export async function startIsolatedServer({ port, label = 'phymathia-test', copy
 
   let up = false;
   for (let i = 0; i < 120 && !up; i++) {
+    if (proc.exitCode !== null) {
+      stop();
+      throw new Error('隔离实例启动即退出（code=' + proc.exitCode + '）。服务端输出尾：\n' + log.slice(-1500));
+    }
     try { if ((await fetch(base + '/health', { signal: AbortSignal.timeout(900) })).ok) up = true; } catch { /* 等启动 */ }
     if (!up) await wait(500);
   }
@@ -79,5 +95,5 @@ export async function startIsolatedServer({ port, label = 'phymathia-test', copy
     stop();
     throw new Error('隔离实例 60s 未就绪。服务端日志尾：\n' + log.slice(-1500));
   }
-  return { base, port, workDir, proc, stop, logTail: (n = 1500) => log.slice(-n) };
+  return { base, port, workDir, dataDir, proc, stop, logTail: (n = 1500) => log.slice(-n) };
 }

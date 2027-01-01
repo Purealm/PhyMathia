@@ -36,14 +36,9 @@ from . import accounts
 from . import config as _config
 from . import profile_implicit as _implicit
 from .accounts import DEFAULT_ACCOUNT
-from .config import DATA_DIR
 from .storage import _invalidate_json_cache, _mutate_json, _read_json, _write_json
 
 logger = logging.getLogger(__name__)
-
-# 仅作旧版 data/profiles/ 遗留迁移/清理的兼容常量；不在 import 期建目录，读写路径一律现算。
-PROFILES_DIR = DATA_DIR / "profiles"
-_INITIAL_PROFILES_DIR = PROFILES_DIR
 
 # 迁移器状态（进程内防重入锁 + 按 DATA_DIR 去重的一次性自动迁移标记）
 _MIGRATION_LOCK = threading.RLock()
@@ -104,8 +99,7 @@ def _default_profile() -> dict:
 
 
 def _legacy_profiles_dir() -> Path:
-    """旧版画像目录（仅迁移/遗留清理读取）：动态读 config.DATA_DIR，测试 patch 生效；
-    若测试显式 monkeypatch 了模块级 PROFILES_DIR 则优先用其注入值。"""
+    """旧版画像目录（仅迁移/遗留清理读取）：动态读 config.DATA_DIR，测试 patch 生效。"""
     return Path(_config.DATA_DIR) / "profiles"
 
 
@@ -1259,7 +1253,7 @@ def _ensure_profiles_migrated_once() -> None:
 
 
 __all__ = [
-    "PROFILES_DIR", "get_profile", "save_profile", "update_profile", "migrate_legacy_profiles", "merge_profile_dicts",
+    "get_profile", "save_profile", "update_profile", "migrate_legacy_profiles", "merge_profile_dicts",
     "delete_profile", "add_fact_candidates", "apply_profile_ops", "manage_profile_fact",
     "mark_profile_used", "profile_context",
     "profile_review_digest", "profile_weak_terms",

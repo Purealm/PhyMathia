@@ -7,8 +7,9 @@ import unittest
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from harness.core import build_next_snapshot, diff_snapshots, normalize_snapshot
 from harness.json_utils import extract_json

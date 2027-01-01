@@ -40,7 +40,6 @@ def seed_profile(account="default", enabled=True, facts=None):
 # ---------- 契约：sections 与正文同源 ----------
 
 def test_sections_match_injected_text(tmp_path):
-    profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[("我是高二学生", "stage"), ("目标：高考物理90分", "goal")])
     ctx = profile_mod.profile_context("default")
     assert ctx["sections"], "有内容时必须给出分节快照"
@@ -51,7 +50,6 @@ def test_sections_match_injected_text(tmp_path):
 
 
 def test_sections_empty_when_disabled_or_empty(tmp_path):
-    profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[("我是高二学生", "stage")])
     profile_mod.update_profile("default", {"enabled": False})
     ctx = profile_mod.profile_context("default")
@@ -59,7 +57,6 @@ def test_sections_empty_when_disabled_or_empty(tmp_path):
 
 
 def test_sections_only_contain_budget_survivors(tmp_path):
-    profile_mod.PROFILES_DIR = tmp_path
     seed_profile(facts=[(f"薄弱点{i}：" + "x" * 30, "weakness") for i in range(8)])
     ctx = profile_mod.profile_context("default")
     assert ctx["text"], "precondition: 有预算内内容"

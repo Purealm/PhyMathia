@@ -2,6 +2,7 @@
 
 import os
 import re
+import sys
 from pathlib import Path
 
 from . import llm_common  # 共享层：供应商表 / 密钥兜底 / token 估算的唯一事实源
@@ -23,28 +24,31 @@ def _load_env_file(path: Path) -> None:
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 ROOT_DIR = BASE_DIR.parent
-DATA_DIR = ROOT_DIR / "data"
-MESSAGES_DIR = DATA_DIR / "messages"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-MESSAGES_DIR.mkdir(parents=True, exist_ok=True)
 
-SESSIONS_PATH = DATA_DIR / "sessions.json"
-KNOWLEDGE_PATH = DATA_DIR / "knowledge.json"
-KV_PATH = DATA_DIR / "kv_store.json"
-# 会话级 KV 拆分层：graph:<sid>/harness_history:<sid>/graph_history:<sid> 这类
-# 每会话大对象按 data/kv/<sid>.json 一会话一文件存放（storage.kv_* 路由读写），
-# 避免保存任一会话都全量重写主文件；全局键仍留在 kv_store.json
-KV_DIR = DATA_DIR / "kv"
-KV_DIR.mkdir(parents=True, exist_ok=True)
-FORMULAS_PATH = DATA_DIR / "formulas.json"
-UPLOAD_DIR = DATA_DIR / "uploads"
-UPLOADS_META_PATH = DATA_DIR / "uploads.json"
+
+def _resolve_data_dir() -> Path:
+    """数据根目录：--data-dir 参数 > PHYMATHIA_DATA_DIR 环境变量 > <repo>/data。
+
+    在 import 期解析，保证 `--data-dir` 提前生效（config 被 server 各模块导入，
+    晚解析会让路径常量先绑到默认 data/）。绝不在此处或 import 期创建任何目录——
+    旧口径 import 即建 data/messages 等空目录，程序根目录无端长出一堆空壳。
+    运行期一律读 `config.DATA_DIR`（测试 patch 这一处即整体重定向）。
+    """
+    argv = sys.argv[1:]
+    cli = None
+    for idx, arg in enumerate(argv):
+        if arg == "--data-dir" and idx + 1 < len(argv):
+            cli = argv[idx + 1]
+        elif arg.startswith("--data-dir="):
+            cli = arg.split("=", 1)[1]
+    raw = cli or os.environ.get("PHYMATHIA_DATA_DIR") or str(ROOT_DIR / "data")
+    return Path(raw).expanduser().resolve()
+
+
+DATA_DIR = _resolve_data_dir()
 UPLOAD_MAX_BYTES = 20 * 1024 * 1024
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-# Utopia 快照收件箱：桌面「双击 .pmu」启动器把文件复制到这里（唯一的写路径，
-# 本机文件操作），查看器经 GET /api/utopia/inbox/{name} 只读取回。
-UTOPIA_INBOX_DIR = DATA_DIR / "utopia_inbox"
-UTOPIA_INBOX_DIR.mkdir(parents=True, exist_ok=True)
+# 数据目录下的文件/子目录路径一律由所属模块按 DATA_DIR 现算（不保留 import 期常量，
+# 也不在 import 期 mkdir）：MESSAGES_DIR 等旧常量已随步骤 12 清理。
 
 _load_env_file(ROOT_DIR / ".env")
 
@@ -239,9 +243,8 @@ def resolve_api_key(provider: str, api_key: str) -> tuple:
 # 下沉原因：harness 导不进 src.server.*（src 不是包），但必须同口径校验（T98）。
 
 __all__ = [
-    "BASE_DIR", "ROOT_DIR", "DATA_DIR", "MESSAGES_DIR",
-    "SESSIONS_PATH", "KNOWLEDGE_PATH", "KV_PATH", "KV_DIR", "FORMULAS_PATH",
-    "UPLOAD_DIR", "UPLOADS_META_PATH", "UPLOAD_MAX_BYTES", "UTOPIA_INBOX_DIR",
+    "BASE_DIR", "ROOT_DIR", "DATA_DIR",
+    "UPLOAD_MAX_BYTES",
     "STATIC_DIR", "STATIC_EXTENSIONS",
     "LEVEL_PROMPTS", "STYLE_PROMPTS", "DEFAULT_LEVEL", "DEFAULT_STYLE",
     "CUSTOM_STYLE_MAX_LEN", "CUSTOM_STYLE_WRAPPER",

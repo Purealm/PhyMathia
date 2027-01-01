@@ -16,9 +16,8 @@ import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-for _p in (str(ROOT), str(ROOT / "src")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 
 from server import accounts, config as config_mod, http_client, knowledge, llm_transport, models_routes, usage_stats
 from harness import llm_runtime

@@ -23,7 +23,7 @@ from .knowledge import (
     _strip_nonfinite_ts,
 )
 from . import profile as profile_mod
-from .profile import PROFILES_DIR, device_key as _device_key  # 兼容外部补丁引用；新逻辑按账号目录走
+from .profile import device_key as _device_key
 from .storage import (
     _SESSION_ID_RE,
     _get_messages_path,

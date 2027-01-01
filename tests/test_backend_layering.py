@@ -2,16 +2,16 @@
 
 背景：`src/main.py` 曾用 7 处 `from server.* import *` 做兼容再出口，导致
 `pyproject.toml` 全局关闭 Ruff 的 F403/F405。星号导入清理后把口径钉成回归：
-1. `src/` 与 `harness/` 不得再出现星号导入（会让 F403/F405 重新失效）；
+1. `src/` 与 `src/harness/` 不得再出现星号导入（会让 F403/F405 重新失效）；
 2. `pyproject.toml` 不得再全局忽略 F403/F405；
 3. 路由模块（`*_routes.py`）是叶子：除 `src/main.py` 外，server 非路由模块与
-   `harness/` 不得导入它们（含 `from server import xxx_routes` 与相对导入）；
-4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 10 个模块
+   `src/harness/` 不得导入它们（含 `from server import xxx_routes` 与相对导入）；
+4. Q4 白名单：`src/harness/` 允许导入的 `server` 模块与符号仅限现役 10 个模块
    （步骤 08 增补 `server.request_ctx.resolve_request_account`，步骤 09 摘除
    `server.config.DATA_DIR` 后收口为 10 个；步骤 10 `package_builder` 由 server 路由调用、
-   `harness/` 不导入，故 Q4 保持 10 模块不扩表，`skill_registry` 新增 `read_skill` 符号），
+   `src/harness/` 不导入，故 Q4 保持 10 模块不扩表，`skill_registry` 新增 `read_skill` 符号），
    `server.llm_transport` 仅放行 6 个公开函数；
-   步骤 10B 已删除 `harness/skill_forge.py` 的 2 处 `reg.get(...)` 存量例外，
+   步骤 10B 已删除 `src/harness/skill_forge.py` 的 2 处 `reg.get(...)` 存量例外，
    不得把 `get` 加进 `server.skill_registry` 白名单；
 5. `src/server` 内部跨模块 `_` 私有符号 import 数量棘轮：只减不增；
 6. 所有扫描前断言预期源码目录存在且非空，防止迁包或路径漂移时静默全绿。
@@ -23,8 +23,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER_DIR = ROOT / "src" / "server"
-HARNESS_DIR = ROOT / "harness"
+SRC_DIR = ROOT / "src"
+SERVER_DIR = SRC_DIR / "server"
+HARNESS_DIR = SRC_DIR / "harness"
 
 # Q4 白名单：现役 10 个允许被 harness/ 导入的 server 模块及其公开符号。
 # server.llm_transport 于步骤 05B 创建同批放行 6 个公开函数；server.request_ctx
@@ -99,12 +100,11 @@ def _assert_dir_nonempty(base: Path) -> list[Path]:
 
 def _star_import_sites():
     sites = []
-    for base in (ROOT / "src", HARNESS_DIR):
-        for path in _assert_dir_nonempty(base):
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
-                    sites.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    for path in _assert_dir_nonempty(SRC_DIR):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+                sites.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     return sites
 
 
@@ -143,7 +143,7 @@ def _route_import_sites():
 
 
 def _harness_server_violations():
-    """检查 harness/ 对 server 的导入与属性访问是否全部符合 Q4 白名单。"""
+    """检查 src/harness/ 对 server 的导入与属性访问是否全部符合 Q4 白名单。"""
     violations = []
     legacy_counts: dict[tuple[str, str, str], int] = {}
 
@@ -241,11 +241,15 @@ def _server_internal_private_imports() -> list[str]:
 
 class BackendLayeringGuardTest(unittest.TestCase):
     def test_scan_dirs_exist_and_nonempty(self):
+        src_files = _assert_dir_nonempty(SRC_DIR)
+        self.assertGreater(len(src_files), 0)
         self.assertGreater(len(_assert_dir_nonempty(SERVER_DIR)), 0)
         self.assertGreater(len(_assert_dir_nonempty(HARNESS_DIR)), 0)
+        # T1 迁包后防路径漂移空转：src/harness 必须确实扫到 .py 文件
+        self.assertTrue(any(p.suffix == ".py" for p in HARNESS_DIR.rglob("*.py")))
 
     def test_no_star_imports_in_backend(self):
-        self.assertEqual(_star_import_sites(), [], "后端/harness 出现星号导入；请显式点名符号")
+        self.assertEqual(_star_import_sites(), [], "后端/src/harness 出现星号导入；请显式点名符号")
 
     def test_ruff_star_import_rules_not_disabled(self):
         with open(ROOT / "pyproject.toml", "rb") as fh:
@@ -263,14 +267,14 @@ class BackendLayeringGuardTest(unittest.TestCase):
         self.assertEqual(
             _route_import_sites(),
             [],
-            "非路由模块/ harness 反向导入了 *_routes；路由组合应集中在 src/main.py",
+            "非路由模块/ src/harness 反向导入了 *_routes；路由组合应集中在 src/main.py",
         )
 
     def test_harness_server_imports_q4_whitelist(self):
         self.assertEqual(
             _harness_server_violations(),
             [],
-            "harness/ 对 server 的导入/调用超出 Q4 白名单（新增项需同步评审白名单；不得扩权 skill_registry.get）",
+            "src/harness/ 对 server 的导入/调用超出 Q4 白名单（新增项需同步评审白名单；不得扩权 skill_registry.get）",
         )
 
     def test_server_internal_private_imports_ratchet(self):

@@ -11,9 +11,9 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in (ROOT, os.path.join(ROOT, "src")):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from server.config import LEVEL_PROMPTS, STYLE_PROMPTS, build_pedagogy_suffix  # noqa: E402
 from server.prompts import BRANCH_SYSTEM_PROMPT, DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT, VIZ_SPEC_SYSTEM_ADDENDUM  # noqa: E402

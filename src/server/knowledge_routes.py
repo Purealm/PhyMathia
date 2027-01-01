@@ -20,8 +20,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
-from . import accounts, continent, context, embedding, family, knowledge, profile, storage, trash
-from .config import UTOPIA_INBOX_DIR
+from . import accounts, config, continent, context, embedding, family, knowledge, profile, storage, trash
 from .knowledge import (
     _add_formulas_from_items,
     _coerce_created_at,
@@ -367,11 +366,16 @@ async def api_get_family_suggestions(request: Request = None):
 _UtopiaInboxNameRe = re.compile(r'^[A-Za-z0-9_.-]{1,80}$')
 
 
+def _utopia_inbox_dir() -> Path:
+    """Utopia 快照收件箱目录（路径由 config.DATA_DIR 现算，测试 patch 生效）。"""
+    return Path(config.DATA_DIR) / "utopia_inbox"
+
+
 @router.get("/api/utopia/inbox/{name}")
 async def api_utopia_inbox_get(name: str):
     if not _UtopiaInboxNameRe.match(name) or not name.lower().endswith((".pmu", ".json")):
         raise HTTPException(status_code=422, detail="非法的快照文件名")
-    path = UTOPIA_INBOX_DIR / name
+    path = _utopia_inbox_dir() / name
     if not path.is_file():
         raise HTTPException(status_code=404, detail="收件箱里没有这个快照")
     return Response(content=path.read_text(encoding="utf-8"), media_type="application/json")

@@ -16,11 +16,11 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 from server import concept as concept_mod  # noqa: E402
+from server import config as config_mod  # noqa: E402
 from server import profile as profile_mod  # noqa: E402
 from server import storage as storage_mod  # noqa: E402
 
@@ -28,7 +28,6 @@ from server import storage as storage_mod  # noqa: E402
 def _make_profile(device_id: str, **fields):
     """按测试需要直接落一份画像（save_profile 原样写盘，读侧 normalize 补默认）。"""
     storage_mod._JSON_READ_CACHE.clear()
-    profile_mod.PROFILES_DIR.mkdir(parents=True, exist_ok=True)
     profile_mod.save_profile(device_id, fields)
     storage_mod._JSON_READ_CACHE.clear()
 
@@ -36,11 +35,11 @@ def _make_profile(device_id: str, **fields):
 class ProfileDigestTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        self._orig_dir = profile_mod.PROFILES_DIR
-        profile_mod.PROFILES_DIR = Path(self._td.name)
+        self._orig_dir = config_mod.DATA_DIR
+        config_mod.DATA_DIR = Path(self._td.name)
 
     def tearDown(self):
-        profile_mod.PROFILES_DIR = self._orig_dir
+        config_mod.DATA_DIR = self._orig_dir
         storage_mod._JSON_READ_CACHE.clear()
         self._td.cleanup()
 
@@ -83,11 +82,11 @@ class ProfileDigestTest(unittest.TestCase):
 class ProfileWeakTermsTest(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
-        self._orig_dir = profile_mod.PROFILES_DIR
-        profile_mod.PROFILES_DIR = Path(self._td.name)
+        self._orig_dir = config_mod.DATA_DIR
+        config_mod.DATA_DIR = Path(self._td.name)
 
     def tearDown(self):
-        profile_mod.PROFILES_DIR = self._orig_dir
+        config_mod.DATA_DIR = self._orig_dir
         storage_mod._JSON_READ_CACHE.clear()
         self._td.cleanup()
 

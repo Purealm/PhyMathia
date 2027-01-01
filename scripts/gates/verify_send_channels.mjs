@@ -101,7 +101,6 @@ async function waitNodeSettled(page, nodeId, timeoutMs) {
 async function main() {
   const workDir = mkdtempSync(join(tmpdir(), 'phymathia-verify-send-'));
   cpSync(join(ROOT, 'src'), join(workDir, 'src'), { recursive: true });
-  cpSync(join(ROOT, 'harness'), join(workDir, 'harness'), { recursive: true });
   const server = spawn(resolvePython(), ['src/main.py', '-p', String(PORT)], {
     cwd: workDir, stdio: ['ignore', 'pipe', 'pipe'],
   });

@@ -25,9 +25,8 @@ from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
-for p in (ROOT, SRC):
-    if p not in sys.path:
-        sys.path.insert(0, p)
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
 
 os.environ.setdefault("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
 os.environ.setdefault("PHYMATHIA_EMBEDDING", "0")
@@ -38,6 +37,7 @@ import main as main_mod  # noqa: E402
 from server import accounts as accounts_mod  # noqa: E402
 from server import config as config_mod  # noqa: E402
 from server import knowledge as knowledge_mod  # noqa: E402
+from server import knowledge_routes as knowledge_routes_mod  # noqa: E402
 from server import session_routes as session_routes_mod  # noqa: E402
 from server import storage as storage_mod  # noqa: E402
 from server import trash as trash_mod  # noqa: E402
@@ -63,7 +63,7 @@ def _op(op_id, draft_id, item, **extra):
 class KnowledgeSyncTest(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(main_mod.app, base_url="http://127.0.0.1")
-        main_mod._json_get_cache.clear()
+        knowledge_routes_mod._json_get_cache.clear()
         self._orig_data_dir = config_mod.DATA_DIR
         self._td = tempfile.TemporaryDirectory()
         config_mod.DATA_DIR = Path(self._td.name)
