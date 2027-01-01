@@ -111,6 +111,48 @@ MODULE_KEYWORDS = {
 # 主流 description 常写到 300+ 字，那是给「全量标签常驻」的宿主用的；我们候选卡
 # 每次只现拼几条，描述长到几百字反而稀释判断信号。导入路径对超长单独做截断+提示，
 # 手写/编辑路径仍超限即拒。
+# B3 / L6-04：两层 scope —— cards（卡片类型/配方）＋ tags（13 个用途标签，首批保守默认可调）
+SKILL_TAGS = {
+    "explain": "讲解",
+    "derive": "推导",
+    "physical_intuition": "物理直觉",
+    "math_structure": "数学结构",
+    "inquiry": "探究",
+    "visualize": "可视化",
+    "graph_map": "图谱",
+    "compare": "对比",
+    "worked_example": "例题",
+    "summarize": "总结",
+    "extend_explore": "拓展",
+    "rigor_check": "严谨检验",
+    "polish": "润色",
+}
+SKILL_TAG_KEYS = tuple(SKILL_TAGS.keys())
+
+# Skill 边界的独立 scope 映射（D-L5-12）：与模块键 API 边界映射分开，不在存储双写 extend。
+SKILL_SCOPE_ALIASES = {"extend": "learn"}
+
+# 标准卡片类型键（另支持 custom:<recipe.id> 自定义配方卡）
+CARD_SCOPE_LABELS = {
+    **MODULE_LABELS,
+    "analysis": "问题分析",
+    "direct": "直接回答",
+    "summary": "AI 总结",
+    "relation": "知识联系",
+    "blank": "空白卡",
+}
+STANDARD_CARD_SCOPES = tuple(CARD_SCOPE_LABELS.keys())
+_CUSTOM_CARD_RE = re.compile(r"^custom:[a-z0-9][a-z0-9-]{0,39}$")
+
+REVIEW_STATUSES = ("ok", "pending_confirm", "needs_adapt")
+
+# L6-09 / D-L6-3 投递预算（首批保守默认可调）：整条注入、不半句截断，超限整舍并记 dropped
+SKILL_BODY_ITEM_MAX_CHARS = 6000
+SKILL_BODY_TOTAL_MAX_CHARS = 12000
+MENU_BLOCK_MAX_CHARS = 6000
+SKILL_MANUAL_MAX_IDS = 3
+SKILL_AUTO_MAX_PER_CARD = 1
+
 LIMITS = {
     "name": 40,
     "desc": 256,
@@ -182,7 +224,12 @@ def _clean_scope_map(raw: Any) -> Dict[str, List[str]]:
             value = re.split(r"[,，\s]+", value)
         if not isinstance(value, list):
             continue
-        scope = [part for part in (str(item or "").strip() for item in value) if part in MODULE_LABELS]
+        scope = []
+        for item in value:
+            part = str(item or "").strip()
+            part = SKILL_SCOPE_ALIASES.get(part, part)
+            if part in MODULE_LABELS and part not in scope:
+                scope.append(part)
         uniq: List[str] = []
         for part in scope:
             if part not in uniq:
@@ -262,6 +309,15 @@ def read_state(account: Any = None) -> Dict[str, Any]:
         if "router" in raw:
             data["router"] = bool(raw.get("router"))
         data["scope"] = _clean_scope_map(raw.get("scope"))
+        cards_map = _clean_cards_map(raw.get("cards"))
+        if cards_map:
+            data["cards"] = cards_map
+        tags_map = _clean_tags_map(raw.get("tags"))
+        if tags_map:
+            data["tags"] = tags_map
+        review_map = _clean_review_map(raw.get("review"))
+        if review_map:
+            data["review"] = review_map
     with _state_lock:
         _state_cache[key] = {"mtime": mtime, "data": dict(data)}
     return data
@@ -276,6 +332,15 @@ def _write_state(account: Any, data: Dict[str, Any]) -> Dict[str, Any]:
         "disabled": [str(item) for item in (data.get("disabled") or [])],
         "scope": _clean_scope_map(data.get("scope")),
     }
+    cards_map = _clean_cards_map(data.get("cards"))
+    if cards_map:
+        clean["cards"] = cards_map
+    tags_map = _clean_tags_map(data.get("tags"))
+    if tags_map:
+        clean["tags"] = tags_map
+    review_map = _clean_review_map(data.get("review"))
+    if review_map:
+        clean["review"] = review_map
     with _state_lock:
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -314,36 +379,88 @@ def set_skill_enabled(account: Any, skill_id: str, on: bool) -> bool:
 
 
 def set_skill_scope(account: Any, skill_id: str, modules: Any) -> List[str]:
-    """人手动指定一条技能的适用节点（第 8 版）。
-
-    为什么要这条：主流技能包里没有「适用节点」这个概念，装进来的包几乎都缺 scope。
-    按旧规则它们会被整条丢掉（悄悄不生效）；现在的做法是列表里留一条「请指定适用节点」，
-    由人点一下，结果写进 `skills_state.json`——**不动别人的 md 一个字节**，卸载时也不会
-    把人家的文件改脏。传空列表＝撤销指定，回到「待指定」。
-    """
+    """手动指定适用卡片/模块（写 state 覆盖层，不改 md 文件）；非空指定同时确认 review→ok。"""
     target = str(skill_id or "").strip()
-    if not target:
-        raise ValueError("缺少 id")
-    if not get(target, account):
-        raise ValueError(f"没有这条技能：{target}")
-    if isinstance(modules, str):
-        raw = modules
-    elif modules is None or isinstance(modules, (list, tuple)):
-        raw = ",".join(str(item or "") for item in (modules or []))
-    else:
-        # 脏载荷（数字/字典等）走 ValueError→路由 400；原先 for item in 123
-        # 抛 TypeError 被兜成 500（同族防御见 _skill_errors 的 scope 校验）
-        raise ValueError("适用节点格式不对：请传节点名数组或逗号分隔文本")
-    scope = _parse_scope(raw)
+    item = get(target, account)
+    if not item:
+        raise ValueError(f"没有这条技能：{skill_id}")
+    if modules is None or modules == [] or modules == "":
+        state = read_state(account)
+        scope_map = dict(state.get("scope") or {})
+        cards_map = dict(state.get("cards") or {})
+        scope_map.pop(target, None)
+        cards_map.pop(target, None)
+        state["scope"] = scope_map
+        state["cards"] = cards_map
+        _write_state(account, state)
+        reload_skills(account)
+        return []
+    if not isinstance(modules, (str, list, tuple)):
+        raise ValueError("scope 必须是字符串或列表")
+    cards = _parse_card_scope_list(modules)
+    scope = [c for c in cards if c in MODULE_LABELS]
     state = read_state(account)
-    table = dict(state.get("scope") or {})
-    if scope:
-        table[target] = scope
+    scope_map = dict(state.get("scope") or {})
+    cards_map = dict(state.get("cards") or {})
+    if cards:
+        scope_map[target] = scope
+        cards_map[target] = cards
+        review = dict(state.get("review") or {})
+        if target in review and review[target].get("status") != "ok":
+            # 用户已明确指定适用范围：同时翻成已确认可投递
+            review.pop(target, None)
+            state["review"] = review
     else:
-        table.pop(target, None)
-    state["scope"] = table
+        scope_map.pop(target, None)
+        cards_map.pop(target, None)
+    state["scope"] = scope_map
+    state["cards"] = cards_map
     _write_state(account, state)
-    return scope
+    reload_skills(account)
+    return cards
+
+
+def confirm_skill_scope(account: Any, skill_id: str, cards: Any = None, tags: Any = None) -> Dict[str, Any]:
+    """确认一条 pending_confirm / needs_adapt 技能的范围并翻为 ok（确认前不自动投递）。"""
+    key = _account(account)
+    target = str(skill_id or "").strip()
+    item = get(target, key)
+    if not item:
+        raise ValueError(f"没有这条技能：{skill_id}")
+    state = read_state(key)
+    review_entry = (state.get("review") or {}).get(target) or {}
+    sug = review_entry.get("suggestedScope") if isinstance(review_entry.get("suggestedScope"), dict) else {}
+    final_cards = _parse_card_scope_list(cards) if cards is not None else (
+        _parse_card_scope_list(item.get("cards")) or _parse_card_scope_list(sug.get("cards")))
+    final_tags = _parse_tags_list(tags) if tags is not None else (
+        _parse_tags_list(item.get("tags")) or _parse_tags_list(sug.get("tags")))
+    if not final_cards and not final_tags:
+        raise ValueError("请至少选一个适用卡片或用途标签后再确认")
+
+    # 若条目落盘时 cards 为空（needs_adapt），同时把确认的 cards/tags 写进用户 md（走 save_skill 单入口）
+    if not item.get("builtin") and (item.get("layout") or "file") == "file" and not item.get("cards"):
+        save_skill(key, {
+            "id": item["id"], "name": item["name"], "desc": item["desc"],
+            "cards": final_cards, "tags": final_tags, "body": item["body"],
+        }, review_status="ok")
+    scope_map = dict(state.get("scope") or {})
+    cards_map = dict(state.get("cards") or {})
+    tags_map = dict(state.get("tags") or {})
+    scope_map[target] = [c for c in final_cards if c in MODULE_LABELS]
+    cards_map[target] = final_cards
+    if final_tags:
+        tags_map[target] = final_tags
+    else:
+        tags_map.pop(target, None)
+    review_map = dict(state.get("review") or {})
+    review_map.pop(target, None)
+    state["scope"] = scope_map
+    state["cards"] = cards_map
+    state["tags"] = tags_map
+    state["review"] = review_map
+    _write_state(key, state)
+    reload_skills(key)
+    return get(target, key) or {}
 
 
 def _disabled_set(account: Any = None) -> set:
@@ -378,12 +495,99 @@ def _user_dir(account: Any = None):
 
 # ====== 解析与加载 ======
 
+def _parse_card_scope_list(raw: Any) -> List[str]:
+    """解析卡片类型范围（支持逗号串/list）：含 direct/analysis/六模块/custom:<id>，extend→learn。"""
+    if isinstance(raw, list):
+        parts = [str(item or "") for item in raw]
+    else:
+        parts = re.split(r"[,，、\s]+", str(raw or "").strip().strip("[]"))
+    out: List[str] = []
+    for part in parts:
+        key = str(part or "").strip().strip("'\"").lower()
+        if not key:
+            continue
+        key = SKILL_SCOPE_ALIASES.get(key, key)
+        if key in CARD_SCOPE_LABELS or _CUSTOM_CARD_RE.match(key):
+            if key not in out:
+                out.append(key)
+    return out
+
+
+def _parse_tags_list(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        parts = [str(item or "") for item in raw]
+    else:
+        parts = re.split(r"[,，、\s]+", str(raw or "").strip().strip("[]"))
+    out: List[str] = []
+    for part in parts:
+        key = str(part or "").strip().strip("'\"").lower()
+        if key in SKILL_TAGS and key not in out:
+            out.append(key)
+    return out
+
+
+def _clean_cards_map(raw: Any) -> Dict[str, List[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in raw.items():
+        sid = str(key or "").strip()
+        if not sid:
+            continue
+        cards = _parse_card_scope_list(value)
+        if cards:
+            out[sid] = cards
+    return out
+
+
+def _clean_tags_map(raw: Any) -> Dict[str, List[str]]:
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key, value in raw.items():
+        sid = str(key or "").strip()
+        if not sid:
+            continue
+        tags = _parse_tags_list(value)
+        if tags:
+            out[sid] = tags
+    return out
+
+
+def _clean_review_map(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """清洗 state.review 表：{skill_id: {status, suggestedScope:{cards,tags}, rawScope, updatedAt}}。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for key, val in raw.items():
+        sid = str(key or "").strip()
+        if not sid or not isinstance(val, dict):
+            continue
+        status = str(val.get("status") or "")
+        if status not in REVIEW_STATUSES:
+            continue
+        sug = val.get("suggestedScope") if isinstance(val.get("suggestedScope"), dict) else {}
+        entry: Dict[str, Any] = {
+            "status": status,
+            "suggestedScope": {
+                "cards": _parse_card_scope_list(sug.get("cards")),
+                "tags": _parse_tags_list(sug.get("tags")),
+            },
+        }
+        if val.get("rawScope") is not None:
+            raw_scope = val.get("rawScope")
+            entry["rawScope"] = str(raw_scope)[:500] if not isinstance(raw_scope, list) else [str(x)[:80] for x in raw_scope[:20]]
+        out[sid] = entry
+    return out
+
+
 def _parse_scope(raw: str) -> List[str]:
     text = str(raw or "").strip().strip("[]")
     parts = re.split(r"[,，\s]+", text)
     out: List[str] = []
     for part in parts:
         key = part.strip().strip("'\"")
+        key = SKILL_SCOPE_ALIASES.get(key, key)
         if key in MODULE_LABELS and key not in out:
             out.append(key)
     return out
@@ -504,9 +708,11 @@ def _parse_skill(text: str, builtin: bool = False) -> Dict[str, Any] | None:
         "desc": (_meta_text(meta, "description", "desc")
                  or _meta_sub(meta, "metadata", "description"))[:DESC_MAX],
         "scope": scope,
+        "cards": _parse_card_scope_list(_meta_text(meta, "cards") or _meta_sub(meta, "metadata", "cards")) or list(scope),
+        "tags": _parse_tags_list(_meta_text(meta, "tags") or _meta_sub(meta, "metadata", "tags")),
         "body": body,
         "builtin": builtin,
-        "needs_scope": not scope,
+        "needs_scope": not scope and not (_parse_card_scope_list(_meta_text(meta, "cards") or _meta_sub(meta, "metadata", "cards"))),
         "scope_source": "file" if raw_scope else ("metadata" if scope else ""),
     }
 
@@ -637,6 +843,7 @@ def _read_one_dir(sub, builtin: bool) -> Dict[str, Any] | None:
     if len(item["body"]) > LIMITS["body"]:
         item["body"] = ""
         item["scope"] = []
+        item["cards"] = []
         item["needs_scope"] = True
         item["adapted"] = False
         item["oversize"] = True
@@ -705,26 +912,48 @@ def _base_skills(account: Any = None) -> List[Dict[str, Any]]:
 
 
 def all_skills(account: Any = None, only_enabled: bool = False) -> List[Dict[str, Any]]:
-    """该账号的全部 skill：内置 + 自建（同 id 自建覆盖内置，按 id 排序）。
-
-    `only_enabled=True` 时剔除被单条关掉的（路由/候选/预览都走这个口径）；
-    设置页要列出全部（含关掉的），所以默认不过滤。
-
-    第 8 版在这里叠「人手动指定的适用节点」（`skills_state.json` 的 `scope`）：
-    内容文件里没写 scope 的主流包，由人指定后照样能参与候选与注入，而且不用改人家的文件。
-    """
+    """该账号全部 skill：叠加 state 的 scope/cards/tags 覆盖层与 review 三态，不修改磁盘 md。"""
     state = read_state(account)
     disabled = set(state.get("disabled") or [])
     overrides = state.get("scope") or {}
+    cards_over = state.get("cards") or {}
+    tags_over = state.get("tags") or {}
+    review_map = state.get("review") or {}
     out: List[Dict[str, Any]] = []
     for item in _base_skills(account):
         row = dict(item)
+        base_scope = [str(x) for x in (item.get("scope") or []) if x in MODULE_LABELS]
+        cards = list(item.get("cards") or base_scope)
+        tags = list(item.get("tags") or [])
         override = overrides.get(item["id"])
         if override:
-            row["scope"] = list(override)
-            row["needs_scope"] = False
+            base_scope = list(override)
+            cards = list(cards_over.get(item["id"]) or override)
             row["scope_source"] = "override"
+        else:
+            row["scope_source"] = row.get("scope_source") or "file"
+        if item["id"] in cards_over:
+            cards = list(cards_over[item["id"]])
+        if item["id"] in tags_over:
+            tags = list(tags_over[item["id"]])
+        scope = [c for c in cards if c in MODULE_LABELS]
+        # 无 cards 但有 override scope 时同步（含 legacy 兼容）
+        if not cards and base_scope:
+            cards = list(base_scope)
+            scope = [c for c in cards if c in MODULE_LABELS]
+        row["cards"] = cards
+        row["tags"] = tags
+        row["scope"] = scope
+        row["needs_scope"] = not cards and not tags
         row["enabled"] = item["id"] not in disabled
+        rev = review_map.get(item["id"])
+        if isinstance(rev, dict) and rev.get("status") in REVIEW_STATUSES:
+            row["reviewStatus"] = rev["status"]
+            row["suggestedScope"] = dict(rev.get("suggestedScope") or {})
+            if rev.get("rawScope") is not None:
+                row["rawScope"] = rev.get("rawScope")
+        else:
+            row["reviewStatus"] = "ok"
         if only_enabled and not row["enabled"]:
             continue
         out.append(row)
@@ -740,13 +969,25 @@ def reload_skills(account: Any = None) -> List[Dict[str, Any]]:
     return all_skills(account)
 
 
-def by_scope(modules: Iterable[str] | None = None, account: Any = None) -> List[Dict[str, Any]]:
-    """按模块键过滤 skill；不传或传空＝不过滤。关掉的条目不出现。"""
-    wanted = {str(m).strip() for m in (modules or []) if str(m).strip() in MODULE_LABELS}
-    items = all_skills(account, only_enabled=True)
+def by_scope(modules: Iterable[str] | None = None, account: Any = None, *,
+                   include_unconfirmed: bool = False) -> List[Dict[str, Any]]:
+    """按卡片范围（兼容六模块参数，支持 direct/analysis/custom:）过滤可投递 skill。"""
+    wanted: set = set()
+    for raw in (modules or []):
+        k = str(raw or "").strip().lower()
+        k = SKILL_SCOPE_ALIASES.get(k, k)
+        if k in CARD_SCOPE_LABELS or _CUSTOM_CARD_RE.match(k):
+            wanted.add(k)
+    items = [it for it in all_skills(account, only_enabled=True)
+             if it.get("body") and (include_unconfirmed or it.get("reviewStatus") == "ok")]
     if not wanted:
         return list(items)
-    return [item for item in items if wanted.intersection(item["scope"])]
+    out = []
+    for item in items:
+        icards = set(item.get("cards") or item.get("scope") or [])
+        if wanted.intersection(icards):
+            out.append(item)
+    return out
 
 
 def get(skill_id: str, account: Any = None) -> Dict[str, Any] | None:
@@ -757,6 +998,51 @@ def get(skill_id: str, account: Any = None) -> Dict[str, Any] | None:
         if item["id"] == target:
             return item
     return None
+
+
+def read_skill(skill_id: str, account: Any) -> Dict[str, Any] | None:
+    """Q4 公开正文读取接口（账号必填无默认）：读本账号可见的内置＋自建条目完整正文。
+
+    供 harness/skill_forge 替代白名单外 `reg.get`；按 account 命名空间隔离（不能跨账号读），
+    可读 disabled 或待确认条目（创作改稿/写前查重需要），但纯函数只读不写盘、不返回别账号数据。
+    """
+    target = str(skill_id or "").strip()
+    if not target or not isinstance(account, str) or not account.strip():
+        return None
+    for item in all_skills(account):
+        if item["id"] == target:
+            return item
+    return None
+
+
+def export_skills(account: Any, skill_ids: Any = None) -> List[Dict[str, str]]:
+    """导出当前账号可见技能的 front-matter md（含 cards/tags，扁平逗号串）。"""
+    wanted = None
+    if isinstance(skill_ids, (list, tuple, set)):
+        wanted = {str(x or "").strip() for x in skill_ids if str(x or "").strip()}
+    out: List[Dict[str, str]] = []
+    for item in all_skills(account):
+        if wanted is not None and item["id"] not in wanted:
+            continue
+        cards = list(item.get("cards") or item.get("scope") or [])
+        tags = list(item.get("tags") or [])
+        lines = [
+            "---",
+            f"name: {item['id']}",
+            f"description: {_yaml_scalar(item.get('desc') or '')}",
+            "metadata:",
+            f"  title: {_yaml_scalar(item.get('name') or item['id'])}",
+            f"  scope: {', '.join(s for s in cards if s in MODULE_LABELS)}",
+        ]
+        if cards:
+            lines.append(f"cards: {', '.join(cards)}")
+        if tags:
+            lines.append(f"tags: {', '.join(tags)}")
+        lines.append("---")
+        lines.append("")
+        text = "\n".join(lines) + "\n" + str(item.get("body") or "").rstrip() + "\n"
+        out.append({"filename": f"{item['id']}.md", "id": item["id"], "text": text})
+    return out
 
 
 def payload(skill_id: str, account: Any = None) -> str:
@@ -800,13 +1086,8 @@ def _clean_line(value: Any) -> str:
     return str(value or "").replace("\r", " ").replace("\n", " ").strip()
 
 
-def _skill_errors(key: str, data: Dict[str, Any]) -> tuple:
-    """逐项校验，返回 (归一化草稿, 错误清单)。错误清单是**逐字段**的，不抛异常。
-
-    写入口与创造模式预览共用这一份规则：前者只取第一条错误抛 `ValueError`（文案与
-    旧版逐字一致），后者把整张表交给模型按字段修——弱模型一次只能改对一处，给一条
-    就够它来回跑三趟。
-    """
+def _skill_errors(key: str, data: Dict[str, Any], *, allow_unconfirmed: bool = False) -> tuple:
+    """逐项校验，返回 (归一化草稿, 逐字段错误清单)。clean 含 scope（六键视图）＋ cards/tags。"""
     errors: List[Dict[str, str]] = []
     skill_id = str(data.get("id") or "").strip().lower()
     if not _SKILL_ID_RE.match(skill_id):
@@ -817,11 +1098,10 @@ def _skill_errors(key: str, data: Dict[str, Any]) -> tuple:
     name = _clean_line(data.get("name"))
     desc = _clean_line(data.get("desc"))
     body = str(data.get("body") or "").replace("\r\n", "\n").strip()
-    # 适用范围可能来自手写请求：列表里混数字/None 时逐个转串，别让 join 抛 500（backlog 476③）
-    raw_scope = data.get("scope")
-    if isinstance(raw_scope, list):
-        raw_scope = ",".join(str(item or "") for item in raw_scope)
-    scope = _parse_scope(raw_scope)
+    raw_scope_src = data.get("cards") if data.get("cards") is not None else data.get("scope")
+    cards = _parse_card_scope_list(raw_scope_src)
+    tags = _parse_tags_list(data.get("tags"))
+    scope = [c for c in cards if c in MODULE_LABELS]
     if not name:
         errors.append({"field": "name", "reason": "请填写技能名"})
     elif len(name) > LIMITS["name"]:
@@ -833,17 +1113,14 @@ def _skill_errors(key: str, data: Dict[str, Any]) -> tuple:
             "field": "desc",
             "reason": f"描述太长（{len(desc)} 字），上限 {LIMITS['desc']} 字——写清「什么题用它」就够",
         })
-    if not scope:
-        errors.append({"field": "scope", "reason": "请至少选一个适用节点"})
+    if not cards and not tags and not allow_unconfirmed:
+        errors.append({"field": "scope", "reason": "请至少选一个适用卡片或用途标签"})
     if not body:
         errors.append({"field": "body", "reason": "请填写正文"})
     elif len(body) > LIMITS["body"]:
         errors.append({"field": "body", "reason": f"正文太长（{len(body)} 字），上限 {LIMITS['body']} 字"})
 
     user_dir = _user_dir(key)
-    # 目录型（用户移入的整套包 / 内置示例）一律不走接口写：写一个同名 `<id>.md` 会
-    # 盖掉目录里那份（连带 references/ 一起失效），而目录本身改不动——等于「改了没生效」。
-    # 与设置页「目录型不给编辑按钮」同一口径（第 9 版：创造模式也不许写它）。
     existing_item = get(skill_id, key) if _SKILL_ID_RE.match(skill_id) else None
     if existing_item and (existing_item.get("layout") or "file") != "file":
         errors.append({
@@ -854,8 +1131,6 @@ def _skill_errors(key: str, data: Dict[str, Any]) -> tuple:
             ),
         })
     elif _SKILL_ID_RE.match(skill_id) and (user_dir / skill_id).is_dir():
-        # 目录型技能写的是 `skills/<id>/phymathia.md`，这里再写一个 `<id>.md` 会被目录覆盖，
-        # 变成「改了没生效」。宁可明确拒绝，也不让用户白改。
         errors.append({
             "field": "id",
             "reason": (
@@ -871,7 +1146,7 @@ def _skill_errors(key: str, data: Dict[str, Any]) -> tuple:
         and len(existing) + dir_count >= LIMITS["skills"]
     ):
         errors.append({"field": "id", "reason": f"自建技能最多 {LIMITS['skills']} 条，先删几条再加"})
-    return {"id": skill_id, "name": name, "desc": desc, "scope": scope, "body": body}, errors
+    return {"id": skill_id, "name": name, "desc": desc, "scope": scope, "cards": cards, "tags": tags, "body": body}, errors
 
 
 def skill_errors(account: Any, data: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -893,47 +1168,75 @@ def validate_skill(account: Any, data: Dict[str, Any]) -> Dict[str, Any]:
     return clean
 
 
-def save_skill(account: Any, data: Dict[str, Any]) -> Dict[str, Any]:
-    """新建或更新一条自建 skill。返回落盘后的条目；非法输入抛 ValueError。
+def save_skill(account: Any, data: Dict[str, Any], *, review_status: str = "ok") -> Dict[str, Any]:
+    """新建或更新一条自建 skill（硬规则 10 唯一写入口）。
 
-    与内置同 id 时**允许**写入——合并规则本来就是「自建覆盖内置」，写出来的是用户自己的
-    副本（`overridden=True`），升级不会把它盖回去；UI 上给「恢复默认」（删掉副本）出口。
-    第 2 版曾直接拒绝，但那样连内置技能的名字/适用节点都改不了（用户实测提的需求）。
-
-    校验一律走 `validate_skill`（创造模式预览用的是同一份），这里不再重复一遍规则。
+    `review_status` 默认 `ok`（手写保存与创造模式入册即时生效，并清掉旧待确认记录）；
+    仅 `import_skills` 传入 `pending_confirm` / `needs_adapt` 让外部导入先落待确认缓冲。
     """
     key = _account(account)
-    # 只认环境变量硬关：账号级总开关是「现在别路由」，不该连编辑技能一起锁死
     if not _env_on():
         raise ValueError("技能系统已关闭（PHYMATHIA_SKILL_ROUTER=0）")
-    clean = validate_skill(key, data)
+    if review_status not in REVIEW_STATUSES:
+        raise ValueError("非法技能确认状态")
+    if review_status == "ok":
+        clean = validate_skill(key, data)
+    else:
+        clean, errors = _skill_errors(key, data, allow_unconfirmed=True)
+        if errors:
+            raise ValueError(errors[0]["reason"])
     skill_id = clean["id"]
     name = clean["name"]
     desc = clean["desc"]
     scope = clean["scope"]
+    cards = clean["cards"]
+    tags = clean["tags"]
     body = clean["body"]
 
     user_dir = _user_dir(key)
-
     user_dir.mkdir(parents=True, exist_ok=True)
-    # 写出来的 front-matter 直接是**主流形状**（name / description + metadata 扩展字段）：
-    # name 用 slug（与文件名一致，符合规范对 name 的约束），中文名放 metadata.title，
-    # 本地特有的「适用节点」塞进 metadata.scope——主流工具读到未知的 metadata 键不会报错。
-    # 这样把这份 md 改个名字放进 `<id>/SKILL.md` 就能被别的宿主直接吃。
-    text = (
-        "---\n"
-        f"name: {skill_id}\n"
-        f"description: {_yaml_scalar(desc)}\n"
-        "metadata:\n"
-        f"  title: {_yaml_scalar(name)}\n"
-        f"  scope: {', '.join(scope)}\n"
-        "---\n\n"
-        f"{body}\n"
-    )
+    fm_lines = [
+        "---",
+        f"name: {skill_id}",
+        f"description: {_yaml_scalar(desc)}",
+    ]
+    if cards:
+        fm_lines.append(f"cards: {', '.join(cards)}")
+    if tags:
+        fm_lines.append(f"tags: {', '.join(tags)}")
+    fm_lines.extend([
+        "metadata:",
+        f"  title: {_yaml_scalar(name)}",
+        f"  scope: {', '.join(scope)}",
+        "---",
+        "",
+        "",
+        body,
+        "",
+    ])
+    text = "\n".join(fm_lines)
     target = user_dir / f"{skill_id}.md"
     tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, target)
+    reload_skills(key)
+
+    # 同步 state.review 表（仍走同一状态原子写；reviewStatus 不落 md 正文双写）
+    state = read_state(key)
+    review_map = dict(state.get("review") or {})
+    if review_status == "ok":
+        review_map.pop(skill_id, None)
+    else:
+        entry: Dict[str, Any] = {
+            "status": review_status,
+            "suggestedScope": {"cards": list(cards), "tags": list(tags)},
+        }
+        if review_status == "needs_adapt" and data.get("rawScope") is not None:
+            raw_sc = data.get("rawScope")
+            entry["rawScope"] = str(raw_sc)[:500] if not isinstance(raw_sc, list) else [str(x)[:80] for x in raw_sc[:20]]
+        review_map[skill_id] = entry
+    state["review"] = review_map
+    _write_state(key, state)
     reload_skills(key)
     return get(skill_id, key) or {}
 
@@ -979,6 +1282,11 @@ def list_for_ui(account: Any = None) -> Dict[str, Any]:
         "name": item["name"],
         "desc": item["desc"],
         "scope": list(item["scope"]),
+        "cards": list(item.get("cards") or []),
+        "tags": list(item.get("tags") or []),
+        "reviewStatus": item.get("reviewStatus") or "ok",
+        "suggestedScope": dict(item.get("suggestedScope") or {}),
+        "rawScope": item.get("rawScope"),
         "chars": len(item["body"]),
         "builtin": bool(item.get("builtin")),
         "source": item.get("source") or ("builtin" if item.get("builtin") else "user"),
@@ -997,7 +1305,7 @@ def list_for_ui(account: Any = None) -> Dict[str, Any]:
         "scopeSource": item.get("scope_source") or "",
     } for item in items]
     # 分组只算「开着」的：关掉的技能不会出现在任何节点的候选里，放进分组会误导
-    active = [row for row in rows if row["enabled"]]
+    active = [row for row in rows if row["enabled"] and row.get("reviewStatus") == "ok"]
     by_module: Dict[str, List[str]] = {key: [] for key in MODULE_LABELS}
     for item in active:
         for module in item["scope"]:
@@ -1006,6 +1314,8 @@ def list_for_ui(account: Any = None) -> Dict[str, Any]:
         "skills": rows,
         "byModule": by_module,
         "modules": MODULE_LABELS,
+        "cardScopes": CARD_SCOPE_LABELS,
+        "tags": SKILL_TAGS,
         "limits": dict(LIMITS),
         "enabled": enabled(account),
         "counts": {
@@ -1029,11 +1339,11 @@ PLAN_WHY_MAX = 40
 
 
 def capabilities(account: Any = None) -> Dict[str, Any]:
-    """技能系统的能力清单：模型「查着写」的唯一事实源（零 IO、零模型调用）。
+    """技能系统能力清单（作者面说明书＋现役摘要）。
 
-    回答三件事：**格式长什么样**（front-matter 键、正文结构、计划块）、**约束是多少**
-    （id 规则、`LIMITS`、候选卡截断）、**现在库里有什么**（id 清单用来查重、目录型提示
-    别去写）。`existing` 只给摘要，不带正文——正文可能是两万字，工具要用再按 id 取。
+    口径（L6-06 修订）：只读账号磁盘（扫描技能目录/读 state），**不发模型调用**；`existing` 只给
+    摘要不含正文——正文用公开 `read_skill(skill_id, account)` 按 id 取（Q4 白名单符号）。
+    `scope` 保留六键视图兼容，新两层口径在 `scopeSpec` / `authorGuide`。
     """
     key = _account(account)
     items = all_skills(key)
@@ -1042,6 +1352,9 @@ def capabilities(account: Any = None) -> Dict[str, Any]:
         "name": item["name"],
         "desc": item["desc"],
         "scope": list(item["scope"]),
+        "cards": list(item.get("cards") or []),
+        "tags": list(item.get("tags") or []),
+        "reviewStatus": item.get("reviewStatus") or "ok",
         "layout": item.get("layout") or "file",
         "enabled": bool(item.get("enabled", True)),
         "builtin": bool(item.get("builtin")),
@@ -1050,19 +1363,20 @@ def capabilities(account: Any = None) -> Dict[str, Any]:
     } for item in items]
     return {
         "format": {
-            # 第 8 版起写的就是主流形状：一份 md 两边宿主都能读
             "frontMatter": {
                 "name": "技能 id（小写 slug，必须与文件名/目录名一致）",
                 "description": "一句话「做什么＋什么时候用」，进候选卡",
                 "metadata.title": "中文显示名",
-                "metadata.scope": "适用节点键，逗号分隔，只能取 scope 里的键",
+                "metadata.scope": "旧六键适用节点，逗号分隔（兼容保留）",
+                "cards": "适用卡片类型扁平逗号串（physics/math/.../direct/analysis/summary/relation/blank/custom:<id>）",
+                "tags": "用途标签扁平逗号串（13 个 tags 枚举内选取）",
             },
-            "legacyKeys": ["id", "desc", "scope"],  # 旧写法继续能读
+            "legacyKeys": ["id", "desc", "scope"],
             "bodySections": list(BODY_SECTIONS),
         },
         "planBlock": {
             "tag": PLAN_TAG,
-            "shape": '{"<节点键>":"<技能 id>","why":"为什么挂它"}',
+            "shape": '{"<卡片键或用途键>":"<技能 id>","why":"为什么挂它"}',
             "whyMax": PLAN_WHY_MAX,
             "none": f"<{PLAN_TAG}>none</{PLAN_TAG}>",
         },
@@ -1073,6 +1387,28 @@ def capabilities(account: Any = None) -> Dict[str, Any]:
         "limits": dict(LIMITS),
         "cards": {"desc": CARD_DESC_MAX},
         "scope": dict(MODULE_LABELS),
+        "scopeSpec": {
+            "cards": dict(CARD_SCOPE_LABELS),
+            "customPattern": _CUSTOM_CARD_RE.pattern,
+            "tags": dict(SKILL_TAGS),
+            "scopeAliases": dict(SKILL_SCOPE_ALIASES),
+            "reviewStates": list(REVIEW_STATUSES),
+            "budget": {
+                "itemBodyChars": SKILL_BODY_ITEM_MAX_CHARS,
+                "totalBodyChars": SKILL_BODY_TOTAL_MAX_CHARS,
+                "menuChars": MENU_BLOCK_MAX_CHARS,
+                "manualMax": SKILL_MANUAL_MAX_IDS,
+                "autoPerCard": SKILL_AUTO_MAX_PER_CARD,
+            },
+        },
+        "authorGuide": (
+            "新字段用两层 scope：cards 写适用卡片（六模块、direct 直接回答、analysis、summary、relation、blank、"
+            "或 custom:<配方id>），tags 写用途标签（" + "、".join(SKILL_TAGS.keys()) + "）。旧 scope 六键继续可读，"
+            "scope:['extend'] 在 Skill 边界映射为 learn（不存双份）。外部导入默认落 review 表 pending_confirm"
+            "（非法范围落 needs_adapt 并留 rawScope），未确认前只可预览/试跑、不自动投递；确认后 status 为 ok。"
+            "正文软目标 ≤3000 字（存储硬上限 LIMITS.body=20000 不变）；投递单条 ≤6000 字、总池 ≤12000 字，"
+            "超限整条舍不截半句。写 skill 只走 save_skill，正文结构推荐 BODY_SECTIONS 四段。"
+        ),
         "layouts": {
             "file": "skills/<id>.md——一份 md 一条；接口只能写这种",
             "dir": f"skills/<id>/{DIR_ADAPT_FILE}——目录型技能包（可带 references/）",
@@ -1103,24 +1439,44 @@ def _downstream_modules(downstream: Any) -> List[str]:
     out: List[str] = []
     if isinstance(downstream, list):
         for entry in downstream:
-            module = str(entry.get("module") or "").strip() if isinstance(entry, dict) else str(entry or "").strip()
-            if module in MODULE_LABELS and module not in out:
-                out.append(module)
+            keys: List[str] = []
+            if isinstance(entry, dict):
+                mk = package_policy_normalize_module(entry.get("module"))
+                if mk:
+                    keys.append(mk)
+                kind = str(entry.get("kind") or "").strip().lower()
+                if kind in ("direct", "analysis", "summary", "relation", "blank") and kind not in keys:
+                    keys.append(kind)
+                rid = str(entry.get("recipeId") or entry.get("recipe_id") or "").strip().lower()
+                if rid and _CUSTOM_CARD_RE.match("custom:" + rid):
+                    keys.append("custom:" + rid)
+            else:
+                k = SKILL_SCOPE_ALIASES.get(str(entry or "").strip().lower(), str(entry or "").strip().lower())
+                if k in CARD_SCOPE_LABELS:
+                    keys.append(k)
+            for k in keys:
+                if k not in out:
+                    out.append(k)
     return out
 
 
-def menu_block(downstream: Any = None, account: Any = None) -> str:
-    """分析步的候选卡：只列可能用得上的 skill，并要求正文前吐一行计划。
+def package_policy_normalize_module(value: Any) -> str:
+    key = str(value or "").strip().lower()
+    key = SKILL_SCOPE_ALIASES.get(key, key)
+    return key if key in MODULE_LABELS else ""
 
-    downstream 非空（画布上已连好下游节点）时按模块过滤候选；为空（首问路径——
-    模块节点是分析之后才建的）时列全部，由分析步自己决定建议哪些模块。
-    """
+
+def menu_block(downstream: Any = None, account: Any = None) -> str:
+    """分析步候选卡：只列 reviewStatus='ok' 且卡片范围匹配的 skill，整条预算裁剪。"""
     if not enabled(account):
         return ""
     scopes = _downstream_modules(downstream)
     items: List[Dict[str, Any]] = []
     for skill in all_skills(account, only_enabled=True):
-        usable = [s for s in skill["scope"] if (not scopes or s in scopes)]
+        if skill.get("reviewStatus") != "ok" or skill.get("needs_scope"):
+            continue
+        cards = list(skill.get("cards") or skill.get("scope") or [])
+        usable = [s for s in cards if (not scopes or s in scopes)]
         if not usable:
             continue
         row = dict(skill)
@@ -1130,81 +1486,220 @@ def menu_block(downstream: Any = None, account: Any = None) -> str:
         return ""
 
     lines = ["\n\n# 可挂的 skill 候选（这一步只决定「后面生成节点时挂不挂」，不改变你现在写概要的任务）"]
+    included: List[Dict[str, Any]] = []
+    cur_len = len(lines[0])
+    omitted = 0
     for skill in items:
-        labels = "、".join(MODULE_LABELS[s] for s in skill["usable"])
+        labels = "、".join(CARD_SCOPE_LABELS.get(s, s) for s in skill["usable"])
         desc = str(skill["desc"] or "")
         if len(desc) > CARD_DESC_MAX:
-            # 存储放宽到 256 后，卡面只给前 200 字：判断够用，也不让候选卡吃掉分析步的上下文
             desc = desc[:CARD_DESC_MAX].rstrip() + "…"
-        lines.append(f"- id={skill['id']}｜{skill['name']}｜适用节点：{labels}｜{desc}")
-    # 示例行必须取自真实候选：写死某个 id 时，一旦它被关掉，示例里就出现了一个
-    # 「严禁自创」却不在候选中的 id，反倒诱导模型抄它
+        tag_part = ("｜用途：" + "、".join(SKILL_TAGS.get(t, t) for t in skill.get("tags") or [])) if skill.get("tags") else ""
+        line = f"- id={skill['id']}｜{skill['name']}｜适用节点：{labels}{tag_part}｜{desc}"
+        if included and cur_len + len(line) + 1 > MENU_BLOCK_MAX_CHARS:
+            omitted += 1
+            continue
+        lines.append(line)
+        cur_len += len(line) + 1
+        included.append(skill)
+    items = included
+    if omitted:
+        lines.append(f"- （另有 {omitted} 条候选超出候选池字符预算，整条略去未列出）")
+
     sample = items[0]
     sample_module = sample["usable"][0]
     lines.append("")
     lines.append("怎么决定：")
-    lines.append("- 逐条对照「适用节点」与描述：这道题确实落在某条的范围里，就把那条挂给对应节点；")
+    lines.append("- 逐条对照「适用节点／用途标签」与描述：这道题确实落在某条的范围里，就把那条挂给对应节点；")
     lines.append("  明确不适用才跳过，不要因为「这步只写概要」就默认全部不挂——挂的是后面节点，不是这一步。")
     lines.append("- 挂法：在正文最前面单独输出一行（只此一行，不要解释、不要写进概要）：")
-    # 示例行不带列表前缀：模型会照抄这一行的字面样子，若写成「- <skill_plan>…」，
-    # 前端剥离计划块后会留下一个孤立的短横线（_stripSkillPlanBlock 只吃标签本身）
     lines.append(f'<skill_plan>{{"{sample_module}":"{sample["id"]}","why":"一句话说清为什么挂它"}}</skill_plan>')
-    lines.append("- why 选填但强烈建议写：一句话（≤40 字）说清为什么挂这条，用户会在分析卡上点开看；"
-                 "挂了多条时按节点用「；」分开写。")
+    lines.append(f"- why 选填但强烈建议写：一句话（≤{PLAN_WHY_MAX} 字）说清为什么挂这条，用户会在分析卡上点开看；")
+    lines.append("  挂了多条时按节点用「；」分开写。")
     lines.append("- 一条都不合适就输出 <skill_plan>none</skill_plan>。")
-    lines.append("- 键用模块英文键：" + "、".join(f"{k}={v}" for k, v in MODULE_LABELS.items()) + "。")
+    lines.append("- 键可用卡片英文键（六模块、direct 等）或 custom:<配方id>：" + "、".join(f"{k}={v}" for k, v in MODULE_LABELS.items()) + "。")
     lines.append("- 严禁自创候选之外的 id；同一节点最多一条。")
     lines.append("- 这一行与「不要输出 XML 标签」「不要生成模块内容」不冲突：它只是一条调度记录，"
                  "不是模块正文，也不是概要的一部分。")
     return "\n".join(lines)
 
 
-def requested_block(workflow_context: Any, account: Any = None) -> tuple:
-    """模块生成时按计划取正文。返回 (要追加的文本, skill_id)；没有计划返回 ("", "")。
+def _card_keys_for_target(module: Any = "", kind: Any = "", recipe_id: Any = "") -> List[str]:
+    out: List[str] = []
+    raw_m = str(module or "").strip().lower()
+    if _CUSTOM_CARD_RE.match(raw_m):
+        out.append(raw_m)
+    mk = package_policy_normalize_module(module)
+    if mk:
+        out.append(mk)
+    k = str(kind or "").strip().lower()
+    if k in ("direct", "analysis", "summary", "relation", "blank") and k not in out:
+        out.append(k)
+    if str(module or "").strip().lower() == "direct" and "direct" not in out:
+        out.append("direct")
+    rid = str(recipe_id or "").strip().lower()
+    if rid and _CUSTOM_CARD_RE.match("custom:" + rid) and "custom:" + rid not in out:
+        out.append("custom:" + rid)
+    return out
 
-    计划形状由前端给：``workflow_context.skill = {"id": "...", "module": "viz"}``，
-    也兼容直接给 id 字符串。
 
-    **适用范围是硬护栏**（backlog 476②）：计划把「剖视画法」挂到数学节点上时，这里
-    直接不注入——「适用范围」不能只在候选卡里当提示，投递端必须自己也判一次。
-    判据取两处：计划里的 module、`target.module`；两处都缺就不判（旧快照兼容）。
-    """
-    if not enabled(account) or not isinstance(workflow_context, dict):
-        return ("", "")
-    raw = workflow_context.get("skill")
-    skill_id = ""
-    module = ""
+def _target_card_keys(ctx: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    def add(keys):
+        for k in keys:
+            if k not in out:
+                out.append(k)
+    raw = ctx.get("skill")
     if isinstance(raw, dict):
-        skill_id = str(raw.get("id") or raw.get("skill") or "").strip()
-        module = str(raw.get("module") or "").strip()
-    elif isinstance(raw, str):
-        skill_id = raw.strip()
-    if not skill_id:
-        return ("", "")
-    item = get(skill_id, account)
-    if not item:
-        return ("", "")
-    # 单条关掉的技能，即使旧快照的计划里还写着它也不注入
-    if not item.get("enabled", True):
-        return ("", "")
-    if not item.get("body"):
-        # 目录型「待适配 / 超限」条目：正文为空，投递端再判一次（scope 已空，这里是第二道闸）
-        return ("", "")
-    if not module:
-        target = workflow_context.get("target")
-        if isinstance(target, dict):
-            module = str(target.get("module") or "").strip()
-    if module in MODULE_LABELS and module not in item["scope"]:
-        return ("", "")
-    body = item["body"]
+        mk = raw.get("module")
+        # skill.module 可能是模块键或卡片键（如 direct）
+        if _CUSTOM_CARD_RE.match(str(mk or "").strip().lower()):
+            add([str(mk).strip().lower()])
+        elif str(mk or "").strip().lower() in CARD_SCOPE_LABELS:
+            k = str(mk).strip().lower()
+            k = SKILL_SCOPE_ALIASES.get(k, k)
+            add([k])
+        else:
+            add(_card_keys_for_target(mk))
+    top_m = str(ctx.get("module") or "").strip().lower()
+    if top_m:
+        k = SKILL_SCOPE_ALIASES.get(top_m, top_m)
+        add([k] if (k in CARD_SCOPE_LABELS or _CUSTOM_CARD_RE.match(k)) else _card_keys_for_target(top_m))
+    target = ctx.get("target") if isinstance(ctx.get("target"), dict) else {}
+    add(_card_keys_for_target(target.get("module"), target.get("kind"), target.get("recipeId") or target.get("recipe_id")))
+    return out
+
+
+def _skill_matches_card_keys(item: Dict[str, Any], card_keys: List[str], task_tags: Any = None) -> bool:
+    if not card_keys:
+        return False  # L6-04：目标卡缺失/未知绝不跳过护栏
+    icards = list(item.get("cards") or item.get("scope") or [])
+    if icards:
+        return bool(set(icards).intersection(card_keys))
+    # 纯 tags 范围技能：需标签与本次需求标签相交（未给需求标签时仅在显式指定下由外层放行）
+    itags = set(item.get("tags") or [])
+    if itags and isinstance(task_tags, (list, tuple)):
+        return bool(itags.intersection({str(t) for t in task_tags}))
+    return False
+
+
+def _body_block(item: Dict[str, Any]) -> str:
+    body = str(item.get("body") or "")
     if item.get("layout") == "dir" and not item.get("adapted"):
-        # 原版 SKILL.md 直用（没有本地适配层）：先声明宿主能力，压住「跑 build.mjs」
-        # 「开浏览器 4× 目检」这类做不到的步骤——不加这句，模型会编造已经执行过。
         body = HOST_GUARD + body
-    return ("\n\n" + body, skill_id)
+    return "\n\n" + body
 
 
-# ====== 「试一条」预览（2026-11-16 第 3 版）======
+def deliver_skills(workflow_context: Any = None, account: Any = None, *, skill_ids: Any = None,
+                   allow_auto: bool = False, card_keys: Any = None, task_tags: Any = None,
+                   allow_unconfirmed: bool = False) -> Dict[str, Any]:
+    """Skill 投递（L6-07/L6-09 预算）：返回 {text, skill_ids, dropped}。
+
+    - 自动匹配默认每卡最多 1 条，手动 `skill_ids`（≤3）挤占自动槽；
+    - 正文整条注入、不截半句：单条 >6000 字整舍，总池 >12000 字整条舍并写进 dropped；
+    - `reviewStatus != 'ok'` 只在试跑预览（allow_unconfirmed=True）出现，正式投递绝不注入。
+    """
+    result = {"text": "", "skill_ids": [], "dropped": []}
+    if not enabled(account):
+        return result
+    ctx = workflow_context if isinstance(workflow_context, dict) else {}
+    resolved_cards = list(card_keys) if isinstance(card_keys, list) else _target_card_keys(ctx)
+    resolved_cards = [
+        str(c).strip().lower() for c in resolved_cards
+        if c and (str(c).strip().lower() in CARD_SCOPE_LABELS or _CUSTOM_CARD_RE.match(str(c).strip().lower()))
+    ]
+
+    manual_ids: List[str] = []
+    raw_ids = skill_ids
+    if raw_ids is None:
+        legacy = ctx.get("skill")
+        if isinstance(legacy, dict):
+            raw_ids = [legacy.get("id") or legacy.get("skill")]
+        elif isinstance(legacy, str):
+            raw_ids = [legacy]
+    if isinstance(raw_ids, (list, tuple)):
+        for x in raw_ids:
+            sid = str((x.get("id") if isinstance(x, dict) else x) or "").strip()
+            if sid and sid not in manual_ids and len(manual_ids) < SKILL_MANUAL_MAX_IDS:
+                manual_ids.append(sid)
+
+    ordered_candidates: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for sid in manual_ids:
+        item = get(sid, account)
+        if item is None:
+            result["dropped"].append({"id": sid, "reason": "not_found"})
+            continue
+        ordered_candidates.append(item)
+        seen_ids.add(item["id"])
+
+    if allow_auto:
+        auto_room = max(0, SKILL_AUTO_MAX_PER_CARD - len(manual_ids))
+        if auto_room > 0:
+            for item in sorted(all_skills(account, only_enabled=True), key=lambda x: x["id"]):
+                if auto_room <= 0:
+                    break
+                if item["id"] in seen_ids:
+                    continue
+                if _skill_matches_card_keys(item, resolved_cards, task_tags):
+                    ordered_candidates.append(item)
+                    seen_ids.add(item["id"])
+                    auto_room -= 1
+
+    blocks: List[str] = []
+    chosen: List[str] = []
+    pool_chars = 0
+    for item in ordered_candidates:
+        sid = item["id"]
+        if item.get("reviewStatus") != "ok" and not allow_unconfirmed:
+            result["dropped"].append({"id": sid, "reason": "unconfirmed"})
+            continue
+        if not item.get("enabled", True) or not item.get("body"):
+            result["dropped"].append({"id": sid, "reason": "disabled_or_empty"})
+            continue
+        # 卡片护栏：手动 skill_ids 若给了明确 skill.module 仍判卡范围；无 card_keys 不跳过
+        target_cards = resolved_cards
+        raw_sk = ctx.get("skill")
+        if isinstance(raw_sk, dict) and raw_sk.get("module"):
+            target_cards = _card_keys_for_target(raw_sk.get("module"))
+        is_manual = sid in manual_ids
+        matched = _skill_matches_card_keys(item, target_cards, task_tags)
+        if (not matched and is_manual and target_cards and task_tags is None
+                and not (item.get("cards") or item.get("scope")) and (item.get("tags") or [])):
+            # 纯 tags 技能被显式手动点名且未给任务标签：目标卡已知即可投递（卡缺失仍拒）
+            matched = True
+        if not matched:
+            result["dropped"].append({"id": sid, "reason": "scope_mismatch_or_unknown_card"})
+            continue
+        body_len = len(str(item.get("body") or ""))
+        if body_len > SKILL_BODY_ITEM_MAX_CHARS:
+            result["dropped"].append({"id": sid, "reason": "item_over_6000", "chars": body_len})
+            continue
+        block = _body_block(item)
+        if pool_chars + len(block) > SKILL_BODY_TOTAL_MAX_CHARS:
+            result["dropped"].append({"id": sid, "reason": "pool_over_12000", "chars": len(block)})
+            continue
+        blocks.append(block)
+        pool_chars += len(block)
+        chosen.append(sid)
+    result["text"] = "".join(blocks)
+    result["skill_ids"] = chosen
+    return result
+
+
+def requested_block(workflow_context: Any, account: Any = None) -> tuple:
+    """兼容旧签名返回 `(text, skill_id)`；内部走 deliver_skills 同一套护栏与预算。
+
+    L6-04 变更：目标卡缺失/未知不再默认放行（返回空），`extend` 在边界映射 `learn`。
+    """
+    if not isinstance(workflow_context, dict):
+        return ("", "")
+    # 兼容仅传字符串 skill 但由 skill.module 指定的旧调用
+    res = deliver_skills(workflow_context, account)
+    if not res["skill_ids"]:
+        return ("", "")
+    return (res["text"], res["skill_ids"][0])
+
 
 def guess_modules(question: Any) -> Dict[str, List[str]]:
     """从问题里猜出涉及哪几个模块，返回 {模块键: 命中的关键词}。
@@ -1288,12 +1783,12 @@ def preview(question: Any, modules: Iterable[str] | None = None, account: Any = 
         out["notes"].append("节点由请求指定（modules 参数），未按问题推断。")
 
     total = 0
-    for item in by_scope(targets, account):
-        usable = [key for key in item["scope"] if key in targets]
+    for item in by_scope(targets, account, include_unconfirmed=True):
+        usable = [key for key in (item.get('cards') or item['scope']) if key in targets]
         if not usable:
             continue
         # 真到节点上注入时走的就是同一个函数（含 "\n\n" 前缀），预览不做第二套算法
-        block, _ = requested_block({"skill": {"id": item["id"], "module": usable[0]}}, account)
+        block = _body_block(item)
         if not block:
             continue
         total += len(block)
@@ -1302,6 +1797,7 @@ def preview(question: Any, modules: Iterable[str] | None = None, account: Any = 
             "name": item["name"],
             "desc": item["desc"],
             "scope": list(item["scope"]),
+            "reviewStatus": item.get("reviewStatus") or "ok",
             "builtin": bool(item.get("builtin")),
             "usable": usable,
             "usableLabels": [MODULE_LABELS[key] for key in usable],
@@ -1374,10 +1870,15 @@ def _guess_meta(body: str) -> tuple:
 
 
 def parse_import(text: Any, filename: str = "") -> Dict[str, Any]:
-    """把一段 md 解析成「待确认的条目」。不落盘、不抛异常（问题放进 problems）。"""
+    """把一段 md 解析成「待确认的条目」。不落盘、不抛异常（问题放进 problems）。
+
+    三态（L6-05）：无范围/旧 scope 含 direct 等 -> `pending_confirm`（带 suggestedScope）；
+    非法 scope 或字段校验失败 -> `needs_adapt`（保留 rawScope）。
+    """
     raw = str(text or "").replace("\r\n", "\n").strip()
     if not raw:
-        return {"ok": False, "filename": filename, "problems": ["内容是空的"], "warnings": []}
+        return {"ok": False, "filename": filename, "problems": ["内容是空的"], "warnings": [],
+                "reviewStatus": "needs_adapt", "cards": [], "tags": []}
     warnings: List[str] = []
     meta, body = _front_meta(raw)
     if not body:
@@ -1387,7 +1888,6 @@ def parse_import(text: Any, filename: str = "") -> Dict[str, Any]:
         warnings.append("没有 front-matter，已按文件名与正文推断（可在这里直接改）")
 
     guess_title, guess_desc = _guess_meta(body)
-    # id：`id` 字段优先；主流写法里没有 id，用 `name`（规范要求它是与目录同名的 slug）
     skill_id = (_meta_text(meta, "id") or _meta_text(meta, "name")).strip().lower() \
         or _auto_id(raw, filename)
     title = _meta_sub(meta, "metadata", "title") or _meta_text(meta, "title")
@@ -1395,24 +1895,26 @@ def parse_import(text: Any, filename: str = "") -> Dict[str, Any]:
     name = title or (raw_name if raw_name and not _SKILL_ID_RE.match(raw_name.lower()) else "") \
         or guess_title or os.path.splitext(os.path.basename(str(filename or "")))[0] or skill_id
     desc = _clean_line(_meta_text(meta, "description", "desc")) or guess_desc or guess_title
-    scope = _parse_scope(_meta_text(meta, "scope") or _meta_sub(meta, "metadata", "scope"))
+    raw_scope_text = _meta_text(meta, "scope") or _meta_sub(meta, "metadata", "scope")
+    raw_cards_text = _meta_text(meta, "cards") or _meta_sub(meta, "metadata", "cards")
+    cards = _parse_card_scope_list(raw_cards_text) if raw_cards_text else _parse_card_scope_list(raw_scope_text)
+    tags = _parse_tags_list(_meta_text(meta, "tags") or _meta_sub(meta, "metadata", "tags"))
 
-    # 主流包的 description 常写到 300–1000 字。导入是「解析 → 人确认 → 落盘」，所以这里
-    # 截断并写明；手写/编辑路径仍然超限即拒（不静默截断的承诺只对人写的那条路径）。
     if len(desc) > DESC_MAX:
         desc = desc[:DESC_MAX - 1].rstrip() + "…"
         warnings.append(f"描述超过 {DESC_MAX} 字，已截断到 {DESC_MAX} 字——落盘前可以在这里改写")
     guessed_scope = False
-    if not scope:
+    if not cards:
         hits = guess_modules(name + " " + desc + " " + body[:400])
-        scope = [key for key in MODULE_LABELS if key in hits]
-        guessed_scope = bool(scope)
+        cards = [key for key in MODULE_LABELS if key in hits] if not raw_scope_text and not raw_cards_text else []
+        guessed_scope = bool(cards)
         if guessed_scope:
             warnings.append(
-                "没写适用节点，已按内容猜成：" + "、".join(MODULE_LABELS[s] for s in scope) + "（导入前请确认）"
+                "没写适用范围，已按内容猜成：" + "、".join(MODULE_LABELS[s] for s in cards) + "（导入后待确认）"
             )
-        else:
-            warnings.append("没写适用节点，也没猜出来——导入前至少勾一个")
+        elif not raw_scope_text and not raw_cards_text:
+            warnings.append("没写适用范围，也没猜出来——导入前至少勾一个适用卡片或用途标签")
+    scope = [c for c in cards if c in MODULE_LABELS]
 
     problems: List[str] = []
     if not _SKILL_ID_RE.match(skill_id):
@@ -1425,24 +1927,33 @@ def parse_import(text: Any, filename: str = "") -> Dict[str, Any]:
         problems.append("缺一句话描述（模型靠它判断挂不挂）")
     if len(desc) > LIMITS["desc"]:
         problems.append(f"描述太长（{len(desc)} 字，上限 {LIMITS['desc']}）")
-    if not scope:
-        problems.append("没选适用节点")
+    invalid_scope = bool((raw_scope_text or raw_cards_text).strip()) and not cards
+    if not cards and not tags and not invalid_scope and "没写适用范围，也没猜出来——导入前至少勾一个适用卡片或用途标签" not in warnings:
+        warnings.append("没写适用范围，导入后先进待确认，确认前不会自动挂载")
     if len(body) > LIMITS["body"]:
         problems.append(f"正文太长（{len(body)} 字，上限 {LIMITS['body']}）")
 
-    return {
+    review_status = "needs_adapt" if (invalid_scope or problems) else "pending_confirm"
+    out = {
         "ok": not problems,
         "filename": str(filename or ""),
         "id": skill_id,
         "name": name[:LIMITS["name"]],
         "desc": (desc or "")[:LIMITS["desc"]],
         "scope": scope,
+        "cards": cards,
+        "tags": tags,
         "body": body,
         "chars": len(body),
         "guessedScope": guessed_scope,
+        "reviewStatus": review_status,
         "warnings": warnings,
         "problems": problems,
     }
+    if invalid_scope:
+        out["rawScope"] = raw_scope_text or raw_cards_text
+    out["suggestedScope"] = {"cards": list(cards), "tags": list(tags)}
+    return out
 
 
 def parse_imports(texts: Any, account: Any = None) -> Dict[str, Any]:
@@ -1468,7 +1979,12 @@ def parse_imports(texts: Any, account: Any = None) -> Dict[str, Any]:
 
 
 def import_skills(account: Any, skills: Any) -> Dict[str, Any]:
-    """把前端确认过的条目落盘。逐条走 save_skill，失败不中断其余条目。"""
+    """把前端导入的条目落盘（仍逐条走唯一入口 save_skill），默认进入 review 三态缓冲。
+
+    - 范围合法/可猜出：落 `pending_confirm`（不自动投递，确认后才翻 ok）；
+    - 显式带非法范围但其余字段合法：落 `needs_adapt` 并保存 `rawScope`；
+    - id/name/desc/body 硬校验失败：记入 failed（与旧版一致）。
+    """
     rows = skills if isinstance(skills, list) else []
     if not rows:
         raise ValueError("没有要导入的技能")
@@ -1481,7 +1997,22 @@ def import_skills(account: Any, skills: Any) -> Dict[str, Any]:
             failed.append({"id": "", "reason": "条目格式不对"})
             continue
         try:
-            saved = save_skill(account, row)
+            cards_src = row.get("cards") if row.get("cards") is not None else row.get("scope")
+            cards = _parse_card_scope_list(cards_src)
+            tags = _parse_tags_list(row.get("tags"))
+            raw_sc = row.get("rawScope")
+            invalid_raw_scope = bool(str(raw_sc or "").strip()) and not cards and not tags
+            review_status = "needs_adapt" if invalid_raw_scope else "pending_confirm"
+            payload = {
+                "id": row.get("id"),
+                "name": row.get("name"),
+                "desc": row.get("desc"),
+                "cards": cards,
+                "tags": tags,
+                "body": row.get("body"),
+                "rawScope": raw_sc if review_status == "needs_adapt" else None,
+            }
+            saved = save_skill(account, payload, review_status=review_status)
         except ValueError as exc:
             failed.append({"id": str(row.get("id") or ""), "reason": str(exc)})
             continue
@@ -1489,6 +2020,9 @@ def import_skills(account: Any, skills: Any) -> Dict[str, Any]:
             "id": saved.get("id", ""),
             "name": saved.get("name", ""),
             "scope": saved.get("scope", []),
+            "cards": list(saved.get("cards") or []),
+            "tags": list(saved.get("tags") or []),
+            "reviewStatus": saved.get("reviewStatus") or review_status,
             "chars": len(saved.get("body", "")),
             "overridden": bool(saved.get("overridden")),
         })

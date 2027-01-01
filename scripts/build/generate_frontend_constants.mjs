@@ -10,7 +10,7 @@ export function generateFrontendConstantsSync(root) {
   const pyCode = [
     "import json, sys",
     "sys.path.insert(0, 'src')",
-    "from server import config, package_policy",
+    "from server import config, package_policy, skill_registry",
     "data = {",
     "  'LEVEL_LABELS': config.LEVEL_LABELS,",
     "  'LEVEL_PROMPTS': config.LEVEL_PROMPTS,",
@@ -23,6 +23,8 @@ export function generateFrontendConstantsSync(root) {
     "  'MODULE_LABELS': package_policy.MODULE_LABELS,",
     "  'MODULE_KEYS': list(package_policy.MODULE_KEYS),",
     "  'MODULE_KEY_ALIASES': package_policy.MODULE_KEY_ALIASES,",
+    "  'CARD_SCOPE_LABELS': skill_registry.CARD_SCOPE_LABELS,",
+    "  'SKILL_TAGS': skill_registry.SKILL_TAGS,",
     "}",
     "print(json.dumps(data, ensure_ascii=False))",
   ].join('\n');
@@ -39,7 +41,7 @@ export function generateFrontendConstantsSync(root) {
   for (const key of Object.keys(data)) {
     lines.push(`const ${key} = ${JSON.stringify(data[key])};`);
   }
-  lines.push("if (typeof window !== 'undefined') { (/** @type {any} */ (window)).MODULE_LABELS = MODULE_LABELS; (/** @type {any} */ (window)).MODULE_KEY_ALIASES = MODULE_KEY_ALIASES; }");
+  lines.push("if (typeof window !== 'undefined') { const w = /** @type {any} */ (window); w.MODULE_LABELS = MODULE_LABELS; w.MODULE_KEY_ALIASES = MODULE_KEY_ALIASES; w.CARD_SCOPE_LABELS = CARD_SCOPE_LABELS; w.SKILL_TAGS = SKILL_TAGS; }");
   const content = lines.join('\n') + '\n';
   const out = resolve(root, 'src/static/js/generated-pedagogy.js');
   if (!existsSync(out) || readFileSync(out, 'utf8') !== content) {

@@ -406,7 +406,7 @@ def _tool_definitions() -> Dict[str, Dict[str, Any]]:
         {
             "skill": {
                 "type": "object",
-                "description": "完整草稿 {id, name, desc, scope[], body}（不是补丁，每轮都提交整份）",
+                "description": "完整草稿 {id, name, desc, cards[], tags[], scope[]?, body}（cards/tags 为两层适用范围；scope 六键兼容；不是补丁每轮整份提交）",
             },
             "questions": {
                 "type": "array",

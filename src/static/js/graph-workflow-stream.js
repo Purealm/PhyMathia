@@ -305,10 +305,15 @@ function _extractSkillPlan(text) {
   let why = '';
   Object.keys(source).forEach(key => {
     if (key === 'why') {
-      why = String(source[key] || '').slice(0, 120);
+      // L6-07：与后端 PLAN_WHY_MAX=40 同口径，理由最长 40 字
+      why = String(source[key] || '').slice(0, 40);
       return;
     }
-    if (SKILL_MODULE_KEYS.indexOf(key) < 0) return;
+    // B3 / L6-05：放行六模块、analysis/direct/summary/relation/blank、custom:<id> 与 13 用途 tags
+    const allowed = (typeof _skillPlanKeyAllowed === 'function')
+      ? _skillPlanKeyAllowed(key)
+      : (SKILL_MODULE_KEYS.indexOf(key) >= 0 || SKILL_EXTRA_CARD_KEYS.indexOf(key) >= 0);
+    if (!allowed) return;
     const value = source[key];
     const id = typeof value === 'string' ? value.trim() : (value && value.id ? String(value.id).trim() : '');
     if (id) picks[key] = id;

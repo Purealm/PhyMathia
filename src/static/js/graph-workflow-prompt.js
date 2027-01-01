@@ -624,10 +624,63 @@ function _workflowDownstreamModules(node) {
 // 按本节点的模块键取一条。没有计划/没有这一条 → null（后端回落 embedding 兜底）。
 // 说明：不能读 _workflowContextEntries 的条目——它是有损投影（不带 skillPlan），
 // 所以这里自己沿入边走，拐点走 junction/hub 也不会被吞掉。
+const SKILL_EXTRA_CARD_KEYS = ['analysis', 'direct', 'summary', 'relation', 'blank'];
+
+function _skillCardKeysForNode(node) {
+  if (!node) return [];
+  const keys = [];
+  const push = k => { if (k && keys.indexOf(k) < 0) keys.push(k); };
+  if (node.recipeId) push('custom:' + String(node.recipeId).trim().toLowerCase());
+  const mk = String(node.moduleKey || '').trim();
+  if (mk && SKILL_MODULE_KEYS.indexOf(mk) >= 0) push(mk);
+  if (node.kind === 'direct') push('direct');
+  else if (node.kind === 'summary') push('summary');
+  else if (node.kind === 'relation') push('relation');
+  else if (node.kind === 'blank') push('blank');
+  else if (node.kind === 'answer' && !node.manual && !node.socraticMeta) push('analysis');
+  return keys;
+}
+
+function _skillPlanKeyAllowed(key) {
+  if (SKILL_MODULE_KEYS.indexOf(key) >= 0) return true;
+  if (SKILL_EXTRA_CARD_KEYS.indexOf(key) >= 0) return true;
+  if (key && key.indexOf('custom:') === 0 && /^custom:[a-z0-9][a-z0-9-]{0,39}$/.test(key)) return true;
+  return typeof SKILL_TAGS !== 'undefined' && SKILL_TAGS && Object.prototype.hasOwnProperty.call(SKILL_TAGS, key);
+}
+
+function _skillFingerprintCache() {
+  if (typeof window === 'undefined') return {};
+  const w = /** @type {any} */ (window);
+  if (!w.__skillFingerprintMap || typeof w.__skillFingerprintMap !== 'object') w.__skillFingerprintMap = {};
+  return w.__skillFingerprintMap;
+}
+
+function _updateSkillFingerprintsFromItems(items) {
+  const cache = _skillFingerprintCache();
+  (items || []).forEach(it => {
+    if (it && it.id && typeof it.body === 'string') cache[String(it.id)] = _simpleHash(it.body);
+  });
+  return cache;
+}
+
+let _skillFingerprintPromise = null;
+function _prewarmSkillFingerprints() {
+  if (typeof fetch !== 'function') return Promise.resolve(_skillFingerprintCache());
+  if (_skillFingerprintPromise) return _skillFingerprintPromise;
+  _skillFingerprintPromise = Promise.resolve(fetch('/api/skills'))
+    .then(resp => (resp && resp.ok ? resp.json() : null))
+    .then(data => {
+      if (data && Array.isArray(data.skills)) _updateSkillFingerprintsFromItems(data.skills);
+      return _skillFingerprintCache();
+    })
+    .catch(() => _skillFingerprintCache())
+    .then(v => { _skillFingerprintPromise = null; return v; });
+  return _skillFingerprintPromise;
+}
+
 function _workflowSkillPickFor(node) {
-  if (!node || node.kind !== 'module') return null;
-  const key = String(node.moduleKey || '');
-  if (SKILL_MODULE_KEYS.indexOf(key) < 0) return null;
+  const cardKeys = _skillCardKeysForNode(node);
+  if (!cardKeys.length) return null;
   const edges = (typeof _workflowEdgeTable === 'function') ? _workflowEdgeTable() : [];
   const seen = new Set();
   const queue = [String(node.id)];
@@ -645,8 +698,12 @@ function _workflowSkillPickFor(node) {
       if (!source) continue;
       const plan = source.skillPlan;
       const picks = plan && typeof plan === 'object' ? plan.picks : null;
-      const id = picks && picks[key] ? String(picks[key]) : '';
-      if (id) return { id: id, module: key };
+      if (picks) {
+        for (const candKey of cardKeys) {
+          const id = picks[candKey] ? String(picks[candKey]) : '';
+          if (id) return { id: id, module: candKey, card: candKey };
+        }
+      }
       // 就近的分析卡是权威（backlog 476⑤）：它对这颗模块没点名就不再往上找，
       // 否则连环提问的画布会把上一题的技能计划捡过来。闭环反馈卡不算分析卡。
       if (source.kind === 'answer' && !source.manual && !source.socraticMeta) return null;
@@ -846,7 +903,23 @@ function _nodeInputHash(node) {
     const peerContent = peer ? String(_nodeOutputContent(peer, undefined, undefined) || '') : '';
     parts.push('link:' + (edge.relation || edge.label || '') + ':' + _simpleHash(peerContent));
   });
-  return _simpleHash((node.moduleKey || '') + '|' + (node.recipeId || '') + '|' + (node.requirements || '') + '|' + parts.join('|'));
+  // L6-08：哈希纳入难度/风格/自定义风格与本次将挂载 Skill 的正文指纹——
+  // 改设置或改技能后「全部开始」能识别输入已变并重生成；分析卡 analysisHash 不含 Skill 版本（保护名单）。
+  const level = typeof getCurrentLevelValue === 'function' ? getCurrentLevelValue() : '';
+  const style = typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : '';
+  const cs = typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : '';
+  const skillIds = [];
+  if (Array.isArray(node.skillIds)) {
+    node.skillIds.forEach(sid => { const s = String(sid || '').trim(); if (s && skillIds.indexOf(s) < 0) skillIds.push(s); });
+  }
+  const pick = _workflowSkillPickFor(node);
+  if (pick && pick.id && skillIds.indexOf(pick.id) < 0) skillIds.push(pick.id);
+  skillIds.sort();
+  const fpCache = _skillFingerprintCache();
+  const skillSig = skillIds.map(sid => sid + ':' + (fpCache[sid] || 'na')).join(',');
+  const head = 'v2|' + (node.moduleKey || '') + '|' + (node.recipeId || '') + '|' + (node.requirements || '')
+    + '|' + level + '|' + style + '|' + cs + '|' + skillSig;
+  return _simpleHash(head + '|' + parts.join('|'));
 }
 
 // 配方节点的生成提示词（P1）：按底座路由。四槽来自节点内嵌快照（node.recipe），

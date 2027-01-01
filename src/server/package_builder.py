@@ -13,7 +13,7 @@ import base64
 import re
 from typing import Any
 
-from . import accounts, concept, config, context, documents, knowledge, package_policy, profile, skill_registry
+from . import accounts, concept, config, context, documents, knowledge, package_policy, profile, skill_refs, skill_registry
 from .config import LEVEL_PROMPTS, build_pedagogy_suffix, resolve_level, resolve_style
 from .llm_common import estimate_tokens
 from .prompts import (
@@ -518,9 +518,14 @@ def _build_mode1(task_order: dict, account: str, contract: dict, window: int, bu
     custom_style = task_order.get("custom_style") if isinstance(task_order.get("custom_style"), str) else ""
     pedagogy = build_pedagogy_suffix(level, style, custom_style)
 
-    # Skill 挂载（user 尾部，pedagogy 之前；不调用任何模型挑参考）
+    # Skill 挂载（user 尾部，pedagogy 之前）：走 skill_registry.deliver_skills 统一预算与护栏；
+    # 参考文件用本地确定性匹配 compose_local（禁调模型 _pick_skill_refs，预览与实发逐字一致）。
     skill_block = ""
     skill_source = ""
+    delivered_skill_ids: list[str] = []
+    skill_dropped: list[str] = []
+    skill_ref_files: list[str] = []
+    ref_texts: list[str] = []
     if contract.get("allow_skill") and skill_registry.enabled(account):
         try:
             if is_analysis or target_kind_raw == "answer":
@@ -530,37 +535,56 @@ def _build_mode1(task_order: dict, account: str, contract: dict, window: int, bu
                     skill_source = "menu"
             else:
                 raw_ids = task_order.get("skill_ids")
-                if raw_ids is None and isinstance(task_order.get("skill"), dict):
-                    raw_ids = [task_order["skill"].get("id")]
-                elif raw_ids is None and task_order.get("skill"):
-                    raw_ids = [task_order.get("skill")]
-                ids = []
-                if isinstance(raw_ids, (list, tuple)):
-                    for item in raw_ids:
-                        sid = str(item.get("id") if isinstance(item, dict) else item or "").strip()
-                        if sid and sid not in ids:
-                            ids.append(sid)
-                pieces = []
-                used_sids = []
-                for sid in ids[:3]:
-                    blk, got_id = skill_registry.requested_block(
-                        {"skill": {"id": sid, "module": module_key}, "target": {"module": module_key}}, account)
-                    if blk:
-                        pieces.append(blk)
-                        used_sids.append(got_id)
-                if pieces:
-                    skill_block = "".join(pieces)
-                    skill_source = "plan:" + ",".join(used_sids)
+                if raw_ids is None:
+                    # 兼容任务单里的计划技能指定（或前端 _workflowSkillPickFor 推导）
+                    plan_skill = task_order.get("skill")
+                    if isinstance(plan_skill, dict) and plan_skill.get("id"):
+                        raw_ids = [plan_skill["id"]]
+                    elif isinstance(plan_skill, str) and plan_skill.strip():
+                        raw_ids = [plan_skill.strip()]
+                ctx_for_skill = {
+                    "target": {
+                        "module": module_key,
+                        "kind": target_kind_raw,
+                        "recipeId": node.get("recipeId") or task_order.get("recipe_id"),
+                    },
+                }
+                deliv = skill_registry.deliver_skills(
+                    ctx_for_skill, account,
+                    skill_ids=raw_ids,
+                    allow_auto=bool(task_order.get("allow_auto_skill", True)),
+                    task_tags=task_order.get("task_tags"),
+                )
+                delivered_skill_ids = list(deliv.get("skill_ids") or [])
+                skill_dropped = [f"skill:{d.get('id')}:{d.get('reason')}" for d in (deliv.get("dropped") or [])]
+                skill_block = deliv.get("text") or ""
+                skill_source = ("manual:" if raw_ids else "auto:") + ",".join(delivered_skill_ids) if delivered_skill_ids else ""
+                # 本地参考文件匹配：全局 ≤2 份 / ≤12000 字 / ≤4000 token（compose_local 内再卡 ≤4000 token）
+                refs_budget_files = 2
+                refs_budget_chars = 12000
+                for sid in delivered_skill_ids:
+                    if refs_budget_files <= 0 or refs_budget_chars <= 0:
+                        break
+                    rtext, rfiles = skill_refs.compose_local(
+                        sid, question or target_label, account,
+                        max_files=refs_budget_files, max_chars=refs_budget_chars, max_tokens=4000,
+                    )
+                    if rtext and rfiles:
+                        ref_texts.append(rtext)
+                        refs_budget_files -= len(rfiles)
+                        refs_budget_chars -= len(rtext)
+                        skill_ref_files.extend([f"{sid}/{fn}" for fn in rfiles])
         except Exception:
             skill_block = ""
             skill_source = ""
+            ref_texts = []
 
     image_parts = _image_parts(task_order, account)
 
     def render(keep_blocks: list[dict]) -> list[dict]:
         parts = [b["text"] for b in keep_blocks if b and b.get("text")]
         user_text = ("<上下文>\n" + "\n\n".join(parts) + "\n</上下文>\n\n" if parts else "") + task_prompt
-        user_text = user_text + skill_block + pedagogy
+        user_text = user_text + skill_block + "".join(ref_texts) + pedagogy
         return _attach_images([{"role": "system", "content": system_content}, {"role": "user", "content": user_text}], image_parts)
 
     keep = list(ordered_blocks)
@@ -600,7 +624,9 @@ def _build_mode1(task_order: dict, account: str, contract: dict, window: int, bu
         "prior_knowledge_ids": prior_ids,
         "profile_fact_ids": profile_ids if any(b.get("kind") == "profile" for b in keep) else [],
         "rolling_cursor": None,
-        "dropped_sections": dropped,
+        "dropped_sections": dropped + skill_dropped,
+        "skill_ids": delivered_skill_ids,
+        "skill_ref_files": skill_ref_files,
         "sections": sections_chars,
         "model_window_tokens": window,
         "window_source": window_source,

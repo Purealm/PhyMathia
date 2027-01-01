@@ -6,12 +6,13 @@
 2. `pyproject.toml` 不得再全局忽略 F403/F405；
 3. 路由模块（`*_routes.py`）是叶子：除 `src/main.py` 外，server 非路由模块与
    `harness/` 不得导入它们（含 `from server import xxx_routes` 与相对导入）；
-4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 11 个模块
+4. Q4 白名单：`harness/` 允许导入的 `server` 模块与符号仅限现役 10 个模块
    （步骤 08 增补 `server.request_ctx.resolve_request_account`，步骤 09 摘除
-   `server.config.DATA_DIR` 转储后含步骤10 package_builder 为 11 个），`server.llm_transport` 仅放行
-   6 个公开函数（不提前放行 `server.package_builder`）；
-   `harness/skill_forge.py` 的 2 处 `reg.get(...)` 登记为存量例外（计划步骤 10 消除），
-   不得借此把 `get` 加进 `server.skill_registry` 白名单；
+   `server.config.DATA_DIR` 后收口为 10 个；步骤 10 `package_builder` 由 server 路由调用、
+   `harness/` 不导入，故 Q4 保持 10 模块不扩表，`skill_registry` 新增 `read_skill` 符号），
+   `server.llm_transport` 仅放行 6 个公开函数；
+   步骤 10B 已删除 `harness/skill_forge.py` 的 2 处 `reg.get(...)` 存量例外，
+   不得把 `get` 加进 `server.skill_registry` 白名单；
 5. `src/server` 内部跨模块 `_` 私有符号 import 数量棘轮：只减不增；
 6. 所有扫描前断言预期源码目录存在且非空，防止迁包或路径漂移时静默全绿。
 """
@@ -28,7 +29,7 @@ HARNESS_DIR = ROOT / "harness"
 # Q4 白名单：现役 10 个允许被 harness/ 导入的 server 模块及其公开符号。
 # server.llm_transport 于步骤 05B 创建同批放行 6 个公开函数；server.request_ctx
 # 于步骤 08 增补（账号严格校验统一喉咙）；步骤 09 摘除 server.config.DATA_DIR
-# 过渡项（Φ 反馈改走 harness.feedback_store）；server.package_builder 留步骤 10。
+# 过渡项（Φ 反馈改走 harness.feedback_store），收口为 10 模块。
 HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
     "server.accounts": frozenset({"resolve_paths"}),
     "server.embedding": frozenset({"cosine", "embed_texts", "gather_vectors"}),
@@ -65,6 +66,7 @@ HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
             "capabilities",
             "guess_modules",
             "menu_block",
+            "read_skill",
             "save_skill",
             "skill_errors",
             "validate_skill",
@@ -74,9 +76,8 @@ HARNESS_SERVER_WHITELIST: dict[str, frozenset[str]] = {
 }
 
 # 存量违规例外（计划步骤 10 消除；严禁把 get 加进 server.skill_registry 白名单）
-HARNESS_SERVER_LEGACY_EXCEPTIONS: dict[tuple[str, str, str], int] = {
-    ("harness/skill_forge.py", "server.skill_registry", "get"): 2,  # lines 161, 239
-}
+# 步骤 10B：skill_forge 两处 reg.get 已改走公开 read_skill，存量例外清零（不再给 get 留口）
+HARNESS_SERVER_LEGACY_EXCEPTIONS: dict[tuple[str, str, str], int] = {}
 
 # src/server 内部跨模块 `_` 私有符号 import 数量棘轮基线（只减不增）
 SERVER_INTERNAL_PRIVATE_IMPORT_BASELINE = 103

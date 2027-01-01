@@ -237,3 +237,55 @@ def compose(skill_id: str, names: Iterable[str], account: Any = None, max_chars:
         "与上面的契约冲突时以上面的契约为准（本项目的产物形态、尺寸、依赖限制优先）。\n\n"
     )
     return head + "\n\n".join(chunks) + "\n</skill_refs>"
+
+
+
+def _local_tokens(text: Any) -> set:
+    """本地零模型分词：ASCII 词（≥2 字符）＋中文 2 字滑动二元组。"""
+    s = str(text or "").lower()
+    out = set(m.group(0) for m in re.finditer(r"[a-z0-9_]{2,}", s))
+    cjk = "".join(ch for ch in s if "\u4e00" <= ch <= "\u9fff")
+    for i in range(len(cjk) - 1):
+        out.add(cjk[i:i + 2])
+    return out
+
+
+def compose_local(skill_id: str, question: Any, account: Any = None, *,
+                  max_files: int = MAX_FILES, max_chars: int = MAX_CHARS,
+                  max_tokens: int = 4000):
+    """本地确定性挑选参考文件（L6-09：build_package 内禁调模型 `_pick_skill_refs`）。
+
+    算法纯本地：按问题词元与「文件名＋INDEX/标题标签」的重合度打分，只挑 score>0 的参考，
+    无关键词命中返回 `("", [])`（降级不误报，守 #478 L1 口径）；返回 `(block_text, files)`。
+    """
+    cat = catalog(skill_id, account)
+    if not cat:
+        return "", []
+    q_tokens = _local_tokens(question)
+    scored = []
+    for row in cat:
+        label = str(row.get("label") or "")
+        fname = str(row.get("file") or "")
+        hay = label + " " + os.path.splitext(fname)[0]
+        label_tokens = _local_tokens(hay)
+        overlap = len(q_tokens & label_tokens)
+        bonus = 3 if question and str(question).strip() and str(question).strip()[:12] in label else 0
+        score = overlap + bonus
+        if score > 0 and fname:
+            scored.append((-score, fname))
+    scored.sort()
+    names = [fname for _, fname in scored[:max(0, int(max_files))]]
+    if not names:
+        return "", []
+    from .llm_common import estimate_tokens
+    while names:
+        text = compose(skill_id, names, account, max_chars=max_chars)
+        if not text:
+            return "", []
+        if estimate_tokens(text) <= max_tokens or len(names) == 1:
+            if estimate_tokens(text) > max_tokens and len(names) == 1:
+                # 单份仍超 token 上限时按字符预算收紧重拼（compose 按小节安全边界 _clip）
+                text = compose(skill_id, names, account, max_chars=max(1500, max_tokens * 3))
+            return text, names
+        names.pop()  # 整份舍弃排名最低的参考（不按句截断参考组合）
+    return "", []

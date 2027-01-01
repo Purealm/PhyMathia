@@ -67,8 +67,8 @@ def available() -> bool:
 
 
 def draft_token(clean: Dict[str, Any]) -> str:
-    """草稿指纹：五个字段按键排序后取 sha256 前 12 位。"""
-    payload = {key: clean.get(key) for key in ("id", "name", "desc", "scope", "body")}
+    """草稿指纹：含 cards/tags 等七个字段按键排序后取 sha256 前 12 位（改范围即失效）。"""
+    payload = {key: clean.get(key) for key in ("id", "name", "desc", "scope", "cards", "tags", "body")}
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:DRAFT_TOKEN_LEN]
 
@@ -107,13 +107,13 @@ def _routing_preview(reg, scope: List[str], questions: Any, avoid: Any) -> Dict[
             continue
         matched = reg.guess_modules(text)
         keys = [key for key in reg.MODULE_LABELS if key in matched]
-        usable = [key for key in scope if (not keys or key in keys)]
+        usable = [key for key in scope if key in reg.MODULE_LABELS and (not keys or key in keys)]
         rows.append({
             "question": text[:80],
             "matchedModules": [reg.MODULE_LABELS[key] for key in keys],
             "matchSource": "keywords" if keys else "all",
             "wouldEnterCandidates": bool(usable),
-            "usableModules": [reg.MODULE_LABELS[key] for key in usable],
+            "usableModules": [reg.MODULE_LABELS.get(key, key) for key in usable],
         })
     avoid_rows: List[Dict[str, Any]] = []
     for raw in list(avoid or [])[:MAX_TEST_QUESTIONS]:
@@ -122,7 +122,7 @@ def _routing_preview(reg, scope: List[str], questions: Any, avoid: Any) -> Dict[
             continue
         matched = reg.guess_modules(text)
         keys = [key for key in reg.MODULE_LABELS if key in matched]
-        usable = [key for key in scope if (not keys or key in keys)]
+        usable = [key for key in scope if key in reg.MODULE_LABELS and (not keys or key in keys)]
         avoid_rows.append({
             "question": text[:80],
             "wouldAlsoMatch": bool(usable),
@@ -149,6 +149,8 @@ def _skill_spec(account: Any) -> Dict[str, Any]:
         "limits": caps["limits"],
         "cards": caps["cards"],
         "scope": caps["scope"],
+        "scopeSpec": caps.get("scopeSpec") or {},
+        "authorGuide": caps.get("authorGuide") or "",
         "layouts": caps["layouts"],
         "existing": caps["existing"],
         "counts": caps["counts"],
@@ -158,7 +160,7 @@ def _skill_spec(account: Any) -> Dict[str, Any]:
 
 def _read_skill(account: Any, skill_id: str) -> Dict[str, Any]:
     reg = _registry()
-    item = reg.get(skill_id, account)
+    item = reg.read_skill(skill_id, account)
     if not item:
         ids = [row["id"] for row in reg.capabilities(account).get("existing") or []]
         return {"error": f"没有这条技能：{skill_id}", "existing": ids}
@@ -171,6 +173,8 @@ def _read_skill(account: Any, skill_id: str) -> Dict[str, Any]:
         "name": item["name"],
         "desc": item["desc"],
         "scope": list(item["scope"]),
+        "cards": list(item.get("cards") or []),
+        "tags": list(item.get("tags") or []),
         "layout": item.get("layout") or "file",
         "enabled": bool(item.get("enabled", True)),
         "builtin": bool(item.get("builtin")),
@@ -197,7 +201,7 @@ def _preview_skill(account: Any, args: Dict[str, Any]) -> Dict[str, Any]:
         }
     clean = reg.validate_skill(account, payload)
     signals = _body_signals(reg, clean["body"])
-    routing = _routing_preview(reg, clean["scope"], args.get("questions"), args.get("avoid"))
+    routing = _routing_preview(reg, clean.get("cards") or clean["scope"], args.get("questions"), args.get("avoid"))
     target = _existing_row(reg, account, clean["id"])
     notes = list(signals["warnings"])
     if routing["tooBroad"]:
@@ -212,6 +216,8 @@ def _preview_skill(account: Any, args: Dict[str, Any]) -> Dict[str, Any]:
         "id": clean["id"],
         "name": clean["name"],
         "scope": clean["scope"],
+        "cards": clean.get("cards") or [],
+        "tags": clean.get("tags") or [],
         "chars": {"body": len(clean["body"]), "bodyLimit": reg.LIMITS["body"], "desc": len(clean["desc"])},
         "signals": signals,
         "routing": routing,
@@ -236,7 +242,7 @@ def _install_skill(account: Any, args: Dict[str, Any]) -> Dict[str, Any]:
             "ok": False,
             "error": "入册的草稿与预览过的那一版不一致（或没带 draftToken）。先调 preview_skill 重新预览，拿到 draftToken 再原样带上。",
         }
-    before = reg.get(clean["id"], account)
+    before = reg.read_skill(clean["id"], account)
     item = reg.save_skill(account, clean)
     menu = reg.menu_block(None, account)
     return {

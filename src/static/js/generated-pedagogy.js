@@ -12,4 +12,6 @@ const CUSTOM_STYLE_WRAPPER = "（用户自定义偏好：以下内容只用于�
 const MODULE_LABELS = {"physics":"物理视角","math":"数学视角","graph":"知识图谱","viz":"交互可视化","socratic":"苏格拉底追问","learn":"进阶学习"};
 const MODULE_KEYS = ["physics","math","graph","viz","socratic","learn"];
 const MODULE_KEY_ALIASES = {"extend":"learn"};
-if (typeof window !== 'undefined') { (/** @type {any} */ (window)).MODULE_LABELS = MODULE_LABELS; (/** @type {any} */ (window)).MODULE_KEY_ALIASES = MODULE_KEY_ALIASES; }
+const CARD_SCOPE_LABELS = {"physics":"物理视角","math":"数学视角","graph":"知识图谱","viz":"交互可视化","socratic":"苏格拉底追问","learn":"进阶学习","analysis":"问题分析","direct":"直接回答","summary":"AI 总结","relation":"知识联系","blank":"空白卡"};
+const SKILL_TAGS = {"explain":"讲解","derive":"推导","physical_intuition":"物理直觉","math_structure":"数学结构","inquiry":"探究","visualize":"可视化","graph_map":"图谱","compare":"对比","worked_example":"例题","summarize":"总结","extend_explore":"拓展","rigor_check":"严谨检验","polish":"润色"};
+if (typeof window !== 'undefined') { const w = /** @type {any} */ (window); w.MODULE_LABELS = MODULE_LABELS; w.MODULE_KEY_ALIASES = MODULE_KEY_ALIASES; w.CARD_SCOPE_LABELS = CARD_SCOPE_LABELS; w.SKILL_TAGS = SKILL_TAGS; }

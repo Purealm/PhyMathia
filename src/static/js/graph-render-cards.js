@@ -234,8 +234,20 @@ function _skillDisplayName(id) {
 }
 
 function _skillModuleLabel(key) {
-  const meta = (typeof GRAPH_MODULE_META === 'object' && GRAPH_MODULE_META) ? GRAPH_MODULE_META[key] : null;
-  return (meta && meta.label) || String(key || '');
+  const k = String(key || '');
+  const meta = (typeof GRAPH_MODULE_META === 'object' && GRAPH_MODULE_META) ? GRAPH_MODULE_META[k] : null;
+  if (meta && meta.label) return meta.label;
+  if (typeof CARD_SCOPE_LABELS === 'object' && CARD_SCOPE_LABELS && CARD_SCOPE_LABELS[k]) return CARD_SCOPE_LABELS[k];
+  if (typeof SKILL_TAGS === 'object' && SKILL_TAGS && SKILL_TAGS[k]) return SKILL_TAGS[k];
+  if (k.indexOf('custom:') === 0) {
+    const rid = k.slice(7);
+    if (typeof getUserRecipes === 'function') {
+      const rec = (getUserRecipes() || []).find(r => r && (r.id === rid || r.key === rid));
+      if (rec && rec.name) return rec.name;
+    }
+    return rid || k;
+  }
+  return k;
 }
 
 function _graphSkillPlanChipHtml(node) {
@@ -246,7 +258,9 @@ function _graphSkillPlanChipHtml(node) {
   const picks = plan && typeof plan === 'object' ? plan.picks : null;
   if (!picks || typeof picks !== 'object') return '';
   const rows = [];
-  GRAPH_SKILL_MODULE_ORDER.forEach(key => {
+  const orderedKeys = GRAPH_SKILL_MODULE_ORDER.slice();
+  Object.keys(picks).forEach(key => { if (orderedKeys.indexOf(key) < 0) orderedKeys.push(key); });
+  orderedKeys.forEach(key => {
     const id = picks[key];
     if (!id) return;
     rows.push({

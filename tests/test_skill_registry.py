@@ -71,8 +71,8 @@ def test_requested_block_by_plan():
     assert skill_id == "iso-cutaway"
     assert text.startswith("\n\n")
     assert "画法" in text
-    # 也兼容直接给 id 字符串
-    text2, skill_id2 = skill_registry.requested_block({"skill": "iso-cutaway"})
+    # 字符串 id 简写仍兼容（须给目标模块判护栏，见下）
+    text2, skill_id2 = skill_registry.requested_block({"skill": "iso-cutaway", "module": "viz"})
     assert skill_id2 == "iso-cutaway"
     assert text2 == text
     # 查不到 id / 没有计划 → 空，绝不返回半截文本
@@ -100,7 +100,7 @@ def test_user_skill_roundtrip_and_isolation():
 
     # 进了候选卡与投递
     assert "force-analysis" in skill_registry.menu_block([{"module": "physics"}], "acct1")
-    text, sid = skill_registry.requested_block({"skill": "force-analysis"}, "acct1")
+    text, sid = skill_registry.requested_block({"skill": "force-analysis", "module": "physics"}, "acct1")
     assert sid == "force-analysis" and "研究对象" in text
 
     # 删除
@@ -287,8 +287,8 @@ def test_requested_block_enforces_scope():
     assert skill_registry.requested_block({"skill": {"id": "iso-cutaway", "module": "viz"}})[1] == "iso-cutaway"
     # 计划只给 id 时看 target.module
     assert skill_registry.requested_block({"skill": "iso-cutaway", "target": {"module": "math"}}) == ("", "")
-    # 两处都没有模块信息：旧快照兼容，放行
-    assert skill_registry.requested_block({"skill": "iso-cutaway"})[1] == "iso-cutaway"
+    # L6-04 收口：两处都没有卡片/模块信息时不再跳过护栏，一律不注入
+    assert skill_registry.requested_block({"skill": "iso-cutaway"}) == ("", "")
 
 
 def test_switch_off_by_env(monkeypatch):

@@ -63,6 +63,9 @@ async def api_skills_save(request: Request):
         "name": saved.get("name", ""),
         "desc": saved.get("desc", ""),
         "scope": saved.get("scope", []),
+        "cards": saved.get("cards", []),
+        "tags": saved.get("tags", []),
+        "reviewStatus": saved.get("reviewStatus") or "ok",
         "chars": len(saved.get("body", "")),
         "builtin": bool(saved.get("builtin")),
         "source": saved.get("source") or ("builtin" if saved.get("builtin") else "user"),
@@ -188,14 +191,15 @@ async def api_skills_scope(request: Request):
     if _readonly_request(request):
         raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
     skill_id = str(payload.get("id") or "").strip()
+    raw_scope = payload.get("cards") if payload.get("cards") is not None else payload.get("scope")
     try:
-        scope = await asyncio.to_thread(skill_registry.set_skill_scope, account, skill_id, payload.get("scope"))
+        scope = await asyncio.to_thread(skill_registry.set_skill_scope, account, skill_id, raw_scope)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.warning(f"Skill scope assign failed: {exc}")
         raise HTTPException(status_code=500, detail="保存适用节点失败，请稍后重试") from exc
-    return {"ok": True, "id": skill_id, "scope": scope, "needsScope": not scope}
+    return {"ok": True, "id": skill_id, "scope": [c for c in scope if c in skill_registry.MODULE_LABELS], "cards": scope, "needsScope": not scope}
 
 
 @router.post("/api/skills/import")
@@ -223,3 +227,37 @@ async def api_skills_import(request: Request):
     except Exception as exc:
         logger.warning(f"Skill import failed: {exc}")
         raise HTTPException(status_code=500, detail="导入失败，请稍后重试") from exc
+
+
+
+@router.post("/api/skills/confirm")
+async def api_skills_confirm(request: Request):
+    """确认导入条目适用范围并把 review 状态翻为 ok（确认后才参与正式投递）。body: {id, cards?, tags?}。"""
+    payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
+    if _readonly_request(request):
+        raise HTTPException(status_code=403, detail="查阅模式下不能修改技能")
+    skill_id = str(payload.get("id") or "").strip()
+    if not skill_id:
+        raise HTTPException(status_code=400, detail="缺少 id")
+    try:
+        item = await asyncio.to_thread(
+            skill_registry.confirm_skill_scope, account, skill_id,
+            payload.get("cards"), payload.get("tags"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True, "id": item.get("id", skill_id),
+        "cards": list(item.get("cards") or []),
+        "tags": list(item.get("tags") or []),
+        "reviewStatus": item.get("reviewStatus") or "ok",
+    }
+
+
+@router.post("/api/skills/export")
+async def api_skills_export(request: Request):
+    """导出技能为 front-matter md（只读，不落盘）。body: {ids?: [...]}（缺省导出全部）。"""
+    payload = await _parse_json_object(request)
+    account = _account_id(request, payload)
+    files = await asyncio.to_thread(skill_registry.export_skills, account, payload.get("ids"))
+    return {"ok": True, "files": files}

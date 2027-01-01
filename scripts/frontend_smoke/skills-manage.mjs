@@ -2,7 +2,7 @@
 // 范围：_settingsSkillGroups 的关闭项归属（2026-11-17 二次拍板：不挪窝）、_settingsSkillRowHtml 的按钮集合、
 //       _settingsSkillImportEntryHtml 的字段与坏条目处理、四个新接口的静态契约。
 // 纯同步用例：不碰 fetch / DOM，只调沙箱里的真函数与源码字符串。
-import { check, sandbox, fs, readJs } from './_runner.mjs';
+import { check, sandbox, fs, readJs, vm } from './_runner.mjs';
 
 const settingsSrc = () => readJs('src/static/js/settings.js');
 
@@ -133,6 +133,42 @@ export function run() {
     }
     // 圆角令牌：设计尺子会拦裸值
     if (/border-radius:999px/.test(src)) throw new Error('技能页仍用裸圆角 999px，应走 var(--r-pill)');
+    return true;
+  });
+
+  check('skills-manage: L6-05 三态徽标/确认按钮/编辑器两层勾选与确认导出函数就位', () => {
+    const pendHtml = sandbox._settingsSkillRowHtml(row({
+      id: 'imp-a', source: 'user', builtin: false, reviewStatus: 'pending_confirm',
+      cards: ['direct'], tags: ['explain'], scope: [],
+      suggestedScope: { cards: ['direct'], tags: ['explain'] }
+    }));
+    if (!pendHtml.includes('待确认') || !pendHtml.includes('settingsSkillConfirm(')) {
+      throw new Error('pending_confirm 行缺「待确认」徽标或确认按钮');
+    }
+    const badHtml = sandbox._settingsSkillRowHtml(row({
+      id: 'imp-b', source: 'user', builtin: false, reviewStatus: 'needs_adapt',
+      rawScope: 'bogus-card', cards: [], tags: [], scope: []
+    }));
+    if (!badHtml.includes('待适配') || !badHtml.includes('bogus-card') || !badHtml.includes('settingsSkillConfirm(')) {
+      throw new Error('needs_adapt 行缺「待适配」/rawScope/确认入口：' + badHtml.slice(0, 300));
+    }
+    const okHtml = sandbox._settingsSkillRowHtml(row({ reviewStatus: 'ok' }));
+    if (okHtml.includes('settingsSkillConfirm(')) throw new Error('已生效条目不应出现「确认生效」按钮');
+
+    vm.runInContext(`
+      _skillsPage.draft = { id: 'e1', name: 'E', desc: 'd', cards: ['direct'], tags: ['explain'], body: 'b' };
+    `, sandbox);
+    try {
+      const ed = sandbox._settingsSkillEditorHtml();
+      if (!ed.includes('value="direct" checked') || !ed.includes('class="skillTag" value="explain" checked')) {
+        throw new Error('编辑器未回显 cards/tags 勾选：' + ed.slice(0, 300));
+      }
+    } finally {
+      vm.runInContext('_skillsPage.draft = null;', sandbox);
+    }
+    if (typeof sandbox.settingsSkillConfirm !== 'function' || typeof sandbox.settingsSkillExport !== 'function') {
+      throw new Error('settingsSkillConfirm / settingsSkillExport 未定义');
+    }
     return true;
   });
 }

@@ -9,6 +9,8 @@
 const _skillsPage = {
   loaded: false, loading: false, error: '', message: '',
   items: [], byModule: {}, limits: { name: 40, desc: 256, body: 20000, skills: 40 }, draft: null,
+  cardScopes: /** @type {Record<string, string>} */ ({}),
+  tagLabels: /** @type {Record<string, string>} */ ({}),
   routerEnabled: true, counts: null,
   // 第 8 版：装进来的主流技能包普遍没写适用节点，这里攒「这次点了哪些节点」再提交
   // （键是 id，值是模块键数组；提交成功后清掉，跟着列表重载）
@@ -22,6 +24,50 @@ const SKILL_SCOPE_OPTIONS = [
   ['physics', '物理视角'], ['math', '数学视角'], ['graph', '知识图谱'],
   ['viz', '交互可视化'], ['socratic', '苏格拉底追问'], ['learn', '进阶学习']
 ];
+const SKILL_CARD_EXTRA_OPTIONS = [
+  ['analysis', '问题分析'], ['direct', '直接回答'], ['summary', 'AI 总结'],
+  ['relation', '知识联系'], ['blank', '空白卡']
+];
+const SKILL_CARD_OPTIONS = SKILL_SCOPE_OPTIONS.concat(SKILL_CARD_EXTRA_OPTIONS);
+
+function _settingsSkillCardOptions(extraCards) {
+  const list = SKILL_CARD_OPTIONS.slice();
+  if (typeof getUserRecipes === 'function') {
+    (getUserRecipes() || []).forEach(r => {
+      const rid = r && (r.id || r.key);
+      if (rid) list.push(['custom:' + String(rid), '自定义配方：' + (r.name || rid)]);
+    });
+  }
+  (extraCards || []).forEach(c => {
+    const key = String(c || '');
+    if (key.indexOf('custom:') === 0 && !list.some(pair => pair[0] === key)) list.push([key, key.slice(7)]);
+  });
+  return list;
+}
+
+function _settingsSkillTagsMap() {
+  if (_skillsPage.tagLabels && Object.keys(_skillsPage.tagLabels).length) return _skillsPage.tagLabels;
+  if (typeof SKILL_TAGS === 'object' && SKILL_TAGS) return SKILL_TAGS;
+  return {};
+}
+
+function _settingsSkillTagOptions() {
+  const map = _settingsSkillTagsMap();
+  return Object.keys(map).map(k => [k, map[k]]);
+}
+
+function _settingsSkillCardLabels(cards) {
+  const opts = _settingsSkillCardOptions(cards);
+  return (cards || []).map(key => {
+    const found = opts.filter(pair => pair[0] === key)[0];
+    return found ? found[1] : key;
+  }).join(' · ');
+}
+
+function _settingsSkillTagLabels(tags) {
+  const map = _settingsSkillTagsMap();
+  return (tags || []).map(key => map[key] || key).join(' · ');
+}
 
 function settingsSkillsLoad(force) {
   if (_skillsPage.loading) return;
@@ -38,6 +84,9 @@ function settingsSkillsLoad(force) {
       _skillsPage.items = Array.isArray(data.skills) ? data.skills : [];
       _skillsPage.byModule = (data.byModule && typeof data.byModule === 'object') ? data.byModule : {};
       if (data.limits) _skillsPage.limits = data.limits;
+      if (data.cardScopes && typeof data.cardScopes === 'object') _skillsPage.cardScopes = data.cardScopes;
+      if (data.tags && typeof data.tags === 'object') _skillsPage.tagLabels = data.tags;
+      if (typeof _updateSkillFingerprintsFromItems === 'function') _updateSkillFingerprintsFromItems(_skillsPage.items);
       if (typeof data.enabled === 'boolean') _skillsPage.routerEnabled = data.enabled;
       _skillsPage.counts = (data.counts && typeof data.counts === 'object') ? data.counts : null;
       _skillsPage.loaded = true;
@@ -69,6 +118,8 @@ function _settingsSkillRowHtml(item) {
   // needsScope＝此刻完全没有生效（候选、投递都拿不到），但要人指定节点，不是去改文件。
   const needsScope = !!item.needsScope;
   const adapted = item.adapted !== false;
+  const reviewStatus = item.reviewStatus || 'ok';
+  const rawCards = Array.isArray(item.cards) && item.cards.length ? item.cards : (item.scope || []);
   const tags = [];
   if (item.overridden) tags.push('改过的内置');
   else if (item.builtin) tags.push('内置');
@@ -83,7 +134,12 @@ function _settingsSkillRowHtml(item) {
       + 'border:1px solid var(--border);border-radius:var(--r-pill);padding:0 6px">' + _settingsEsc(text) + '</span>';
   }).join('');
   // 「待适配 / 超限 / 待指定」必须显眼：它不是状态瑕疵，而是「这条技能此刻完全没有生效」
-  const warn = (needsAdapt || needsScope)
+  const reviewBadge = reviewStatus === 'pending_confirm'
+    ? '<span style="margin-left:6px;font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:var(--r-pill);padding:0 6px">待确认</span>'
+    : (reviewStatus === 'needs_adapt'
+      ? '<span style="margin-left:6px;font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:var(--r-pill);padding:0 6px">待适配</span>'
+      : '');
+  const warn = (needsAdapt || (needsScope && reviewStatus === 'ok'))
     ? '<span style="margin-left:6px;font-size:11px;color:var(--accent);'
       + 'border:1px solid var(--accent);border-radius:var(--r-pill);padding:0 6px">'
       + (needsAdapt ? (item.oversize ? '正文超限' : '缺正文') : '待指定节点') + '</span>'
@@ -105,12 +161,30 @@ function _settingsSkillRowHtml(item) {
     ? '<button type="button" class="settings-hk-reset" onclick="settingsSkillDelete(\'' + id + '\', '
       + (item.overridden ? 'true' : 'false') + ')">' + (item.overridden ? '恢复默认' : '删除') + '</button>'
     : '';
-  const scopeText = (item.scope && item.scope.length)
-    ? _settingsSkillScopeLabels(item.scope)
-    : (needsScope ? '未指定' : '未挂节点');
+  const tagsText = (item.tags && item.tags.length) ? ' · 用途：' + _settingsSkillTagLabels(item.tags) : '';
+  const scopeText = (rawCards && rawCards.length)
+    ? _settingsSkillCardLabels(rawCards)
+    : (needsScope || reviewStatus !== 'ok' ? '未指定' : '未挂节点');
   const where = isDir && item.dir ? ' · 目录 ' + _settingsEsc(item.dir) + '/' : '';
   let hint = '';
-  if (needsScope && !item.oversize) {
+  if (reviewStatus === 'pending_confirm') {
+    const sug = item.suggestedScope || {};
+    const sugText = (sug.cards && sug.cards.length ? _settingsSkillCardLabels(sug.cards) : '')
+      + (sug.tags && sug.tags.length ? ((sug.cards && sug.cards.length) ? ' · ' : '') + _settingsSkillTagLabels(sug.tags) : '');
+    hint = '<div style="font-size:11px;margin-top:3px;color:var(--accent);line-height:1.5">'
+      + '导入后先进「待确认」，目前不会自动挂载到任何卡片（可在下方「试一条」预览效果）。确认适用范围后正式生效。'
+      + (sugText ? '建议范围：' + _settingsEsc(sugText) : '')
+      + '</div>';
+  } else if (reviewStatus === 'needs_adapt') {
+    const sug = item.suggestedScope || {};
+    const hasSug = (sug.cards && sug.cards.length) || (sug.tags && sug.tags.length);
+    hint = '<div style="font-size:11px;margin-top:3px;color:var(--accent);line-height:1.5">'
+      + '原适用范围无法识别'
+      + (item.rawScope ? '（原值：' + _settingsEsc(String(item.rawScope)) + '）' : '')
+      + '，当前不会自动挂载。请点「编辑」改勾适用卡片/标签后保存；'
+      + (hasSug ? '也可直接点「确认生效」采用识别出的可用范围。' : '勾选范围后再确认。')
+      + '</div>';
+  } else if (needsScope && !item.oversize) {
     // 第 8 版：不让人去改别人的文件——选完写进 skills_state.json，md 一个字节不动
     const draft = _settingsSkillScopeDraft(item.id);
     const chips = SKILL_SCOPE_OPTIONS.map(pair => {
@@ -147,13 +221,16 @@ function _settingsSkillRowHtml(item) {
   return '<div style="display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)'
     + (item.enabled ? '' : ';opacity:.62') + '">'
     + '<div style="flex:1;min-width:0">'
-    + '<div style="font-size:13px;color:var(--text-primary)">' + _settingsEsc(item.name) + badges + warn + '</div>'
+    + '<div style="font-size:13px;color:var(--text-primary)">' + _settingsEsc(item.name) + badges + reviewBadge + warn + '</div>'
     + '<div style="font-size:12px;opacity:.75;margin-top:2px">' + _settingsEsc(item.desc || '（没有描述）') + '</div>'
     + '<div style="font-size:11px;opacity:.55;margin-top:2px">id：' + id
-    + ' · 适用：' + _settingsEsc(scopeText) + ' · 正文 ' + (item.chars || 0) + ' 字' + where + '</div>'
+    + ' · 适用：' + _settingsEsc(scopeText) + _settingsEsc(tagsText) + ' · 正文 ' + (item.chars || 0) + ' 字' + where + '</div>'
     + hint
     + '</div><div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end">'
-    + toggle + edit + del + '</div></div>';
+    + (reviewStatus !== 'ok'
+      ? '<button type="button" class="settings-hk-resetall" onclick="settingsSkillConfirm(\'' + id + '\')">确认生效</button>'
+      : '')
+    + toggle + (reviewStatus !== 'ok' && isDir ? '' : edit) + del + '</div></div>';
 }
 
 // 按节点分组（2026-11-16 第 4 步）：接口一直在回 byModule，前端原先平铺没用上。
@@ -235,10 +312,18 @@ function _settingsSkillRowsHtml() {
 function _settingsSkillEditorHtml() {
   const draft = _skillsPage.draft || {};
   const editing = !!draft.id;
-  const checks = SKILL_SCOPE_OPTIONS.map(pair => {
-    const on = (draft.scope || []).indexOf(pair[0]) >= 0;
+  const draftCards = Array.isArray(draft.cards) ? draft.cards : (draft.scope || []);
+  const draftTags = Array.isArray(draft.tags) ? draft.tags : [];
+  const checks = _settingsSkillCardOptions(draftCards).map(pair => {
+    const on = draftCards.indexOf(pair[0]) >= 0;
     return '<label style="display:inline-flex;align-items:center;gap:4px;margin:0 12px 6px 0;font-size:12px">'
-      + '<input type="checkbox" class="skillScope" value="' + pair[0] + '"' + (on ? ' checked' : '') + '>'
+      + '<input type="checkbox" class="skillScope skillCards" value="' + _settingsEsc(pair[0]) + '"' + (on ? ' checked' : '') + '>'
+      + _settingsEsc(pair[1]) + '</label>';
+  }).join('');
+  const tagChecks = _settingsSkillTagOptions().map(pair => {
+    const on = draftTags.indexOf(pair[0]) >= 0;
+    return '<label style="display:inline-flex;align-items:center;gap:4px;margin:0 12px 6px 0;font-size:12px">'
+      + '<input type="checkbox" class="skillTag" value="' + _settingsEsc(pair[0]) + '"' + (on ? ' checked' : '') + '>'
       + _settingsEsc(pair[1]) + '</label>';
   }).join('');
   return '<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0 16px">'
@@ -257,8 +342,10 @@ function _settingsSkillEditorHtml() {
     + '<input id="skillDraftId" class="settings-hk-search" style="flex:1;min-width:160px" placeholder="id：小写字母/数字/连字符，建好不可改" value="' + _settingsEsc(draft.id || '') + '"' + (editing ? ' readonly' : '') + '>'
     + '</div>'
     + '<input id="skillDraftDesc" class="settings-hk-search" style="width:100%;margin-top:8px" placeholder="一句话：什么题用它" value="' + _settingsEsc(draft.desc || '') + '">'
-    + '<div style="margin-top:10px;font-size:12px;opacity:.75">给哪些节点用（至少选一个）：</div>'
+    + '<div style="margin-top:10px;font-size:12px;opacity:.75">给哪些卡片用（第一层：卡片类型/自定义配方；与用途标签至少选一项）：</div>'
     + '<div style="margin-top:4px">' + checks + '</div>'
+    + '<div style="margin-top:8px;font-size:12px;opacity:.75">或按用途标签匹配（第二层：13 个用途标签）：</div>'
+    + '<div style="margin-top:4px">' + tagChecks + '</div>'
     + '<div style="margin-top:6px;font-size:12px;opacity:.75">正文（会原样交给模型）：</div>'
     + '<textarea id="skillDraftBody" style="width:100%;min-height:180px;margin-top:4px;background:transparent;color:var(--text-primary);border:1px solid var(--border);border-radius:8px;padding:8px;font-size:12px;line-height:1.6" placeholder="写清三件事：什么情况适用、按什么步骤做、哪些做法算不合格">' + _settingsEsc(draft.body || '') + '</textarea>'
     + '<div style="display:flex;gap:8px;margin-top:8px;align-items:center">'
@@ -399,6 +486,7 @@ function _settingsPageSkills() {
     + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0">'
     + '<button type="button" class="settings-hk-resetall" onclick="settingsSkillNew()">新建技能</button>'
     + '<button type="button" class="settings-hk-reset" onclick="settingsSkillImportOpen()">导入技能</button>'
+    + '<button type="button" class="settings-hk-reset" onclick="settingsSkillExport()">导出技能</button>'
     + '<span style="font-size:12px;opacity:.6">自建 ' + userCount + ' / ' + _skillsPage.limits.skills + ' 条'
     + (offCount ? ' · 已关闭 ' + offCount + ' 条' : '') + '</span></div>'
     + msg
@@ -537,7 +625,7 @@ function _settingsSkillImportHtml() {
       + st.entries.map(_settingsSkillImportEntryHtml).join('')
       + '<div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">'
       + '<button type="button" class="settings-hk-resetall" id="skillImportConfirmBtn" onclick="settingsSkillImportConfirm()">导入选中的 ' + picked + ' 条</button>'
-      + '<span style="font-size:11px;opacity:.6">导入后立即生效</span></div></div>';
+      + '<span style="font-size:11px;opacity:.6">导入后先进「待确认」，确认后正式生效</span></div></div>';
   }
   return '<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin:10px 0 16px">'
     + '<div style="font-size:13px;margin-bottom:6px">导入技能</div>' + body + '</div>';
@@ -561,8 +649,9 @@ function _settingsSkillImportEntryHtml(entry, index) {
       + '<div style="font-size:11px;color:var(--accent);margin-top:4px">'
       + _settingsEsc((entry.problems || ['解析失败']).join('；')) + '</div></div>';
   }
-  const scopes = SKILL_SCOPE_OPTIONS.map(pair => {
-    const on = (entry.scope || []).indexOf(pair[0]) >= 0;
+  const entryCards = Array.isArray(entry.cards) ? entry.cards : (entry.scope || []);
+  const scopes = _settingsSkillCardOptions(entryCards).map(pair => {
+    const on = entryCards.indexOf(pair[0]) >= 0;
     return '<label style="display:inline-flex;align-items:center;gap:4px;margin:0 10px 4px 0;font-size:12px">'
       + '<input type="checkbox"' + (on ? ' checked' : '')
       + ' onchange="settingsSkillImportScope(' + index + ', \'' + pair[0] + '\', this.checked)">'
@@ -578,8 +667,10 @@ function _settingsSkillImportEntryHtml(entry, index) {
     + field('id', entry.id, 'id（小写字母/数字/连字符）', 'flex:1;min-width:170px')
     + '</div>'
     + field('desc', entry.desc, '一句话：什么题用它', 'width:100%;margin-top:6px')
-    + '<div style="margin-top:8px;font-size:12px;opacity:.7">给哪些节点用：</div>'
+    + '<div style="margin-top:8px;font-size:12px;opacity:.7">给哪些卡片用（导入后先待确认，确认后生效）：</div>'
     + '<div style="margin-top:2px">' + scopes + '</div>'
+    + ((entry.tags || []).length
+      ? '<div style="font-size:11px;opacity:.65;margin-top:2px">用途标签：' + _settingsEsc(_settingsSkillTagLabels(entry.tags)) + '</div>' : '')
     + ((entry.warnings || []).length
       ? '<div style="font-size:11px;opacity:.6;margin-top:2px">' + _settingsEsc(entry.warnings.join('；')) + '</div>' : '')
     + '</div>';
@@ -711,9 +802,10 @@ function settingsSkillImportField(index, key, value) {
 function settingsSkillImportScope(index, key, on) {
   const entry = _skillsPage.importer.entries[index];
   if (!entry) return;
-  const scope = (entry.scope || []).filter(item => item !== key);
-  if (on) scope.push(key);
-  entry.scope = scope;
+  const cards = (Array.isArray(entry.cards) ? entry.cards : (entry.scope || [])).filter(item => item !== key);
+  if (on) cards.push(key);
+  entry.cards = cards;
+  entry.scope = cards.filter(item => SKILL_SCOPE_OPTIONS.some(pair => pair[0] === item));
 }
 
 function settingsSkillImportPick(index, picked) {
@@ -730,9 +822,13 @@ function _settingsSkillImportPicked() {
 function settingsSkillImportConfirm() {
   if (_settingsGuard && _settingsGuard()) return;
   const st = _skillsPage.importer;
-  const rows = _settingsSkillImportPicked().map(entry => ({
-    id: entry.id, name: entry.name, desc: entry.desc, scope: entry.scope || [], body: entry.body
-  }));
+  const rows = _settingsSkillImportPicked().map(entry => {
+    const cards = Array.isArray(entry.cards) ? entry.cards : (entry.scope || []);
+    return {
+      id: entry.id, name: entry.name, desc: entry.desc,
+      cards: cards, scope: cards, tags: entry.tags || [], rawScope: entry.rawScope, body: entry.body
+    };
+  });
   if (!rows.length) {
     st.error = '先勾选至少一条能导入的（红字那几条要先把问题补上）';
     renderSettingsPage();
@@ -754,7 +850,7 @@ function settingsSkillImportConfirm() {
       const failed = result.data.failed || [];
       const names = imported.map(row => row.name || row.id).join('、');
       _skillsPage.message = imported.length
-        ? '已导入 ' + imported.length + ' 条：' + names + '（下一次提问就会参与判定）'
+        ? '已导入 ' + imported.length + ' 条：' + names + '（已进「待确认」，在下方列表确认适用范围后参与判定）'
         : '';
       if (failed.length) {
         st.result = '有 ' + failed.length + ' 条没导进去：'
@@ -776,7 +872,7 @@ function settingsSkillImportConfirm() {
 
 function settingsSkillNew() {
   if (_settingsGuard && _settingsGuard()) return;
-  _skillsPage.draft = { id: '', name: '', desc: '', scope: [], body: '' };
+  _skillsPage.draft = { id: '', name: '', desc: '', scope: [], cards: [], tags: [], body: '' };
   _skillsPage.message = '';
   renderSettingsPage();
 }
@@ -785,8 +881,11 @@ function settingsSkillEdit(id) {
   if (_settingsGuard && _settingsGuard()) return;
   const item = (_skillsPage.items || []).find(row => row.id === id);
   if (!item) return;
+  const baseCards = Array.isArray(item.cards) && item.cards.length ? item.cards : (item.scope || []);
   _skillsPage.draft = {
-    id: item.id, name: item.name, desc: item.desc, scope: (item.scope || []).slice(), body: item.body || '',
+    id: item.id, name: item.name, desc: item.desc,
+    scope: (item.scope || []).slice(), cards: baseCards.slice(),
+    tags: (item.tags || []).slice(), body: item.body || '',
     // 只用于编辑器里的说明条：改内置会写一份副本，别让用户以为原版被改坏了
     source: item.source || (item.builtin ? 'builtin' : 'user'),
     overridden: !!item.overridden
@@ -805,13 +904,17 @@ function settingsSkillCancel() {
 function settingsSkillSave() {
   if (_settingsGuard && _settingsGuard()) return;
   const val = sel => { const el = /** @type {HTMLInputElement|null} */ (document.getElementById(sel)); return el ? el.value : ''; };
-  const scope = Array.prototype.slice.call(document.querySelectorAll('.skillScope'))
+  const cards = Array.prototype.slice.call(document.querySelectorAll('.skillCards'))
+    .filter(box => box.checked).map(box => box.value);
+  const tagList = Array.prototype.slice.call(document.querySelectorAll('.skillTag'))
     .filter(box => box.checked).map(box => box.value);
   const payload = {
     id: String(val('skillDraftId') || '').trim().toLowerCase(),
     name: val('skillDraftName'),
     desc: val('skillDraftDesc'),
-    scope: scope,
+    cards: cards,
+    scope: cards.filter(key => SKILL_SCOPE_OPTIONS.some(pair => pair[0] === key)),
+    tags: tagList,
     body: val('skillDraftBody')
   };
   _skillsPage.message = '正在保存…';
@@ -859,6 +962,71 @@ function settingsSkillDelete(id, isOverride) {
     })
     .catch(err => {
       _skillsPage.message = '删除失败：' + ((err && err.message) || '网络错误');
+      renderSettingsPage();
+    });
+}
+
+// ====== 三态确认与导出（步骤 10B / L6-05 / L6-06）======
+function settingsSkillConfirm(id) {
+  if (_settingsGuard && _settingsGuard()) return;
+  const item = (_skillsPage.items || []).find(row => row.id === id);
+  const draft = _settingsSkillScopeDraft(id);
+  const body = draft.length ? { id: id, cards: draft } : { id: id };
+  _skillsPage.message = '正在确认 ' + ((item && item.name) || id) + '…';
+  renderSettingsPage();
+  fetch('/api/skills/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, data: data })))
+    .then(result => {
+      if (!result.ok) throw new Error((result.data && result.data.detail) || '确认失败');
+      _skillsPage.message = '已确认生效：' + ((item && item.name) || id) + '，下一次匹配命中时参与挂载。';
+      if (_skillsPage.scopeDraft) delete _skillsPage.scopeDraft[id];
+      _skillsPage.loaded = false;
+      settingsSkillsLoad(true);
+    })
+    .catch(err => {
+      _skillsPage.message = '确认失败：' + ((err && err.message) || '网络错误') + '（可先点「编辑」勾选适用卡片或标签）';
+      renderSettingsPage();
+    });
+}
+
+function settingsSkillExport() {
+  if (_skillsPage.importer.loading) return;
+  fetch('/api/skills/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({})
+  })
+    .then(resp => resp.json().then(data => ({ ok: resp.ok, data: data })))
+    .then(result => {
+      if (!result.ok) throw new Error((result.data && result.data.detail) || '导出失败');
+      const files = Array.isArray(result.data.files) ? result.data.files : [];
+      if (!files.length) {
+        _skillsPage.message = '没有可导出的技能';
+        renderSettingsPage();
+        return;
+      }
+      files.forEach((f, i) => {
+        setTimeout(() => {
+          const blob = new Blob([f.text || ''], { type: 'text/markdown;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = f.filename || (f.id + '.md');
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }, i * 120);
+      });
+      _skillsPage.message = '已导出 ' + files.length + ' 个 .md 文件（含 cards/tags 适用范围，可重新导入）';
+      renderSettingsPage();
+    })
+    .catch(err => {
+      _skillsPage.message = '导出失败：' + ((err && err.message) || '网络错误');
       renderSettingsPage();
     });
 }

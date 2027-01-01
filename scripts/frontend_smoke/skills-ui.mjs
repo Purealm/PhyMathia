@@ -2,7 +2,7 @@
 // 范围：_graphSkillPlanChipHtml 的渲染/不渲染边界、名字缓存与就地换字、
 //       _settingsSkillGroups 的分组口径（byModule 优先、缺时按 scope 现算）。
 // 纯同步用例：全部直接调沙箱里的真函数，不碰 DOM（换字那条用空 DOM 桩验证不抛）。
-import { readCss, check, sandbox, fs, readJs } from './_runner.mjs';
+import { readCss, check, sandbox, fs, readJs, vm } from './_runner.mjs';
 
 const readSrc = (p) => fs.readFileSync(p, 'utf8');
 
@@ -174,6 +174,71 @@ export function run() {
     }
     const settings = readJs('src/static/js/settings.js');
     if (!settings.includes('data.byModule')) throw new Error('设置页没有消费 byModule');
+    return true;
+  });
+
+  check('skills-ui: L6-05 技能计划放行 direct/analysis/custom:<id> 与 13 用途标签，why 限 40 字', () => {
+    const plan = sandbox._extractSkillPlan(
+      '<skill_plan>{"direct":"d-skill","analysis":"a-skill","custom:my-card":"c-skill","explain":"e-skill","bogus":"bad","why":"' + '理'.repeat(60) + '"}</skill_plan>'
+    );
+    if (!plan) throw new Error('新卡片键/用途标签计划被误判为空');
+    const keys = Object.keys(plan.picks).sort().join(',');
+    if (keys !== 'analysis,custom:my-card,direct,explain') throw new Error('计划键过滤不对：' + keys);
+    if (plan.picks.bogus !== undefined) throw new Error('未知键不应进入计划');
+    if (plan.why.length !== 40) throw new Error('why 应截到 40 字，实得 ' + plan.why.length);
+
+    const chip = sandbox._graphSkillPlanChipHtml(analysisNode({ picks: { direct: 'd-skill', 'custom:my-card': 'c-skill' }, why: '' }));
+    if (!chip.includes('d-skill') || !chip.includes('my-card')) throw new Error('非六模块计划未渲染出 chip：' + chip.slice(0, 200));
+    return true;
+  });
+
+  check('skills-ui: L6-05/08 _workflowSkillPickFor 支持 direct 与 custom:<id>，_nodeInputHash 纳入难度/风格/技能指纹', () => {
+    vm.runInContext(`
+      var __origEdgeTable = _workflowEdgeTable;
+      var __origFindNode = _findGraphNode;
+      var __origGetLv = typeof getCurrentLevelValue === 'function' ? getCurrentLevelValue : null;
+      var __origGetSt = typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue : null;
+      var __origGetCs = typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue : null;
+      var __testNodes = {
+        an1: { id: 'an1', kind: 'answer', manual: false, skillPlan: { picks: { direct: 'dir-skill', 'custom:my-card': 'cus-skill', physics: 'phy-skill' } } },
+        d1: { id: 'd1', kind: 'direct', moduleKey: '' },
+        c1: { id: 'c1', kind: 'module', moduleKey: 'physics', recipeId: 'my-card' },
+        m1: { id: 'm1', kind: 'module', moduleKey: 'physics' }
+      };
+      _findGraphNode = id => __testNodes[id] || null;
+      _workflowEdgeTable = () => [
+        { from: 'an1', to: 'd1' }, { from: 'an1', to: 'c1' }, { from: 'an1', to: 'm1' }
+      ];
+    `, sandbox);
+    try {
+      const pDir = sandbox._workflowSkillPickFor({ id: 'd1', kind: 'direct' });
+      const pCus = sandbox._workflowSkillPickFor({ id: 'c1', kind: 'module', moduleKey: 'physics', recipeId: 'my-card' });
+      if (!pDir || pDir.id !== 'dir-skill') throw new Error('direct 节点未取到计划技能：' + JSON.stringify(pDir));
+      if (!pCus || pCus.id !== 'cus-skill') throw new Error('custom: 节点未优先取 custom:<id> 计划：' + JSON.stringify(pCus));
+
+      const target = { id: 'm1', kind: 'module', moduleKey: 'physics', requirements: '' };
+      vm.runInContext(`
+        getCurrentLevelValue = () => 'high_school';
+        getCurrentStyleValue = () => 'concise';
+        getCurrentCustomStyleValue = () => '';
+      `, sandbox);
+      const baseH = vm.runInContext('_nodeInputHash(__testNodes.m1)', sandbox);
+      const lvH = vm.runInContext('getCurrentLevelValue = () => "university"; _nodeInputHash(__testNodes.m1)', sandbox);
+      if (baseH === lvH) throw new Error('难度变化未改变 _nodeInputHash');
+      const stH = vm.runInContext('getCurrentStyleValue = () => "step_by_step"; _nodeInputHash(__testNodes.m1)', sandbox);
+      if (stH === lvH) throw new Error('风格变化未改变 _nodeInputHash');
+      const skH = vm.runInContext('window.__skillFingerprintMap = { "phy-skill": "fp-new" }; _nodeInputHash(__testNodes.m1)', sandbox);
+      if (skH === stH) throw new Error('Skill 指纹变化未改变 _nodeInputHash');
+    } finally {
+      vm.runInContext(`
+        _workflowEdgeTable = __origEdgeTable;
+        _findGraphNode = __origFindNode;
+        if (__origGetLv) getCurrentLevelValue = __origGetLv;
+        if (__origGetSt) getCurrentStyleValue = __origGetSt;
+        if (__origGetCs) getCurrentCustomStyleValue = __origGetCs;
+        if (typeof window !== 'undefined') window.__skillFingerprintMap = {};
+      `, sandbox);
+    }
     return true;
   });
 }

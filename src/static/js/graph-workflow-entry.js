@@ -88,6 +88,10 @@ async function runWorkflowNodes(nodeIds, force = false, fromQueue = false, hando
 }
 
 async function runAllWorkflowNodes() {
+  // L6-08：先预热一次 Skill 正文指纹缓存（带并发去重），避免跑动中途指纹漂移导致同一轮重复重跑
+  if (typeof _prewarmSkillFingerprints === 'function') {
+    try { await _prewarmSkillFingerprints(); } catch (e) {}
+  }
   // 防重跑：只运行空节点/依赖发生变化的节点，已生成且未变化的直接跳过。
   // 空白节点（2026-10-24 T400）：白名单补进 blank——接进工作流后吹「全部开始」也会
   // 照顾到它；空要求卡由 _workflowItemNeedsProgress 挡在名单外（没有生成目标）。
