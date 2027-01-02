@@ -93,20 +93,6 @@ from .review_ops import (
     scope_drop_warnings,
 )
 
-def _compact_snapshot(snapshot: Dict[str, Any], focus_node_ids) -> Dict[str, Any]:
-    """Trim non-focus node content for large snapshots; raise when still too big."""
-    if len(json.dumps(snapshot, ensure_ascii=False)) <= MAX_SNAPSHOT_CHARS:
-        return snapshot
-    focus = {str(item) for item in (focus_node_ids or [])}
-    for node in snapshot.get("nodes", []):
-        if node.get("id") in focus or node.get("kind") == "ai_eval":
-            continue
-        node["content"] = str(node.get("content") or "")[:NON_FOCUS_CONTENT_CHARS]
-        node["formula"] = ""
-    if len(json.dumps(snapshot, ensure_ascii=False)) > MAX_SNAPSHOT_HARD_CHARS:
-        count = len(snapshot.get("nodes") or [])
-        raise HarnessError(f"快照过大（{count} 个节点），请先选中局部节点或缩小范围后再让 AI 修改")
-    return snapshot
 from . import llm_runtime
 from .llm_runtime import (  # 兼容导出：唯一属主为 harness.llm_runtime（Step 05A）
     HarnessError,
@@ -191,6 +177,23 @@ from .tools import (
     normalize_ask_questions,
     parse_tool_calls,
 )
+
+
+def _compact_snapshot(snapshot: Dict[str, Any], focus_node_ids) -> Dict[str, Any]:
+    """Trim non-focus node content for large snapshots; raise when still too big."""
+    if len(json.dumps(snapshot, ensure_ascii=False)) <= MAX_SNAPSHOT_CHARS:
+        return snapshot
+    focus = {str(item) for item in (focus_node_ids or [])}
+    for node in snapshot.get("nodes", []):
+        if node.get("id") in focus or node.get("kind") == "ai_eval":
+            continue
+        node["content"] = str(node.get("content") or "")[:NON_FOCUS_CONTENT_CHARS]
+        node["formula"] = ""
+    if len(json.dumps(snapshot, ensure_ascii=False)) > MAX_SNAPSHOT_HARD_CHARS:
+        count = len(snapshot.get("nodes") or [])
+        raise HarnessError(f"快照过大（{count} 个节点），请先选中局部节点或缩小范围后再让 AI 修改")
+    return snapshot
+
 
 logger = logging.getLogger("harness.review")
 

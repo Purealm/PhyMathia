@@ -14,15 +14,15 @@ SRC = os.path.join(ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-from server import backup as backup_mod
-from server import config as config_mod
-from server import context as context_mod
-from server import workflow_context as workflow_context_mod
-from server import concept as concept_mod
-from server import documents as documents_mod
-from server import knowledge as knowledge_mod
-from server import prompts as prompts_mod
-from server import storage as storage_mod
+from server import backup as backup_mod  # noqa: E402
+from server import config as config_mod  # noqa: E402
+from server import context as context_mod  # noqa: E402
+from server import workflow_context as workflow_context_mod  # noqa: E402
+from server import concept as concept_mod  # noqa: E402
+from server import documents as documents_mod  # noqa: E402
+from server import knowledge as knowledge_mod  # noqa: E402
+from server import prompts as prompts_mod  # noqa: E402
+from server import storage as storage_mod  # noqa: E402
 
 
 class StorageTest(unittest.TestCase):
