@@ -151,16 +151,24 @@ python3 src/main.py
 
 首次启动会自动创建 `data/` 目录存放运行数据（会话、知识库、公式库等），无需手动初始化。
 
-### 配置模型
+### 配置模型（第一步，必做）
 
-应用**不预置任何模型**，首次提问前先添加一个：点击顶栏「模型」→「添加模型」，然后：
+应用**不预置任何模型**——首次提问前必须先在「模型设置」配好一个模型（不提供免费兜底通道）。首次打开页面时会自动弹出「先配一个 AI 模型」向导，按下面几步走完即可开始（约半分钟）：
 
-- **云端 API**：选一个预设供应商（DeepSeek / 智谱 GLM / Kimi / 通义千问 / OpenAI / OpenRouter / Google Gemini / Anthropic / Groq 等）填密钥即可；任意其他 OpenAI 兼容接口可在「手动添加」里填 Base URL、API Key 与模型名。密钥保存在本机服务端的 `auth.json` 里代管（POSIX 文件系统上权限 `0600`；NTFS/FUSE 挂载盘上文件权限位可能不生效，详见 `SECURITY.md`）：接口与浏览器 `localStorage` 均不再落明文密钥（界面只显示 `****尾号` 掩码，留空＝不修改，删密钥请点「清除密钥」），测连通/拉模型列表留空密钥框即可使用已保存密钥。**备份文件不含密钥明文**，恢复备份或换机后需在模型设置里重新填一次密钥；
+1. 启动服务后浏览器打开 **http://localhost:5050**，尚未配置模型时会自动弹出「先配一个 AI 模型」向导；
+2. **选择服务商**：云端可选 DeepSeek / 智谱 GLM / Kimi / 通义千问 / OpenAI / OpenRouter / Google Gemini / Anthropic / Groq 等；本地可选 Ollama / LM Studio / llama.cpp；其他 OpenAI 兼容接口点左下角「高级：手动添加模型」；
+3. **填入 API 密钥**（本地 Ollama 等无需密钥的服务可留空）；
+4. **选择模型**，点「测通并开始使用」——会真发一条最小消息验证连通，测通后模型自动就位；
+5. 若当时点了「稍后再说」，之后随时点顶栏「模型」→「添加模型」补配；未配模型时点发送也会提示先去模型设置。
+
+- **云端 API**：除预设供应商外，任意其他 OpenAI 兼容接口可在「手动添加」里填 Base URL、API Key 与模型名。密钥保存在本机服务端的 `auth.json` 里代管（POSIX 文件系统上权限 `0600`；NTFS/FUSE 挂载盘上文件权限位可能不生效，详见 `SECURITY.md`）：接口与浏览器 `localStorage` 均不再落明文密钥（界面只显示 `****尾号` 掩码，留空＝不修改，删密钥请点「清除密钥」），测连通/拉模型列表留空密钥框即可使用已保存密钥。**备份文件不含密钥明文**，恢复备份或换机后需在模型设置里重新填一次密钥；
 - **本地模型**：在「手动添加」里指向本地 Ollama（或兼容）端点，例如 `http://localhost:11434/v1`，即可完全本机推理。
 
 > **关于本地向量模型**：知识大陆的语义检索与自动海域路由使用可选的本地向量模型（`bge-small-zh-v1.5`，int8 ONNX，约 24 MB）。它**不随仓库分发**，需要启用时：点顶栏「数据」→ 数据管理面板底部的「本地向量模型」→「下载模型」，会自动从 `huggingface.co`（失败回退 `hf-mirror.com`）下载并按 SHA-256 校验两个文件到 `models/bge-small-zh-v1.5/`；也可以用命令行 `node scripts/ops/py.mjs scripts/ops/fetch_embedding_model.py`（`--verify` 只校验、`--force` 强制重下）。想手动放置时，从 [`Xenova/bge-small-zh-v1.5`](https://huggingface.co/Xenova/bge-small-zh-v1.5) 下载 `onnx/model_quantized.onnx` 改名 `model_int8.onnx`，与 `tokenizer.json` 一起放进该目录，或用环境变量 `PHYMATHIA_EMBEDDING_DIR` 指向其他目录。未配置时自动降级为字面匹配，核心功能不受影响；设 `PHYMATHIA_EMBEDDING=0` 可显式关闭向量证据。
 
 ### 建议的第一次体验路线
+
+> 开始前请先完成上面的「配置模型」。
 
 1. 新建画布，在中央节点输入一个物理问题，比如「什么是简谐运动」；
 2. 等回答簇完整长出：摘要、物理、数学、图谱、可视化、延伸思考六个气泡依次点亮；

@@ -158,11 +158,17 @@ Open **http://localhost:5050** in your browser.
 - Custom port: `python3 src/main.py -p 8080` (or set `PHYMATHIA_PORT=8080` before running `./start.sh` or `start.bat`).
 - Runtime data (sessions, knowledge library, formulas) is created automatically under `data/`—no database setup required.
 
-### Configure a Model
+### Configure a Model (Step 1 — Required)
 
-PhyMathia does not ship with any built-in chat model—add at least one before asking your first question. Open **Model Settings** (模型) in the top bar, click **Add Model** (添加模型), then:
+PhyMathia does not ship with any built-in chat model—you must configure one before asking your first question (no free fallback channel is provided). On first launch, a **"Configure an AI Model"** (先配一个 AI 模型) wizard pops up automatically; follow these steps (about half a minute):
 
-- **Cloud APIs**: Pick a preset provider—DeepSeek, Zhipu GLM, Kimi, Qwen, OpenAI, OpenRouter, Google Gemini, Anthropic, Groq, and more—and enter your API key. Any other OpenAI-compatible endpoint can be added manually with its Base URL, API key, and model name.
+1. Open **http://localhost:5050** in your browser—if no model is configured yet, the wizard opens automatically.
+2. **Choose a provider**: cloud options include DeepSeek, Zhipu GLM, Kimi, Qwen, OpenAI, OpenRouter, Google Gemini, Anthropic, Groq, and more; local options include Ollama, LM Studio, and llama.cpp; for any other OpenAI-compatible endpoint, click **Advanced: Add Model Manually** (高级：手动添加模型) at the bottom-left.
+3. **Enter your API key** (leave blank for local services that need no key).
+4. **Pick a model** and click **Test & Start** (测通并开始使用)—the wizard sends one tiny real request to verify connectivity and adds the model for you.
+5. If you chose **Later** (稍后再说), you can always open **Model Settings** (模型) in the top bar and click **Add Model** (添加模型) afterwards. Sending a question without a model also reminds you to configure one.
+
+- **Cloud APIs**: Any other OpenAI-compatible endpoint can be added manually with its Base URL, API key, and model name.
 - **Local Models**: Add a manual entry pointing to a local **Ollama** (or compatible) endpoint, such as `http://localhost:11434/v1`, to run inference entirely on your machine.
 
 > **Note**: The app interface is currently in Simplified Chinese.
@@ -170,6 +176,8 @@ PhyMathia does not ship with any built-in chat model—add at least one before a
 > **About Local Embeddings**: Semantic search and automatic sea-region routing in Knowledge Continent use an optional local embedding model (`bge-small-zh-v1.5`, int8 ONNX, ~24 MB). It is **not bundled in the repository** and is never downloaded automatically. To enable it, download `onnx/model_quantized.onnx` and `tokenizer.json` from [`Xenova/bge-small-zh-v1.5`](https://huggingface.co/Xenova/bge-small-zh-v1.5) (a mirror such as `hf-mirror.com` works too), rename the ONNX file to `model_int8.onnx`, and place both files in `models/bge-small-zh-v1.5/`—or point the `PHYMATHIA_EMBEDDING_DIR` environment variable at any directory containing both. Without the model, PhyMathia falls back cleanly to lexical matching and all core features keep working. Set `PHYMATHIA_EMBEDDING=0` to disable vector evidence explicitly.
 
 ### Recommended First Tour
+
+> Complete **Configure a Model** above before starting.
 
 1. Create a new canvas and enter a question in the central node—for example, *"What is simple harmonic motion?"*
 2. Watch the full cluster bloom: Summary, Physics, Math, Concept Graph, Visualization, and Socratic Prompts lighting up one by one.
