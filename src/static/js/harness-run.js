@@ -837,16 +837,39 @@ var _harnessRunSeq = 0;
     const limit = (typeof graphHistoryCursor === 'number' && graphHistoryCursor > 0)
       ? Math.min(graphHistoryCursor, graphUndoStack.length)
       : graphUndoStack.length;
+    let fallback = null;
     for (let i = limit - 1; i >= 0; i--) {
       const snap = graphUndoStack[i];
       const meta = snap && snap.meta ? snap.meta : null;
       const src = meta && meta.source ? String(meta.source) : '';
       const appliedOps = _entryAppliedOps(snap);
-      if (appliedOps.length || src === 'phi' || src === 'harness' || src === 'ai' || (snap && snap.phiSessionId)) {
+      // 优先选带 appliedOps 的 Φ 批次（可做字段级选择性回退）；无 ops 的 phi 标签条目
+      //（如 Φ 应用后又被手工编辑推出来的那一条）只作兜底，不能顶替真正的 Φ 批次。
+      if (appliedOps.length) {
         return { index: i, snap, meta, appliedOps };
       }
+      if (!fallback && (src === 'phi' || src === 'harness' || src === 'ai' || (snap && snap.phiSessionId))) {
+        fallback = { index: i, snap, meta, appliedOps };
+      }
     }
-    return null;
+    return fallback;
+  }
+
+  // 最新一步的动作来源：优先读当前实时状态挂的 pending meta（pushGraphUndo 写入，
+  // 记录刚刚结束的这次编辑），回退历史栈顶条目的 meta.source。手工编辑紧跟 Φ 改图时，
+  // 栈顶快照的 source 是上一步的 phi，真正刚发生的手改只体现在 pending meta 的 user。
+  function _latestHarnessActionSource() {
+    try {
+      const sid = (typeof _sessionId === 'function' ? _sessionId() : '')
+        || (typeof window.getCurrentSessionId === 'function' ? String(window.getCurrentSessionId() || '') : '');
+      if (sid && typeof _graphPendingLiveMetaOf === 'function') {
+        const pending = _graphPendingLiveMetaOf(sid);
+        if (pending && pending.source) return String(pending.source);
+      }
+    } catch (e) { /* 回退读栈顶 */ }
+    const top = (typeof graphUndoStack !== 'undefined' && Array.isArray(graphUndoStack))
+      ? graphUndoStack[graphUndoStack.length - 1] : null;
+    return top && top.meta && top.meta.source ? String(top.meta.source) : '';
   }
 
   function _selectiveValEq(a, b) {
@@ -1155,8 +1178,7 @@ var _harnessRunSeq = 0;
   // 优先走统一撤销时间线（T365），不再发消息给后端模型。
   function undoLastHarnessEdit() {
     if (typeof graphUndoStack !== 'undefined' && Array.isArray(graphUndoStack) && graphUndoStack.length) {
-      const top = graphUndoStack[graphUndoStack.length - 1];
-      const topSrc = top && top.meta && top.meta.source ? String(top.meta.source) : '';
+      const topSrc = _latestHarnessActionSource();
       const phiEntry = _findLatestPhiUndoEntry();
       if (topSrc === 'user' && phiEntry && Array.isArray(phiEntry.appliedOps) && phiEntry.appliedOps.length) {
         _appendLocalUndoActionCard(
@@ -1367,28 +1389,33 @@ var _harnessRunSeq = 0;
     // edit 模式下直接走统一撤销时间线，若最新一步为用户手改则提供「连手改一起撤 / 只回退 Φ 改图」二选一。
     if (phase !== 'apply' && _isLocalUnambiguousUndo(instruction)) {
       if (requestMode === 'chat') {
-        _appendHarnessHistory({
+        const appendDone = _appendHarnessHistory({
           id: _historyId(),
           role: 'user',
           content: instruction,
           phase: 'chat',
           timestamp: Date.now(),
         });
+        // 等写入历史后的重渲染完成再挂卡片：否则随后的 _renderHarnessChat 用历史
+        // 条目重建对话区，会把刚挂上的本地撤销卡当场冲掉（用户看不到/点不到）。
+        if (appendDone && typeof appendDone.then === 'function') {
+          try { await appendDone; } catch (e) {}
+        }
         _appendLocalUndoActionCard(
           '当前是只读答疑模式，不会直接修改或撤销画布内容。如需撤销，请切换到编辑模式后再操作。',
           [{
             label: '切换到编辑模式',
             onClick: () => {
-              if (typeof window.setHarnessMode === 'function') {
-                window.setHarnessMode('edit');
-              } else {
-                const modeSel = document.getElementById('graphHarnessMode');
-                if (modeSel) {
-                  modeSel.value = 'edit';
-                  modeSel.dispatchEvent(new Event('change', { bubbles: true }));
-                }
+              if (typeof window.chooseHarnessMode === 'function'
+                && (typeof window._harnessMode !== 'function' || window._harnessMode() !== 'edit')) {
+                window.chooseHarnessMode('edit');
               }
-              _setHarnessStatus('已切换到编辑模式，可继续执行撤销', 'ok');
+              const nowMode = typeof window._harnessMode === 'function' ? window._harnessMode() : '';
+              if (nowMode === 'edit') {
+                _setHarnessStatus('已切换到编辑模式，可继续执行撤销', 'ok');
+              } else {
+                _setHarnessStatus('切换编辑模式失败，请在模式菜单中选择「编辑」', 'error');
+              }
             },
           }]
         );

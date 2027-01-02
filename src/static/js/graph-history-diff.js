@@ -433,11 +433,10 @@ function _pushGraphUndo(withMessages, meta) {
     if (Array.isArray(meta.recipesSnapshot) && !Array.isArray(last.recipesSnapshot)) {
       last.recipesSnapshot = JSON.parse(JSON.stringify(meta.recipesSnapshot));
     }
-    if (last.meta) {
-      last.meta.pushedAt = now;
-      if (meta.summary) last.meta.summary = String(meta.summary);
-      if (meta.source === "phi") last.meta.source = "phi";
-    }
+    // 段快照记的是「本批开始前」的版本，它的 meta 描述上一状态（首笔＝初始状态）；
+    // 本批动作的摘要/来源挂在「当前状态」行（上面 _graphPendingLiveMetaSet 已更新）。
+    // 早先这里把 last.meta 也改成 φ＋批次摘要，导致历史面板出现两行一模一样的 Φ 徽标
+    //（步骤 04 真浏览器验收实证），故只合并本批数据，不改写旧版本行的 meta。
     graphHistoryLiveDirty = true;
     graphHistoryLiveMetaCache = null;
     _persistGraphHistory();

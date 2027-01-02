@@ -111,11 +111,33 @@ let harnessLastAppliedReport = null;
   // 不该让建议作废。指纹用短串而非整份状态：历史条目不再随每条建议涨一份画布副本。
   const HARNESS_VERSION_FIELDS = ['customNodes', 'harnessNodeOverrides', 'harnessDeleted',
     'connections', 'removedEdges', 'portCounts', 'inputPortCounts'];
+  // 节点上的纯视图/布局字段：画布渲染与力导布局动画每帧都会改写坐标、尺寸、速度、
+  // 折叠/隐藏与拖拽锚点（graph-render.js 写 w/h，graph-render-layout.js 写 x/y/vx/vy）。
+  // 它们不改变节点内容，却会让刚锚定的指纹在下一拍就失配（分段应用第二段被误拦），
+  // 所以进指纹前逐节点剔除；与 session-storage.js 的 GRAPH_NODE_SIG_VIEW_KEYS 同口径并补物理量。
+  const HARNESS_NODE_VIEW_KEYS = ['x', 'y', 'w', 'h', 'vx', 'vy', 'pinned', 'fixedX', 'fixedY',
+    'z', 'minimized', 'hidden', 'customWidth', 'customHeight', 'userResized'];
+
+  function _harnessNodeVersionProjection(node) {
+    if (!node || typeof node !== 'object') return node;
+    const out = {};
+    Object.keys(node).sort().forEach(key => {
+      if (HARNESS_NODE_VIEW_KEYS.indexOf(key) !== -1) return;
+      out[key] = node[key];
+    });
+    return out;
+  }
 
   function _harnessVersionSource(state) {
     const source = state || {};
-    return JSON.stringify(HARNESS_VERSION_FIELDS.map(key =>
-      Object.prototype.hasOwnProperty.call(source, key) ? source[key] : null));
+    return JSON.stringify(HARNESS_VERSION_FIELDS.map(key => {
+      if (!Object.prototype.hasOwnProperty.call(source, key)) return null;
+      const value = source[key];
+      if (key === 'customNodes' && Array.isArray(value)) {
+        return value.map(_harnessNodeVersionProjection);
+      }
+      return value;
+    }));
   }
 
   function _harnessFingerprint(source) {
@@ -829,7 +851,7 @@ let harnessLastAppliedReport = null;
       _savePhiSessions();
       _syncHarnessSessionBtn();
     }
-    _saveHarnessHistory().then(_renderHarnessChat);
+    return _saveHarnessHistory().then(_renderHarnessChat);
   }
 
   function _showHarnessRetry(text) {
